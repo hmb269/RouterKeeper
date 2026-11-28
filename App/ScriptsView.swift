@@ -215,25 +215,29 @@ struct ScriptDetailView: View {
             }
             if let d = detail {
                 Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            IconTile(symbol: "chevron.left.forwardslash.chevron.right", color: .indigo, size: 46)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(d.script.name).font(.title3.weight(.semibold))
-                                if let desc = d.script.desc, !desc.isEmpty {
-                                    Text(desc).font(.subheadline).foregroundStyle(.secondary)
-                                }
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .center, spacing: 14) {
+                            GradientIcon(symbol: "chevron.left.forwardslash.chevron.right",
+                                         colors: (TaskIcon.pair("sc_").1, TaskIcon.pair("sc_").2), size: 50)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(d.script.name)
+                                    .font(.title3.weight(.bold))
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text((d.script.desc ?? "").isEmpty ? "自定义 Python 脚本" : d.script.desc!)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
                             }
+                            Spacer(minLength: 0)
                         }
-                        HStack(spacing: 6) {
-                            Pill(text: "限时 " + timeoutText(d.script.timeout ?? 600))
-                            if d.script.proxy == true {
-                                Pill(text: "走代理", color: Theme.accent)
-                            }
-                            if let u = d.script.updated {
-                                Pill(text: "修改于 " + shortTime(u))
-                            }
-                            Pill(text: d.script.id)
+                        HStack(spacing: 8) {
+                            MiniStat(symbol: "timer", title: "限时", value: timeoutText(d.script.timeout ?? 600))
+                            MiniStat(symbol: "globe", title: "网络",
+                                     value: d.script.proxy == true ? "走代理" : "直连",
+                                     tint: d.script.proxy == true ? Theme.accent : .primary)
+                            MiniStat(symbol: "clock.arrow.circlepath", title: "上次",
+                                     value: lastRunText(d.script), tint: lastRunColor(d.script))
                         }
                         if running {
                             HStack(spacing: 10) {
@@ -344,7 +348,7 @@ struct ScriptDetailView: View {
             .listRowBackground(GlassRow())
         }
         .glassList()
-        .navigationTitle(detail?.script.name ?? "脚本")
+        .navigationTitle("脚本详情")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
@@ -401,7 +405,24 @@ struct ScriptDetailView: View {
 
     private func codeTitle(_ code: String) -> String {
         let n = code.components(separatedBy: "\n").count
-        return "代码（" + String(n) + " 行）"
+        return "代码（" + String(n) + " 行 · " + scriptID + "）"
+    }
+
+    private func lastRunText(_ m: ScriptMeta) -> String {
+        if running { return "运行中" }
+        guard m.lastAt != nil else { return "未运行" }
+        switch m.lastRc ?? -1 {
+        case 0: return "成功"
+        case 124: return "超时"
+        case 130: return "已停止"
+        default: return "失败"
+        }
+    }
+
+    private func lastRunColor(_ m: ScriptMeta) -> Color {
+        if running { return .orange }
+        guard m.lastAt != nil else { return .secondary }
+        return m.lastRc == 0 ? Theme.up : Theme.down
     }
 
     @ViewBuilder private func paramRow(_ p: ScriptParam) -> some View {
@@ -415,26 +436,49 @@ struct ScriptDetailView: View {
                     Task { await saveParam(p, v) }
                 }
             )) {
-                Text(p.label)
+                Label { Text(p.label).lineLimit(1) } icon: { paramIcon(p) }
             }
             .disabled(savingParam == p.name)
         } else {
             Button {
                 editingParam = p
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(p.label).foregroundStyle(.primary)
+                HStack(spacing: 10) {
+                    Label { Text(shortLabel(p.label)).foregroundStyle(.primary).lineLimit(1) } icon: { paramIcon(p) }
+                        .layoutPriority(1)
                     Spacer(minLength: 8)
                     Text(p.display)
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 }
             }
         }
+    }
+
+    private func paramIcon(_ p: ScriptParam) -> some View {
+        let sym: String
+        switch p.type {
+        case "bool": sym = "switch.2"
+        case "list": sym = "list.bullet"
+        case "int", "float": sym = "number"
+        case "secret": sym = "key.fill"
+        default: sym = "textformat"
+        }
+        return Image(systemName: sym).foregroundStyle(Theme.accent)
+    }
+
+    /// 「喜欢的球队（中文队名）」→「喜欢的球队」，括号里的说明放到编辑页
+    private func shortLabel(_ s: String) -> String {
+        for sep in ["（", "("] {
+            if let r = s.range(of: sep), r.lowerBound > s.startIndex {
+                return String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return s
     }
 
     /// 返回错误信息；成功返回 nil
@@ -813,5 +857,33 @@ struct ParamEditSheet: View {
         } else {
             dismiss()
         }
+    }
+}
+
+
+/// 详情页头部的小信息块：图标 + 小标题 + 值，三个等宽
+struct MiniStat: View {
+    let symbol: String
+    let title: String
+    let value: String
+    var tint: Color = .primary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+                Text(title).font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
