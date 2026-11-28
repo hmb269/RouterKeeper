@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+路由管家 App 接口（挂在 task_trigger.py 里运行）
+=============================================
+
+放在 /root/routerkeeper/app_api.py,由 task_trigger.py 的 main() 加载:
+
+    import app_api
+    app_api.start(globals())
+
+它借用 task_trigger 已经连好的那条 MQTT 连接,不另开连接、不开端口。
+
+通信方式(请求 / 应答):
+    手机 → home/app/req
+        {"id":"随机串","token":"跟 HTTP_TOKEN 一样","action":"tasks.list",
+         "data":{...},"reply":"home/app/resp/<手机的客户端ID>"}
+    路由器 → reply 指定的 topic
+        {"id":"同一个随机串","ok":true,"data":{...}}  或  {"id":...,"ok":false,"msg":"原因"}
+
+    reply 必须以 home/app/resp/ 开头,防止被借去往别的 topic(比如任务指令)发消息。
+
+支持的 action:
+    ping                     路由器时间、时区、负载、内存
+    tasks.list / tasks.run   TASKS 里的任务(只能跑已注册的,跟原来一样)
+    channels.list/save/delete/test     推送渠道:企业微信(读 camera_config.py)+ 多个 Webhook
+    rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
+    cron.list                原有的 crontab(只读,App 不会改它)
+    log.tail                 task_trigger.log 最近几行
+
+数据文件(都在本目录):
+    channels.json   Webhook 列表
+    rules.json      定时规则
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime
+from urllib.parse import quote, quote_plus
+
+VERSION = "1.0"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
+RULES_FILE = os.path.join(BASE_DIR, "rules.json")
+
+# 企业微信应用直接读摄像头脚本的配置(「我的」「周妞」),跟电饭锅监控一样
+CAMERA_CONFIG = "/root/camera/camera_config.py"
+
+TOPIC_REQ = "home/app/req"
+RESP_PREFIX = "home/app/resp/"
+
+WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+NO_PROXY = {"http": None, "https": None}
+
+# Webhook 类型
+KINDS = {
+    "wecom_bot": "企业微信群机器人",
+    "dingtalk": "钉钉机器人",
+    "feishu": "飞书机器人",
+    "bark": "Bark",
+    "serverchan": "Server酱",
+    "custom": "自定义",
+}
+
+_g = {}                      # task_trigger 的 globals()
+_file_lock = threading.Lock()
+_fired = {}                  # 规则 id → 已触发的 "日期 时:分",防止同一分钟重复跑
+
+
+# ============================================================
+# 小工具
+# ============================================================
+
+def log(msg):
+    fn = _g.get("log")
+    line = f"[路由管家] {msg}"
+    if fn:
+        fn(line)
+    else:
+        print(line, flush=True)
+
+
+def stamp(now=None):
+    now = now or datetime.now()
+    return f"{now:%Y-%m-%d %H:%M:%S} {WEEKDAYS[now.weekday()]}"
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except Exception as e:
+        log(f"读取 {os.path.basename(path)} 失败: {e}")
+        return default
+
+
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _new_id(prefix):
+    return f"{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+class ApiError(Exception):
+    pass
+
+
+# ============================================================
+# 推送渠道
+# ============================================================
+
+def _wecom_apps():
+    """camera_config.py 里的企业微信应用 → {名字: 配置}。每次现读,改了配置不用重启。"""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("camera_config_rk", CAMERA_CONFIG)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        accounts = getattr(mod, "WECOM_ACCOUNTS", [])
+    except Exception as e:
+        log(f"读不到 {CAMERA_CONFIG}: {e}")
+        return {}
+    return {a["name"]: a for a in accounts
+            if isinstance(a, dict) and a.get("name") and a.get("corpid") and a.get("secret")}
+
+
+def _webhooks():
+    return _read_json(CHANNELS_FILE, {}).get("webhooks", [])
+
+
+def channels_list():
+    items = []
+    apps = _wecom_apps()
+    if apps:
+        for name in apps:
+            items.append({"id": f"wecom:{name}", "type": "wecom", "name": f"企业微信·{name}"})
+    elif _g.get("wecom_push"):
+        items.append({"id": "wecom:默认", "type": "wecom", "name": "企业微信·默认"})
+    for w in _webhooks():
+        d = dict(w)
+        d["type"] = "webhook"
+        d["kind_name"] = KINDS.get(w.get("kind"), w.get("kind"))
+        items.append(d)
+    return {"channels": items, "kinds": KINDS}
+
+
+def _clean_webhook(c):
+    name = str(c.get("name") or "").strip()[:30]
+    kind = str(c.get("kind") or "")
+    url = str(c.get("url") or "").strip()
+    if not name:
+        raise ApiError("名字不能为空")
+    if kind not in KINDS:
+        raise ApiError(f"不支持的类型「{kind}」")
+    if not re.match(r"^https?://", url, re.I):
+        raise ApiError("URL 要以 http:// 或 https:// 开头")
+    method = str(c.get("method") or "POST").upper()
+    if method not in ("GET", "POST"):
+        raise ApiError("请求方式只能是 GET 或 POST")
+    ctype = str(c.get("content_type") or "json")
+    if ctype not in ("json", "form", "text"):
+        raise ApiError("内容格式只能是 json / form / text")
+    headers = str(c.get("headers") or "").strip()
+    if headers:
+        try:
+            h = json.loads(headers)
+            if not isinstance(h, dict):
+                raise ValueError
+        except Exception:
+            raise ApiError("请求头要写成 JSON 对象,比如 {\"Authorization\":\"Bearer xxx\"}")
+    body = str(c.get("body") or "")[:4000]
+    if kind == "custom" and method == "POST" and ctype == "json" and body:
+        try:
+            json.loads(_render_template(body, "json", {"title": "t", "content": "c",
+                                                      "text": "x", "time": "t"}))
+        except Exception:
+            raise ApiError("消息模板不是合法的 JSON(变量用 {content} 这样写,外面要有引号)")
+    return {
+        "id": str(c.get("id") or "") or _new_id("wh"),
+        "name": name,
+        "kind": kind,
+        "url": url[:1000],
+        "method": method,
+        "content_type": ctype,
+        "headers": headers[:2000],
+        "body": body,
+        "secret": str(c.get("secret") or "").strip()[:200],
+        "enabled": bool(c.get("enabled", True)),
+    }
+
+
+def channels_save(data):
+    w = _clean_webhook(data.get("channel") or {})
+    with _file_lock:
+        doc = _read_json(CHANNELS_FILE, {})
+        hooks = doc.get("webhooks", [])
+        for i, old in enumerate(hooks):
+            if old.get("id") == w["id"]:
+                hooks[i] = w
+                break
+        else:
+            hooks.append(w)
+        doc["webhooks"] = hooks
+        _write_json(CHANNELS_FILE, doc)
+    log(f"保存 Webhook「{w['name']}」({KINDS[w['kind']]})")
+    return {"channel": w}
+
+
+def channels_delete(data):
+    cid = str(data.get("id") or "")
+    with _file_lock:
+        doc = _read_json(CHANNELS_FILE, {})
+        hooks = [w for w in doc.get("webhooks", []) if w.get("id") != cid]
+        doc["webhooks"] = hooks
+        _write_json(CHANNELS_FILE, doc)
+        # 顺手把规则里引用的这个渠道去掉
+        rules = _read_json(RULES_FILE, {"rules": []})
+        for r in rules.get("rules", []):
+            r["channels"] = [c for c in r.get("channels", []) if c != cid]
+        _write_json(RULES_FILE, rules)
+    return {}
+
+
+def channels_test(data):
+    if data.get("channel"):
+        w = _clean_webhook(data["channel"])          # 还没保存的也能测
+        ok, err = _send_one_webhook(w, "路由管家", "🔔 这是一条测试消息,能看到说明配置正确")
+        return {"results": [{"name": w["name"], "ok": ok, "msg": err}]}
+    cid = str(data.get("id") or "")
+    res = send_to([cid], "路由管家", "🔔 这是一条测试消息,能看到说明配置正确")
+    if not res:
+        raise ApiError("找不到这个渠道")
+    return {"results": res}
+
+
+# ---------- 发送 ----------
+
+def _full_text(title, content, now=None):
+    parts = [stamp(now)]
+    if title:
+        parts.append(title)
+    if content:
+        parts.append(content)
+    return "\n".join(parts)
+
+
+def _send_wecom_app(app, text):
+    import requests
+    token = requests.get("https://qyapi.weixin.qq.com/cgi-bin/gettoken",
+                         params={"corpid": app["corpid"], "corpsecret": app["secret"]},
+                         timeout=15, proxies=NO_PROXY).json()
+    if "access_token" not in token:
+        raise RuntimeError(f"获取 token 失败: {token.get('errmsg')}")
+    r = requests.post("https://qyapi.weixin.qq.com/cgi-bin/message/send",
+                      params={"access_token": token["access_token"]},
+                      json={"touser": app.get("touser", "@all"), "msgtype": "text",
+                            "agentid": app["agentid"], "text": {"content": text}},
+                      timeout=15, proxies=NO_PROXY).json()
+    if r.get("errcode") != 0:
+        raise RuntimeError(r.get("errmsg") or str(r))
+
+
+def _render_template(tpl, mode, values):
+    """把 {title} {content} {text} {time} 换成实际内容。
+    mode=json 时按 JSON 字符串转义,form 时按表单编码,url 时按 URL 编码。"""
+    def esc(v):
+        v = str(v)
+        if mode == "json":
+            return json.dumps(v, ensure_ascii=False)[1:-1]
+        if mode == "form":
+            return quote_plus(v)
+        if mode == "url":
+            return quote(v, safe="")
+        return v
+    out = tpl
+    for k, v in values.items():
+        out = out.replace("{" + k + "}", esc(v))
+    return out
+
+
+def _send_one_webhook(w, title, content):
+    """发一个 Webhook。返回 (是否成功, 错误说明)。"""
+    import requests
+    kind, url, secret = w["kind"], w["url"], w.get("secret", "")
+    now = datetime.now()
+    text = _full_text(title, content, now)
+    try:
+        if kind == "wecom_bot":
+            r = requests.post(url, json={"msgtype": "text", "text": {"content": text}},
+                              timeout=15, proxies=NO_PROXY).json()
+            if r.get("errcode") != 0:
+                return False, r.get("errmsg") or str(r)
+
+        elif kind == "dingtalk":
+            if secret:
+                ts = str(round(time.time() * 1000))
+                sign = base64.b64encode(hmac.new(secret.encode(), f"{ts}\n{secret}".encode(),
+                                                 hashlib.sha256).digest()).decode()
+                url += ("&" if "?" in url else "?") + f"timestamp={ts}&sign={quote_plus(sign)}"
+            r = requests.post(url, json={"msgtype": "text", "text": {"content": text}},
+                              timeout=15, proxies=NO_PROXY).json()
+            if r.get("errcode") != 0:
+                return False, r.get("errmsg") or str(r)
+
+        elif kind == "feishu":
+            body = {"msg_type": "text", "content": {"text": text}}
+            if secret:
+                ts = int(time.time())
+                sign = base64.b64encode(hmac.new(f"{ts}\n{secret}".encode(), b"",
+                                                 hashlib.sha256).digest()).decode()
+                body.update(timestamp=str(ts), sign=sign)
+            r = requests.post(url, json=body, timeout=15, proxies=NO_PROXY).json()
+            code = r.get("code", r.get("StatusCode", 0))
+            if code != 0:
+                return False, r.get("msg") or str(r)
+
+        elif kind == "bark":
+            r = requests.post(url.rstrip("/"), json={
+                "title": title or "路由管家",
+                "body": "\n".join([stamp(now), content]) if content else stamp(now),
+                "group": "路由管家",
+            }, timeout=15)
+            j = r.json()
+            if j.get("code") != 200:
+                return False, j.get("message") or str(j)
+
+        elif kind == "serverchan":
+            r = requests.post(url, data={"title": (title or content or "路由管家")[:32],
+                                         "desp": text}, timeout=15).json()
+            if r.get("code") not in (0, None) and r.get("errno") not in (0, None):
+                return False, r.get("message") or r.get("errmsg") or str(r)
+
+        else:  # custom
+            values = {"title": title or "", "content": content or "", "text": text,
+                      "time": f"{now:%Y-%m-%d %H:%M:%S}"}
+            headers = json.loads(w["headers"]) if w.get("headers") else {}
+            u = _render_template(url, "url", values)
+            if w.get("method") == "GET":
+                r = requests.get(u, headers=headers, timeout=15)
+            else:
+                ctype = w.get("content_type", "json")
+                body = w.get("body") or {
+                    "json": '{"title":"{title}","content":"{text}"}',
+                    "form": "title={title}&content={text}",
+                    "text": "{text}",
+                }[ctype]
+                body = _render_template(body, ctype, values)
+                headers.setdefault("Content-Type", {
+                    "json": "application/json; charset=utf-8",
+                    "form": "application/x-www-form-urlencoded; charset=utf-8",
+                    "text": "text/plain; charset=utf-8",
+                }[ctype])
+                r = requests.post(u, data=body.encode("utf-8"), headers=headers, timeout=15)
+            if not (200 <= r.status_code < 300):
+                return False, f"HTTP {r.status_code}: {r.text[:120]}"
+        return True, ""
+    except Exception as e:
+        return False, str(e)[:200]
+
+
+def send_to(channel_ids, title, content):
+    """发到一组渠道。返回 [{"name","ok","msg"}]。"""
+    results = []
+    apps = None
+    hooks = {w["id"]: w for w in _webhooks()}
+    for cid in channel_ids or []:
+        if cid.startswith("wecom:"):
+            name = cid[len("wecom:"):]
+            if apps is None:
+                apps = _wecom_apps()
+            text = _full_text(title, content)
+            try:
+                if name in apps:
+                    _send_wecom_app(apps[name], text)
+                elif name == "默认" and _g.get("wecom_push"):
+                    _g["wecom_push"](text)
+                else:
+                    raise RuntimeError("camera_config.py 里没有这个应用")
+                results.append({"name": f"企业微信·{name}", "ok": True, "msg": ""})
+            except Exception as e:
+                results.append({"name": f"企业微信·{name}", "ok": False, "msg": str(e)[:200]})
+        elif cid in hooks:
+            w = hooks[cid]
+            if not w.get("enabled", True):
+                continue
+            ok, err = _send_one_webhook(w, title, content)
+            results.append({"name": w["name"], "ok": ok, "msg": err})
+    for r in results:
+        if not r["ok"]:
+            log(f"推送到「{r['name']}」失败: {r['msg']}")
+    return results
+
+
+# ============================================================
+# 定时规则
+# ============================================================
+
+def _render_vars(s, now=None):
+    now = now or datetime.now()
+    return (s.replace("{日期}", f"{now:%Y-%m-%d}")
+             .replace("{时间}", f"{now:%H:%M}")
+             .replace("{星期}", WEEKDAYS[now.weekday()]))
+
+
+def _rules():
+    return _read_json(RULES_FILE, {"rules": []}).get("rules", [])
+
+
+def _clean_rule(r):
+    tasks = _g.get("TASKS", {})
+    name = str(r.get("name") or "").strip()[:30]
+    if not name:
+        raise ApiError("名字不能为空")
+    t = str(r.get("time") or "")
+    m = re.match(r"^(\d{1,2}):(\d{2})$", t)
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        raise ApiError("时间格式要像 06:30")
+    t = f"{int(m.group(1)):02d}:{m.group(2)}"
+    days = sorted({int(d) for d in (r.get("days") or []) if str(d).isdigit() and 1 <= int(d) <= 7})
+    if not days:
+        raise ApiError("至少选一天")
+    action = str(r.get("action") or "message")
+    if action not in ("message", "task"):
+        raise ApiError("动作只能是发送消息或运行任务")
+    task = str(r.get("task") or "")
+    if action == "task" and task not in tasks:
+        raise ApiError(f"没有叫「{task}」的任务")
+    content = str(r.get("content") or "")[:2000]
+    if action == "message" and not content.strip():
+        raise ApiError("消息内容不能为空")
+    channels = [str(c) for c in (r.get("channels") or [])][:20]
+    if action == "message" and not channels:
+        raise ApiError("至少选一个推送渠道")
+    return {
+        "id": str(r.get("id") or "") or _new_id("rule"),
+        "name": name,
+        "enabled": bool(r.get("enabled", True)),
+        "time": t,
+        "days": days,
+        "action": action,
+        "title": str(r.get("title") or "")[:60],
+        "content": content,
+        "task": task if action == "task" else "",
+        "channels": channels,
+        "notify_result": bool(r.get("notify_result", True)),
+    }
+
+
+def _update_rule(rid, **fields):
+    with _file_lock:
+        doc = _read_json(RULES_FILE, {"rules": []})
+        for r in doc.get("rules", []):
+            if r.get("id") == rid:
+                r.update(fields)
+                _write_json(RULES_FILE, doc)
+                return r
+    return None
+
+
+def rules_list(data):
+    return {"rules": _rules()}
+
+
+def rules_save(data):
+    new = _clean_rule(data.get("rule") or {})
+    with _file_lock:
+        doc = _read_json(RULES_FILE, {"rules": []})
+        rules = doc.get("rules", [])
+        for i, old in enumerate(rules):
+            if old.get("id") == new["id"]:
+                for k in ("last_run", "last_ok", "last_msg"):     # 保留执行记录
+                    if k in old:
+                        new[k] = old[k]
+                rules[i] = new
+                break
+        else:
+            rules.append(new)
+        doc["rules"] = rules
+        _write_json(RULES_FILE, doc)
+    log(f"保存规则「{new['name']}」{new['time']}")
+    return {"rule": new}
+
+
+def rules_delete(data):
+    rid = str(data.get("id") or "")
+    with _file_lock:
+        doc = _read_json(RULES_FILE, {"rules": []})
+        doc["rules"] = [r for r in doc.get("rules", []) if r.get("id") != rid]
+        _write_json(RULES_FILE, doc)
+    return {}
+
+
+def rules_toggle(data):
+    r = _update_rule(str(data.get("id") or ""), enabled=bool(data.get("enabled")))
+    if not r:
+        raise ApiError("找不到这条规则")
+    return {"rule": r}
+
+
+def rules_run(data):
+    rid = str(data.get("id") or "")
+    for r in _rules():
+        if r.get("id") == rid:
+            threading.Thread(target=fire_rule, args=(r, "手动"), daemon=True).start()
+            return {"msg": f"「{r['name']}」已开始执行"}
+    raise ApiError("找不到这条规则")
+
+
+def fire_rule(rule, how="定时"):
+    """执行一条规则。how: 定时 / 手动。"""
+    now = datetime.now()
+    log(f"执行规则「{rule['name']}」({how})")
+    ok, msg = True, ""
+    try:
+        if rule["action"] == "message":
+            res = send_to(rule["channels"], _render_vars(rule.get("title", ""), now),
+                          _render_vars(rule["content"], now))
+            bad = [r for r in res if not r["ok"]]
+            ok = bool(res) and not bad
+            if not res:
+                msg = "没有可用的推送渠道"
+            elif bad:
+                msg = "；".join(f"{r['name']}: {r['msg']}" for r in bad)[:300]
+            else:
+                msg = f"已推送到 {len(res)} 个渠道"
+        else:
+            ok, msg = _run_task_and_wait(rule)
+    except Exception as e:
+        ok, msg = False, str(e)[:300]
+        log(f"规则「{rule['name']}」执行出错: {e}")
+    _update_rule(rule["id"], last_run=f"{now:%Y-%m-%d %H:%M:%S}", last_ok=ok, last_msg=msg)
+
+
+def _run_task_and_wait(rule):
+    name = rule["task"]
+    tasks, trigger = _g["TASKS"], _g["trigger"]
+    desc = tasks[name]["desc"]
+    res = trigger(name, source="路由管家")
+    if not res.get("ok"):
+        if rule.get("notify_result") and rule.get("channels"):
+            send_to(rule["channels"], f"⚠️ {desc} 没有执行", res.get("msg", ""))
+        return False, res.get("msg", "")
+
+    # trigger 是后台跑的,这里等它跑完再报结果(最多 2 小时)
+    started = time.time()
+    time.sleep(2)
+    while time.time() - started < 2 * 3600:
+        with _g["_state_lock"]:
+            st = dict(_g["_state"].get(name) or {})
+        if not st.get("running"):
+            break
+        time.sleep(5)
+    rc = st.get("returncode")
+    mins = (time.time() - started) / 60
+    ok = rc == 0
+    msg = f"耗时 {mins:.1f} 分钟" if ok else f"退出码 {rc},耗时 {mins:.1f} 分钟"
+    if rule.get("notify_result") and rule.get("channels"):
+        send_to(rule["channels"], f"{'✅' if ok else '❌'} {desc} {'完成' if ok else '失败'}", msg)
+    return ok, msg
+
+
+def _due_rules(now):
+    """现在这一分钟该跑、还没跑过的规则。"""
+    hm, key = f"{now:%H:%M}", f"{now:%Y-%m-%d %H:%M}"
+    due = []
+    for r in _rules():
+        if not r.get("enabled", True) or r.get("time") != hm:
+            continue
+        if now.isoweekday() not in r.get("days", []):
+            continue
+        if _fired.get(r.get("id")) == key or str(r.get("last_run", "")).startswith(key):
+            continue                      # 这一分钟已经跑过(服务重启也不会重复)
+        _fired[r["id"]] = key
+        due.append(r)
+    return due
+
+
+def _scheduler_loop():
+    log("定时调度已启动")
+    while True:
+        try:
+            for r in _due_rules(datetime.now()):
+                threading.Thread(target=fire_rule, args=(r, "定时"), daemon=True).start()
+        except Exception as e:
+            log(f"调度出错: {e}")
+        time.sleep(10 - (time.time() % 10) + 0.2)   # 对齐到每 10 秒检查一次
+
+
+# ============================================================
+# 其它查询
+# ============================================================
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except Exception:
+        return ""
+
+
+def ping(data):
+    zone = ""
+    try:
+        zone = subprocess.run(["uci", "get", "system.@system[0].zonename"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        pass
+    up = _read("/proc/uptime").split()
+    load = _read("/proc/loadavg").split()
+    mem = {}
+    for line in _read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        if k in ("MemTotal", "MemAvailable"):
+            mem[k] = int(v.split()[0]) // 1024
+    now = datetime.now()
+    return {
+        "version": VERSION,
+        "time": f"{now:%Y-%m-%d %H:%M:%S}",
+        "weekday": WEEKDAYS[now.weekday()],
+        "zone": zone or time.strftime("%Z"),
+        "uptime_h": round(float(up[0]) / 3600, 1) if up else None,
+        "load": " ".join(load[:3]),
+        "mem_total_mb": mem.get("MemTotal"),
+        "mem_free_mb": mem.get("MemAvailable"),
+    }
+
+
+def tasks_list(data):
+    tasks = _g.get("TASKS", {})
+    with _g["_state_lock"]:
+        state = {k: dict(v) for k, v in _g["_state"].items()}
+    items = []
+    for name, t in tasks.items():
+        st = state.get(name, {})
+        items.append({
+            "name": name,
+            "desc": t.get("desc", name),
+            "running": bool(st.get("running")),
+            "started_at": st.get("started_at"),
+            "finished_at": st.get("finished_at"),
+            "returncode": st.get("returncode"),
+            "source": st.get("source"),
+        })
+    return {"tasks": items}
+
+
+def tasks_run(data):
+    name = str(data.get("name") or "")
+    res = _g["trigger"](name, source="mqtt")
+    if not res.get("ok"):
+        raise ApiError(res.get("msg", "触发失败"))
+    return {"msg": res["msg"]}
+
+
+def _describe_cron(m, h, dom, mon, dow):
+    if dom == mon == dow == "*":
+        if m.isdigit() and h.isdigit():
+            return f"每天 {int(h):02d}:{int(m):02d}"
+        if m.isdigit() and h.startswith("*/"):
+            return f"每 {h[2:]} 小时(第 {int(m)} 分)"
+        if m.isdigit() and h == "*":
+            return f"每小时第 {int(m)} 分"
+        if m.startswith("*/") and h == "*":
+            return f"每 {m[2:]} 分钟"
+    return " ".join([m, h, dom, mon, dow])
+
+
+def cron_list(data):
+    try:
+        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5).stdout
+    except Exception as e:
+        raise ApiError(f"读不到 crontab: {e}")
+    items = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        cmd = parts[5]
+        scripts = re.findall(r"([\w\-]+\.(?:py|sh))", cmd)
+        items.append({
+            "when": _describe_cron(*parts[:5]),
+            "what": scripts[0] if scripts else cmd[:60],
+            "raw": line,
+        })
+    return {"cron": items}
+
+
+def log_tail(data):
+    n = max(1, min(int(data.get("n") or 80), 300))
+    path = _g.get("LOG_FILE", "/root/task_trigger.log")
+    lines = _read(path).splitlines()[:n]       # task_trigger 的日志新的在最上面
+    return {"lines": lines}
+
+
+ACTIONS = {
+    "ping": ping,
+    "tasks.list": tasks_list,
+    "tasks.run": tasks_run,
+    "channels.list": lambda d: channels_list(),
+    "channels.save": channels_save,
+    "channels.delete": channels_delete,
+    "channels.test": channels_test,
+    "rules.list": rules_list,
+    "rules.save": rules_save,
+    "rules.delete": rules_delete,
+    "rules.toggle": rules_toggle,
+    "rules.run": rules_run,
+    "cron.list": cron_list,
+    "log.tail": log_tail,
+}
+
+
+# ============================================================
+# MQTT 请求分发
+# ============================================================
+
+def handle_request(req: dict) -> dict:
+    """处理一条请求,返回应答(不含 id)。单独拿出来,方便测试。"""
+    token = str(req.get("token") or "")
+    want = str(_g.get("HTTP_TOKEN") or "")
+    if not want or not hmac.compare_digest(token.encode(), want.encode()):
+        return {"ok": False, "msg": "token 不对,检查 App 设置里的令牌"}
+    action = str(req.get("action") or "")
+    fn = ACTIONS.get(action)
+    if not fn:
+        return {"ok": False, "msg": f"不认识的操作「{action[:30]}」,路由器端可能需要更新"}
+    data = req.get("data") or {}
+    if not isinstance(data, dict):
+        return {"ok": False, "msg": "data 格式不对"}
+    try:
+        return {"ok": True, "data": fn(data)}
+    except ApiError as e:
+        return {"ok": False, "msg": str(e)}
+    except Exception as e:
+        log(f"处理 {action} 出错: {e}")
+        return {"ok": False, "msg": f"路由器出错: {e}"}
+
+
+def _on_req(client, userdata, msg):
+    try:
+        req = json.loads(msg.payload.decode("utf-8", errors="replace"))
+        if not isinstance(req, dict):
+            return
+    except Exception:
+        log("收到一条无法解析的请求,已忽略")
+        return
+    reply = str(req.get("reply") or "")
+    if not reply.startswith(RESP_PREFIX) or len(reply) > 120 or any(c in reply for c in "#+"):
+        log("请求里的 reply topic 不合法,已忽略")
+        return
+
+    def work():
+        resp = handle_request(req)
+        resp["id"] = req.get("id")
+        try:
+            client.publish(reply, json.dumps(resp, ensure_ascii=False), qos=1)
+        except Exception as e:
+            log(f"回复失败: {e}")
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _attach_loop():
+    """等 task_trigger 的 MQTT 客户端建好,把请求 topic 挂上去。"""
+    while True:
+        client = _g.get("_mqtt_client")
+        if client is not None:
+            break
+        if not _g.get("MQTT_ENABLE", True):
+            log("MQTT 没启用,App 连不上")
+            return
+        time.sleep(0.5)
+
+    # 只给这个 topic 单独注册回调,task_trigger 原来的 on_message 不会收到它
+    client.message_callback_add(TOPIC_REQ, _on_req)
+
+    orig = client.on_connect
+
+    def on_connect(*args, **kwargs):
+        if orig:
+            orig(*args, **kwargs)
+        try:
+            client.subscribe(TOPIC_REQ, qos=1)
+            log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
+        except Exception as e:
+            log(f"订阅 {TOPIC_REQ} 失败: {e}")
+
+    client.on_connect = on_connect
+    try:
+        if client.is_connected():
+            client.subscribe(TOPIC_REQ, qos=1)
+            log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
+    except Exception:
+        pass
+
+
+_started = False
+
+
+def start(g):
+    """由 task_trigger.py 的 main() 调用,传入它的 globals()。"""
+    global _g, _started
+    if _started:
+        return
+    _started = True
+    _g = g
+    threading.Thread(target=_attach_loop, daemon=True).start()
+    threading.Thread(target=_scheduler_loop, daemon=True).start()
+    log(f"模块已加载(v{VERSION}),规则 {len(_rules())} 条,Webhook {len(_webhooks())} 个")
