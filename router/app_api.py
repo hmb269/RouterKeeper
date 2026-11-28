@@ -49,11 +49,12 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.8"
+VERSION = "1.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -629,7 +630,7 @@ def _scheduler_loop():
 
 def _read(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except Exception:
         return ""
@@ -1272,17 +1273,38 @@ LAN_PORT = 8089
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
-LAN_ONLY = {"scripts.save", "scripts.delete", "system.update"}
+LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # 路由管家脚本运行器(由 app_api.py 自动生成,不要手动改)
-import json, os, subprocess, sys, threading, time
+import json, os, re, socket, subprocess, sys, threading, time
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 META = os.path.join(os.path.dirname(HERE), "scripts.json")
 MAX_LINES = 400
+MIHOMO_CONF = "/etc/mihomo/config.yaml"
+
+
+def proxy_url():
+    """路由器上 mihomo 的本地代理地址;端口连不上返回 (None, 原因)"""
+    try:
+        with open(MIHOMO_CONF, encoding="utf-8") as f:
+            txt = f.read()
+    except Exception:
+        return None, "没找到 " + MIHOMO_CONF
+    m = re.search(r"^(?:mixed-port|port):\s*(\d+)", txt, re.M)
+    port = int(m.group(1)) if m else 7890
+    s = socket.socket()
+    s.settimeout(1.5)
+    try:
+        s.connect(("127.0.0.1", port))
+        return f"http://127.0.0.1:{port}", None
+    except Exception:
+        return None, f"代理端口 {port} 连不上(mihomo 没在运行?)"
+    finally:
+        s.close()
 
 
 def main():
@@ -1313,6 +1335,15 @@ def main():
             lf.write(line + "\n")
             lf.flush()
         out(f"▶ {datetime.now():%Y-%m-%d %H:%M:%S} 开始运行「{meta.get('name', sid)}」(限时 {timeout} 秒)")
+        if meta.get("proxy"):
+            purl, perr = proxy_url()
+            if purl:
+                bypass = "localhost,127.0.0.1,qyapi.weixin.qq.com"
+                env.update(HTTP_PROXY=purl, HTTPS_PROXY=purl, http_proxy=purl, https_proxy=purl,
+                           NO_PROXY=bypass, no_proxy=bypass)
+                out(f"🌐 走代理 {purl}")
+            else:
+                out(f"⚠️ {perr},本次直连")
         p = subprocess.Popen([sys.executable, path], cwd=HERE, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         with open(pidp, "w") as pf:
@@ -1397,7 +1428,13 @@ def push(title, content="", to=None):
     if not ids:
         print("[rk] 没有推送渠道:在 App 里给脚本选默认渠道,或者 push(..., to=[...])", flush=True)
         return False
-    res = _api.send_to(ids, str(title), str(content))
+    # 推送走直连(企业微信等国内接口走代理反而可能被拒)
+    keys = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")
+    saved = {k: os.environ.pop(k) for k in keys if k in os.environ}
+    try:
+        res = _api.send_to(ids, str(title), str(content))
+    finally:
+        os.environ.update(saved)
     for r in res:
         print(f"[rk] 推送到 {r['name']}:{'成功' if r['ok'] else '失败 ' + r['msg']}", flush=True)
     return bool(res) and all(r["ok"] for r in res)
@@ -1518,6 +1555,7 @@ def scripts_save(data):
         "desc": str(d.get("desc") or "")[:200],
         "timeout": min(max(int(d.get("timeout") or 600), 10), 7200),
         "channels": [str(c) for c in (d.get("channels") or [])][:10],
+        "proxy": bool(d.get("proxy")),
         "updated": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
     }
     if not re.match(r"^sc_[0-9a-f]{8}$", meta["id"]):
@@ -1724,6 +1762,320 @@ def _start_lan_server():
     threading.Thread(target=serve, daemon=True).start()
 
 
+# ============================================================
+# 代理(路由器上已有的 mihomo:/usr/bin/mihomo -d /etc/mihomo)
+# ============================================================
+
+MIHOMO_DIR = "/etc/mihomo"
+MIHOMO_CONF = os.path.join(MIHOMO_DIR, "config.yaml")
+MIHOMO_INIT = "/etc/init.d/mihomo"
+
+
+def _mihomo_text():
+    return _read(MIHOMO_CONF)
+
+
+def _mihomo_port(txt=None):
+    m = re.search(r"^(?:mixed-port|port):\s*(\d+)", txt if txt is not None else _mihomo_text(), re.M)
+    return int(m.group(1)) if m else 7890
+
+
+def _mihomo_ctrl(txt):
+    m = re.search(r"^external-controller:\s*['\"]?([^'\"\s#]+)", txt, re.M)
+    if not m:
+        return None, ""
+    addr = m.group(1)
+    if addr.startswith(":"):
+        addr = "127.0.0.1" + addr
+    addr = addr.replace("0.0.0.0", "127.0.0.1")
+    sm = re.search(r"^secret:\s*['\"]?([^'\"\n#]*)", txt, re.M)
+    return "http://" + addr, (sm.group(1).strip() if sm else "")
+
+
+def _mihomo_pid():
+    try:
+        out = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=5).stdout.split()
+        return int(out[0]) if out else None
+    except Exception:
+        return None
+
+
+def _rss_mb(pid):
+    for line in _read(f"/proc/{pid}/status").splitlines():
+        if line.startswith("VmRSS:"):
+            return round(int(line.split()[1]) / 1024, 1)
+    return None
+
+
+def _port_open(port):
+    import socket
+    s = socket.socket()
+    s.settimeout(1.5)
+    try:
+        s.connect(("127.0.0.1", port))
+        return True
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def _providers(txt):
+    """解析 proxy-providers:[{name, url, path, line(url 所在行号)}]。不依赖 PyYAML。"""
+    lines = txt.splitlines()
+    out, inblock, base, cur = [], False, None, None
+    for i, ln in enumerate(lines):
+        if re.match(r"^proxy-providers:\s*(#.*)?$", ln):
+            inblock = True
+            continue
+        if not inblock:
+            continue
+        if ln.strip() == "" or ln.lstrip().startswith("#"):
+            continue
+        if not ln[0].isspace():
+            break
+        indent = len(ln) - len(ln.lstrip())
+        if base is None:
+            base = indent
+        if indent == base:
+            m = re.match(r"^\s*['\"]?([^:'\"]+)['\"]?:\s*(\{.*\})?\s*$", ln)
+            if not m:
+                continue
+            cur = {"name": m.group(1).strip(), "url": "", "path": "", "line": None}
+            out.append(cur)
+            if m.group(2):
+                um = re.search(r"url:\s*['\"]?([^'\",}\s]+)", m.group(2))
+                pm = re.search(r"path:\s*['\"]?([^'\",}\s]+)", m.group(2))
+                if um:
+                    cur["url"], cur["line"] = um.group(1), i
+                if pm:
+                    cur["path"] = pm.group(1)
+        elif cur is not None:
+            um = re.match(r"^\s*url:\s*['\"]?([^'\"\s#]+)", ln)
+            pm = re.match(r"^\s*path:\s*['\"]?([^'\"\s#]+)", ln)
+            if um and not cur["url"]:
+                cur["url"], cur["line"] = um.group(1), i
+            if pm and not cur["path"]:
+                cur["path"] = pm.group(1)
+    return out
+
+
+def _mask_url(u):
+    m = re.match(r"^(https?://[^/]+)(.*)$", u)
+    if not m:
+        return u[:12] + "…"
+    tail = m.group(2)
+    return m.group(1) + ("/…" + tail[-4:] if len(tail) > 10 else ("/…" if len(tail) > 1 else ""))
+
+
+def _provider_file(p):
+    path = p.get("path") or f"./proxies/{p['name']}.yaml"
+    return os.path.normpath(os.path.join(MIHOMO_DIR, path))
+
+
+def _count_nodes(path):
+    txt = _read(path)
+    if not txt:
+        return None
+    n = len(re.findall(r"^\s*-\s*\{?\s*['\"]?name['\"]?\s*:", txt, re.M))
+    return n or None
+
+
+def _ctrl_get(ctrl, secret, path, method="GET"):
+    req = urllib.request.Request(ctrl + path, method=method)
+    if secret:
+        req.add_header("Authorization", f"Bearer {secret}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=8) as r:
+        body = r.read()
+        return json.loads(body) if body else {}
+
+
+def proxy_status(data):
+    installed = os.path.exists("/usr/bin/mihomo") or os.path.exists(MIHOMO_CONF)
+    txt = _mihomo_text()
+    pid = _mihomo_pid()
+    port = _mihomo_port(txt)
+    provs = []
+    for p in _providers(txt):
+        f = _provider_file(p)
+        mtime = os.path.getmtime(f) if os.path.exists(f) else None
+        provs.append({"name": p["name"], "url": _mask_url(p["url"]) if p["url"] else "",
+                      "updated": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S") if mtime else None,
+                      "nodes": _count_nodes(f)})
+    now_node, group = None, None
+    ctrl, secret = _mihomo_ctrl(txt)
+    if ctrl and pid:
+        try:
+            px = _ctrl_get(ctrl, secret, "/proxies").get("proxies", {})
+            for name, v in px.items():
+                if name != "GLOBAL" and v.get("type") in ("Selector", "URLTest", "Fallback", "LoadBalance") and v.get("now"):
+                    group, now_node = name, v["now"]
+                    break
+        except Exception:
+            pass
+    return {
+        "installed": installed,
+        "running": bool(pid),
+        "rss_mb": _rss_mb(pid) if pid else None,
+        "port": port,
+        "listening": _port_open(port),
+        "autostart": any("mihomo" in f for f in (os.listdir("/etc/rc.d") if os.path.isdir("/etc/rc.d") else [])),
+        "providers": provs,
+        "controller": bool(ctrl),
+        "group": group,
+        "node": now_node,
+    }
+
+
+def _timed_get(url, proxy):
+    handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {})
+    opener = urllib.request.build_opener(handler)
+    t = time.time()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with opener.open(req, timeout=8) as r:
+            r.read(2048)
+        return int((time.time() - t) * 1000)
+    except Exception:
+        return None
+
+
+def proxy_test(data):
+    port = _mihomo_port()
+    purl = f"http://127.0.0.1:{port}"
+    targets = [("Google", "https://www.gstatic.com/generate_204"),
+               ("YouTube", "https://www.youtube.com/generate_204"),
+               ("GitHub", "https://github.com/"),
+               ("百度", "https://www.baidu.com/")]
+    up = _port_open(port)
+    res = [{"name": n, "direct_ms": None, "proxy_ms": None} for n, _ in targets]
+
+    def one(i, url, key, proxy):
+        res[i][key] = _timed_get(url, proxy)
+
+    ths = []
+    for i, (_, url) in enumerate(targets):
+        ths.append(threading.Thread(target=one, args=(i, url, "direct_ms", None), daemon=True))
+        if up:
+            ths.append(threading.Thread(target=one, args=(i, url, "proxy_ms", purl), daemon=True))
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(12)
+    return {"results": res, "proxy_up": up}
+
+
+def _mihomo_restart(wait=20):
+    try:
+        subprocess.run([MIHOMO_INIT, "restart"], capture_output=True, timeout=40)
+    except Exception as e:
+        raise ApiError(f"重启 mihomo 失败: {e}")
+    port = _mihomo_port()
+    for _ in range(wait * 2):
+        time.sleep(0.5)
+        if _port_open(port):
+            return True
+    return False
+
+
+def proxy_restart(data):
+    if not os.path.exists(MIHOMO_INIT):
+        raise ApiError("没找到 /etc/init.d/mihomo")
+    ok = _mihomo_restart()
+    log("重启 mihomo")
+    if not ok:
+        raise ApiError("mihomo 重启后 20 秒内没起来,检查配置")
+    return {"msg": "已重启,代理正常"}
+
+
+def proxy_update_sub(data):
+    txt = _mihomo_text()
+    provs = [p for p in _providers(txt) if p["url"].startswith("http")]
+    if not provs:
+        raise ApiError("配置里没有订阅(proxy-providers)")
+    ctrl, secret = _mihomo_ctrl(txt)
+    if ctrl and _mihomo_pid():
+        done = []
+        for p in provs:
+            try:
+                _ctrl_get(ctrl, secret, "/providers/proxies/" + quote(p["name"], safe=""), method="PUT")
+                done.append(p["name"])
+            except Exception as e:
+                raise ApiError(f"更新「{p['name']}」失败: {e}")
+        return {"msg": "已更新订阅:" + "、".join(done)}
+    # 没开控制接口:把旧节点文件挪开再重启,让它重新下载;下载失败就还原
+    moved = []
+    for p in provs:
+        f = _provider_file(p)
+        if os.path.exists(f):
+            os.replace(f, f + ".rkbak")
+            moved.append(f)
+    _mihomo_restart(wait=15)
+    for _ in range(40):
+        if all(os.path.exists(f) for f in moved):
+            break
+        time.sleep(0.5)
+    failed = [f for f in moved if not os.path.exists(f)]
+    for f in moved:
+        if f in failed:
+            os.replace(f + ".rkbak", f)
+        else:
+            try:
+                os.remove(f + ".rkbak")
+            except FileNotFoundError:
+                pass
+    if failed:
+        _mihomo_restart(wait=15)
+        raise ApiError("订阅下载失败,已恢复原来的节点")
+    log("更新代理订阅")
+    return {"msg": "订阅已更新"}
+
+
+def proxy_set_sub(data):
+    url = str(data.get("url") or "").strip()
+    if not re.match(r"^https?://\S+$", url):
+        raise ApiError("订阅链接要以 http:// 或 https:// 开头")
+    txt = _mihomo_text()
+    provs = [p for p in _providers(txt) if p["line"] is not None]
+    if not provs:
+        raise ApiError("配置里没有订阅(proxy-providers),没法自动替换")
+    name = str(data.get("name") or provs[0]["name"])
+    p = next((x for x in provs if x["name"] == name), None)
+    if not p:
+        raise ApiError(f"没有叫「{name}」的订阅")
+    lines = txt.splitlines(True)
+    lines[p["line"]] = lines[p["line"]].replace(p["url"], url.replace("\\", ""), 1)
+    new = "".join(lines)
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    bak = os.path.join(BACKUP_DIR, f"mihomo-config.yaml.{datetime.now():%Y%m%d%H%M%S}")
+    shutil.copy2(MIHOMO_CONF, bak)
+    with open(MIHOMO_CONF + ".tmp", "w", encoding="utf-8") as f:
+        f.write(new)
+    os.replace(MIHOMO_CONF + ".tmp", MIHOMO_CONF)
+    # 旧订阅的节点文件删掉,让 mihomo 按新链接下载
+    f = _provider_file(p)
+    if os.path.exists(f):
+        os.replace(f, f + ".rkbak")
+    up = _mihomo_restart(wait=25)
+    for _ in range(40):
+        if not up or os.path.exists(f):
+            break
+        time.sleep(0.5)
+    if not up or not os.path.exists(f):
+        shutil.copy2(bak, MIHOMO_CONF)
+        if os.path.exists(f + ".rkbak"):
+            os.replace(f + ".rkbak", f)
+        _mihomo_restart(wait=15)
+        raise ApiError("新订阅没拉下来节点,已恢复原来的配置")
+    try:
+        os.remove(f + ".rkbak")
+    except FileNotFoundError:
+        pass
+    log(f"更换代理订阅「{name}」")
+    return {"msg": f"订阅已更换,共 {_count_nodes(f) or '?'} 个节点"}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -1755,6 +2107,11 @@ ACTIONS = {
     "scripts.log": scripts_log,
     "scripts.stop": scripts_stop,
     "system.update": system_update,
+    "proxy.status": proxy_status,
+    "proxy.test": proxy_test,
+    "proxy.restart": proxy_restart,
+    "proxy.update_sub": proxy_update_sub,
+    "proxy.set_sub": proxy_set_sub,
     "log.tail": log_tail,
 }
 

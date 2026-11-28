@@ -198,8 +198,8 @@ final class RouterAPI: ObservableObject {
         }
     }
 
-    func get<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
-        let d = try await call(action, data)
+    func get<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self, timeout: Double = 15) async throws -> T {
+        let d = try await call(action, data, timeout: timeout)
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
         do {
@@ -213,12 +213,12 @@ final class RouterAPI: ObservableObject {
 
     static let lanPort = 8089
 
-    func lan<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
+    func lan<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self, timeout: Double = 8) async throws -> T {
         let host = settings.lanHost.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty, let url = URL(string: "http://\(host):\(Self.lanPort)/") else {
             throw APIError.msg("先在设置里填路由器内网地址")
         }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["id": UUID().uuidString, "token": settings.token, "action": action, "data": data]

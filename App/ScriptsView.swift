@@ -197,6 +197,9 @@ struct ScriptDetailView: View {
                         }
                         HStack(spacing: 6) {
                             Pill(text: "限时 " + timeoutText(d.script.timeout ?? 600))
+                            if d.script.proxy == true {
+                                Pill(text: "走代理", color: Theme.accent)
+                            }
                             if let u = d.script.updated {
                                 Pill(text: "修改于 " + shortTime(u))
                             }
@@ -433,6 +436,7 @@ struct ScriptEditor: View {
     @State private var desc = ""
     @State private var timeout = 600
     @State private var channels: [String] = []
+    @State private var proxy = false
     @State private var allChannels: [Channel] = []
     @State private var loaded = false
     @State private var saving = false
@@ -454,6 +458,14 @@ struct ScriptEditor: View {
                     TextField("名字，比如「公网 IP 变化提醒」", text: $name)
                     TextField("说明（可不填）", text: $desc, axis: .vertical)
                     Stepper("限时 \(timeLabel)", value: $timeout, in: 10...7200, step: timeout < 120 ? 10 : 60)
+                    Toggle(isOn: $proxy) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("走代理")
+                            Text("访问国外网站（NBA、YouTube 等）时打开，用路由器上的 mihomo。推送不受影响，始终直连。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 Section {
@@ -531,6 +543,7 @@ struct ScriptEditor: View {
                     desc = m.desc ?? ""
                     timeout = m.timeout ?? 600
                     channels = m.channels ?? []
+                    proxy = m.proxy ?? false
                 }
                 allChannels = (try? await api.get("channels.list", as: ChannelsResp.self).channels) ?? []
             }
@@ -560,6 +573,7 @@ struct ScriptEditor: View {
             "code": code,
             "timeout": timeout,
             "channels": channels,
+            "proxy": proxy,
         ]
         if let m = meta { s["id"] = m.id }
         do {

@@ -269,6 +269,7 @@ struct ScriptMeta: Decodable, Identifiable, Hashable {
     var desc: String?
     var timeout: Int?
     var channels: [String]?
+    var proxy: Bool?
     var updated: String?
     var size: Int?
     var lastAt: String?
@@ -278,6 +279,39 @@ struct ScriptMeta: Decodable, Identifiable, Hashable {
 }
 
 struct ScriptsResp: Decodable { var scripts: [ScriptMeta] }
+
+// MARK: - 代理（路由器上的 mihomo）
+
+struct ProxyProvider: Decodable, Hashable {
+    var name: String
+    var url: String?
+    var updated: String?
+    var nodes: Int?
+}
+
+struct ProxyStatus: Decodable {
+    var installed: Bool
+    var running: Bool
+    var rssMb: Double?
+    var port: Int
+    var listening: Bool
+    var autostart: Bool?
+    var providers: [ProxyProvider]
+    var controller: Bool?
+    var group: String?
+    var node: String?
+}
+
+struct ProxyTestItem: Decodable, Hashable {
+    var name: String
+    var directMs: Int?
+    var proxyMs: Int?
+}
+
+struct ProxyTestResp: Decodable {
+    var results: [ProxyTestItem]
+    var proxyUp: Bool?
+}
 struct ScriptResp: Decodable { var script: ScriptMeta }
 struct ScriptDetail: Decodable { var script: ScriptMeta; var code: String }
 struct ScriptLogResp: Decodable { var lines: [String]; var running: Bool }
