@@ -8,6 +8,7 @@ struct RulesView: View {
     @State private var channels: [Channel] = []
     @State private var tasks: [TaskItem] = []
     @State private var editing: Rule?
+    @State private var editingCron: CronItem?
     @State private var toast: String?
 
     var body: some View {
@@ -48,13 +49,21 @@ struct RulesView: View {
                                 HStack {
                                     Text(c.what).font(.subheadline)
                                     Spacer()
-                                    Text(c.when).font(.caption).foregroundStyle(.secondary)
+                                    Text(c.isEnabled ? c.when : "已停用")
+                                        .font(.caption)
+                                        .foregroundStyle(c.isEnabled ? Color.secondary : Color.orange)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
                                 }
+                                .opacity(c.isEnabled ? 1 : 0.6)
+                                .contentShape(Rectangle())
+                                .onTapGesture { editingCron = c }
                             }
                         } header: {
-                            Text("路由器原有定时任务（只读）")
+                            Text("路由器原有定时任务")
                         } footer: {
-                            Text("这些写在 crontab 里，App 不会改动它们。")
+                            Text("写在 crontab 里的任务。点一项可以改时间或停用，执行的命令本身不能在 App 里改。")
                         }
                     }
                 }
@@ -77,6 +86,13 @@ struct RulesView: View {
                         rules.append(saved)
                     }
                     toast = "已保存"
+                }
+                .environmentObject(api)
+            }
+            .sheet(item: $editingCron) { item in
+                CronEditor(item: item) { list in
+                    cron = list
+                    toast = "已修改"
                 }
                 .environmentObject(api)
             }
@@ -213,23 +229,7 @@ struct RuleEditor: View {
                         Text("自定义").tag("custom")
                     }
                     .pickerStyle(.segmented)
-                    HStack(spacing: 6) {
-                        ForEach(1...7, id: \.self) { d in
-                            let on = rule.days.contains(d)
-                            Button {
-                                if on { rule.days.removeAll { $0 == d } } else { rule.days.append(d) }
-                                rule.days.sort()
-                            } label: {
-                                Text(Weekday.names[d - 1])
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    .background(on ? Color.accentColor : Color.secondary.opacity(0.15),
-                                                in: RoundedRectangle(cornerRadius: 8))
-                                    .foregroundStyle(on ? Color.white : Color.primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    WeekdayChips(days: $rule.days)
                 }
 
                 Section("做什么") {
@@ -329,20 +329,11 @@ struct RuleEditor: View {
     }
 
     private var preset: String {
-        let s = Set(rule.days)
-        if s.count == 7 { return "all" }
-        if s == [1, 2, 3, 4, 5] { return "work" }
-        if s == [6, 7] { return "weekend" }
-        return "custom"
+        WeekdayChips.preset(rule.days)
     }
 
     private func applyPreset(_ p: String) {
-        switch p {
-        case "all": rule.days = [1, 2, 3, 4, 5, 6, 7]
-        case "work": rule.days = [1, 2, 3, 4, 5]
-        case "weekend": rule.days = [6, 7]
-        default: break
-        }
+        if let d = WeekdayChips.days(for: p) { rule.days = d }
     }
 
     private func dateFrom(_ hm: String) -> Date {

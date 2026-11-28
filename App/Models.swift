@@ -111,7 +111,16 @@ struct CronItem: Decodable, Identifiable {
     var when: String
     var what: String
     var raw: String
+    var command: String?
+    var enabled: Bool?
+    var mode: String?       // daily / interval / custom
+    var expr: String?       // 5 段时间字段
+    var time: String?       // daily: "18:10"
+    var days: [Int]?        // daily: 1=周一 … 7=周日
+    var every: Int?         // interval: 每几小时
+    var minute: Int?        // interval: 第几分
     var id: String { raw }
+    var isEnabled: Bool { enabled ?? true }
 }
 
 struct SendResult: Decodable, Identifiable {

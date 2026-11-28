@@ -37,7 +37,7 @@ App 通过 EMQX（MQTT）跟路由器上的 `task_trigger.py` 通信，在外面
 - `/root/routerkeeper/channels.json`：Webhook 列表
 - 企业微信应用直接读 `/root/camera/camera_config.py` 里的 `WECOM_ACCOUNTS`
 
-原有的 crontab 定时任务 App 只读取显示，不会修改。
+原有的 crontab 定时任务可以在 App 里改时间、停用/启用（停用 = 在行首加 `#RK-OFF ` 注释掉），执行的命令不能改。每次修改前的 crontab 备份在 `/root/routerkeeper/crontab.bak`。
 
 ## 通信协议
 

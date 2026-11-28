@@ -26,7 +26,7 @@
     tasks.list / tasks.run   TASKS 里的任务(只能跑已注册的,跟原来一样)
     channels.list/save/delete/test     推送渠道:企业微信(读 camera_config.py)+ 多个 Webhook
     rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
-    cron.list                原有的 crontab(只读,App 不会改它)
+    cron.list / cron.save    原有的 crontab:只能改时间、停用/启用,命令本身不能改
     log.tail                 task_trigger.log 最近几行
 
 数据文件(都在本目录):
@@ -47,7 +47,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -668,40 +668,148 @@ def tasks_run(data):
     return {"msg": res["msg"]}
 
 
+CRON_OFF = "#RK-OFF "          # App 停用的行加这个前缀(注释掉),启用时去掉
+CRON_FIELD = re.compile(r"^[0-9*/,\-]{1,40}$")
+CRON_BACKUP = os.path.join(BASE_DIR, "crontab.bak")
+
+
+def _expand_dow(dow):
+    """cron 的星期字段 → [1..7](1=周一 7=周日)。看不懂返回 None。"""
+    if dow == "*":
+        return [1, 2, 3, 4, 5, 6, 7]
+    days = set()
+    for part in dow.split(","):
+        m = re.match(r"^(\d)(?:-(\d))?$", part)
+        if not m:
+            return None
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        if a > 7 or b > 7 or a > b:
+            return None
+        for d in range(a, b + 1):
+            days.add(7 if d == 0 else d)
+    return sorted(days)
+
+
+def _parse_cron(m, h, dom, mon, dow):
+    """把时间字段解析成 App 能编辑的形式。"""
+    base = {"expr": " ".join([m, h, dom, mon, dow])}
+    if dom == "*" and mon == "*" and m.isdigit():
+        days = _expand_dow(dow)
+        if h.isdigit() and days:
+            return dict(base, mode="daily", time=f"{int(h):02d}:{int(m):02d}", days=days)
+        if dow == "*" and (h == "*" or re.match(r"^\*/\d+$", h)):
+            every = 1 if h == "*" else int(h[2:])
+            return dict(base, mode="interval", every=every, minute=int(m))
+    return dict(base, mode="custom")
+
+
 def _describe_cron(m, h, dom, mon, dow):
-    if dom == mon == dow == "*":
-        if m.isdigit() and h.isdigit():
-            return f"每天 {int(h):02d}:{int(m):02d}"
-        if m.isdigit() and h.startswith("*/"):
-            return f"每 {h[2:]} 小时(第 {int(m)} 分)"
-        if m.isdigit() and h == "*":
-            return f"每小时第 {int(m)} 分"
-        if m.startswith("*/") and h == "*":
-            return f"每 {m[2:]} 分钟"
-    return " ".join([m, h, dom, mon, dow])
+    p = _parse_cron(m, h, dom, mon, dow)
+    if p["mode"] == "daily":
+        days = p["days"]
+        if len(days) == 7:
+            prefix = "每天"
+        elif days == [1, 2, 3, 4, 5]:
+            prefix = "工作日"
+        elif days == [6, 7]:
+            prefix = "周末"
+        else:
+            prefix = "每周" + "、".join("一二三四五六日"[d - 1] for d in days)
+        return f"{prefix} {p['time']}"
+    if p["mode"] == "interval":
+        if p["every"] == 1:
+            return f"每小时第 {p['minute']} 分"
+        return f"每 {p['every']} 小时(第 {p['minute']} 分)"
+    if m.startswith("*/") and h == "*" and dom == mon == dow == "*":
+        return f"每 {m[2:]} 分钟"
+    return p["expr"]
+
+
+def _crontab_lines():
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5)
+    if r.returncode != 0 and "no crontab" not in (r.stderr or "").lower():
+        raise ApiError(f"读不到 crontab: {(r.stderr or '').strip()[:100]}")
+    return r.stdout.splitlines()
+
+
+def _split_cron(line):
+    """一行 crontab → (是否启用, [5 个时间字段], 命令)。不是任务行返回 None。"""
+    s = line.strip()
+    enabled = True
+    if s.startswith(CRON_OFF):
+        enabled = False
+        s = s[len(CRON_OFF):].strip()
+    elif not s or s.startswith("#"):
+        return None
+    parts = s.split(None, 5)
+    if len(parts) < 6 or not all(CRON_FIELD.match(f) for f in parts[:5]):
+        return None
+    return enabled, parts[:5], parts[5]
 
 
 def cron_list(data):
     try:
-        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5).stdout
+        lines = _crontab_lines()
+    except ApiError:
+        raise
     except Exception as e:
         raise ApiError(f"读不到 crontab: {e}")
     items = []
-    for line in out.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+    for line in lines:
+        sp = _split_cron(line)
+        if not sp:
             continue
-        parts = line.split(None, 5)
-        if len(parts) < 6:
-            continue
-        cmd = parts[5]
+        enabled, fields, cmd = sp
         scripts = re.findall(r"([\w\-]+\.(?:py|sh))", cmd)
-        items.append({
-            "when": _describe_cron(*parts[:5]),
-            "what": scripts[0] if scripts else cmd[:60],
-            "raw": line,
-        })
+        items.append(dict(_parse_cron(*fields),
+                          when=_describe_cron(*fields),
+                          what=scripts[0] if scripts else cmd[:60],
+                          command=cmd,
+                          enabled=enabled,
+                          raw=line.strip()))
     return {"cron": items}
+
+
+def cron_save(data):
+    """只改时间和启用状态,命令原样保留。用 raw(原来那一行)定位。"""
+    raw = str(data.get("raw") or "").strip()
+    expr = str(data.get("expr") or "").split()
+    enabled = bool(data.get("enabled", True))
+    if len(expr) != 5 or not all(CRON_FIELD.match(f) for f in expr):
+        raise ApiError("时间格式不对,要 5 段,比如 30 6 * * *")
+    m, h = expr[0], expr[1]
+    if m.isdigit() and int(m) > 59 or h.isdigit() and int(h) > 23:
+        raise ApiError("时间超出范围")
+    with _file_lock:
+        lines = _crontab_lines()
+        for i, line in enumerate(lines):
+            if line.strip() != raw:
+                continue
+            sp = _split_cron(line)
+            if not sp:
+                break
+            new = " ".join(expr) + " " + sp[2]
+            if not enabled:
+                new = CRON_OFF + new
+            lines[i] = new
+            try:
+                with open(CRON_BACKUP, "w", encoding="utf-8") as f:
+                    f.write("\n".join(_crontab_lines()) + "\n")
+            except Exception:
+                pass
+            r = subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n",
+                               capture_output=True, text=True, timeout=5)
+            if r.returncode != 0:
+                raise ApiError(f"写入 crontab 失败: {(r.stderr or '').strip()[:100]}")
+            # OpenWrt 的 crond 改完重启一下最稳
+            try:
+                subprocess.run(["/etc/init.d/cron", "restart"], capture_output=True, timeout=10)
+            except Exception as e:
+                log(f"重启 cron 失败(改动已写入): {e}")
+            log(f"修改定时任务: {sp[2][:50]} → {' '.join(expr)}{'' if enabled else '(停用)'}")
+            return cron_list({})
+    raise ApiError("没找到这一行,crontab 可能被改过了,下拉刷新再试")
 
 
 def log_tail(data):
@@ -725,6 +833,7 @@ ACTIONS = {
     "rules.toggle": rules_toggle,
     "rules.run": rules_run,
     "cron.list": cron_list,
+    "cron.save": cron_save,
     "log.tail": log_tail,
 }
 
