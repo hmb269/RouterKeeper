@@ -52,7 +52,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.6"
+VERSION = "1.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1294,6 +1294,12 @@ def main():
         return 2
     path = os.path.join(HERE, sid + ".py")
     logp = os.path.join(HERE, sid + ".log")
+    pidp = os.path.join(HERE, sid + ".pid")
+    stopp = os.path.join(HERE, sid + ".stop")
+    try:
+        os.remove(stopp)
+    except FileNotFoundError:
+        pass
     timeout = int(meta.get("timeout") or 600)
     env = dict(os.environ, RK_SCRIPT_ID=sid, PYTHONUNBUFFERED="1",
                RK_CHANNELS=json.dumps(meta.get("channels") or [], ensure_ascii=False),
@@ -1308,6 +1314,8 @@ def main():
         out(f"▶ {datetime.now():%Y-%m-%d %H:%M:%S} 开始运行「{meta.get('name', sid)}」(限时 {timeout} 秒)")
         p = subprocess.Popen([sys.executable, path], cwd=HERE, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        with open(pidp, "w") as pf:
+            pf.write(str(p.pid))
         killed = []
         timer = threading.Timer(timeout, lambda: (killed.append(1), p.kill()))
         timer.start()
@@ -1316,7 +1324,18 @@ def main():
         rc = p.wait()
         timer.cancel()
         secs = time.time() - start
-        if killed:
+        try:
+            os.remove(pidp)
+        except FileNotFoundError:
+            pass
+        if os.path.exists(stopp):
+            rc = 130
+            out("⏹ 已手动停止")
+            try:
+                os.remove(stopp)
+            except FileNotFoundError:
+                pass
+        elif killed:
             rc = 124
             out(f"⏱ 超过 {timeout} 秒,已强制结束")
         out(f"■ 结束,退出码 {rc},用时 {secs:.1f} 秒")
@@ -1564,6 +1583,33 @@ def scripts_run(data):
     return {"msg": "已开始运行"}
 
 
+def scripts_stop(data):
+    """停止正在运行的脚本:先 SIGTERM,3 秒还没退就 SIGKILL。"""
+    import signal
+    s = _get_script(str(data.get("id") or ""))
+    pidp = os.path.join(SCRIPTS_DIR, s["id"] + ".pid")
+    try:
+        pid = int(_read(pidp).strip())
+    except ValueError:
+        raise ApiError("这个脚本没有在运行")
+    if not os.path.exists(f"/proc/{pid}"):
+        raise ApiError("这个脚本已经结束了")
+    with open(os.path.join(SCRIPTS_DIR, s["id"] + ".stop"), "w") as f:
+        f.write("stop")
+    try:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            time.sleep(0.1)
+            if not os.path.exists(f"/proc/{pid}"):
+                break
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    log(f"手动停止脚本「{s['name']}」")
+    return {"msg": "已停止"}
+
+
 def scripts_log(data):
     s = _get_script(str(data.get("id") or ""))
     lines = _read(os.path.join(SCRIPTS_DIR, s["id"] + ".log")).splitlines()
@@ -1661,6 +1707,7 @@ ACTIONS = {
     "scripts.delete": scripts_delete,
     "scripts.run": scripts_run,
     "scripts.log": scripts_log,
+    "scripts.stop": scripts_stop,
     "log.tail": log_tail,
 }
 

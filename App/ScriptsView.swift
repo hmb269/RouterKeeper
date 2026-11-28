@@ -119,7 +119,7 @@ struct ScriptRow: View {
         if script.running == true { return "运行中…" }
         guard let at = script.lastAt else { return "还没运行过" }
         let rc = script.lastRc ?? -1
-        let result: String = rc == 0 ? "成功" : (rc == 124 ? "超时" : "失败（\(rc)）")
+        let result: String = rc == 0 ? "成功" : (rc == 124 ? "超时" : (rc == 130 ? "已停止" : "失败（\(rc)）"))
         return result + " · " + shortTime(at)
     }
 
@@ -173,6 +173,7 @@ struct ScriptDetailView: View {
     @State private var toast: String?
     @State private var error: String?
     @State private var scheduling: Rule?
+    @State private var stopping = false
     @State private var schedChannels: [Channel] = []
     @State private var schedTasks: [TaskItem] = []
 
@@ -201,25 +202,35 @@ struct ScriptDetailView: View {
                             }
                             Pill(text: d.script.id)
                         }
-                        Button {
-                            Task { await run() }
-                        } label: {
-                            HStack {
-                                if running {
-                                    ProgressView().tint(.white)
-                                } else {
-                                    Image(systemName: "play.fill")
+                        if running {
+                            HStack(spacing: 10) {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("运行中…")
                                 }
-                                Text(running ? "运行中…" : "运行")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                Button {
+                                    Task { await stop() }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if stopping { ProgressView().tint(.white) } else { Image(systemName: "stop.fill") }
+                                        Text("停止")
+                                    }
+                                    .font(.headline)
+                                    .padding(.horizontal, 22)
+                                    .padding(.vertical, 13)
+                                    .foregroundStyle(.white)
+                                    .background(Theme.down.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(stopping)
                             }
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .foregroundStyle(.white)
-                            .background(Theme.accent.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        } else {
+                            PrimaryButton(title: "运行") { Task { await run() } }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(running)
                     }
                     .padding(.vertical, 6)
                 }
@@ -322,7 +333,7 @@ struct ScriptDetailView: View {
 
     private func lineColor(_ line: String) -> Color {
         if line.hasPrefix("▶") || line.hasPrefix("■") { return Color.white.opacity(0.5) }
-        if line.hasPrefix("⏱") || line.contains("Traceback") || line.contains("Error") { return Color(red: 1.0, green: 0.45, blue: 0.42) }
+        if line.hasPrefix("⏱") || line.hasPrefix("⏹") || line.contains("Traceback") || line.contains("Error") || line.contains("失败") { return Color(red: 1.0, green: 0.45, blue: 0.42) }
         if line.hasPrefix("[rk]") { return Color(red: 0.45, green: 0.82, blue: 1.0) }
         return Color(red: 0.86, green: 0.92, blue: 0.86)
     }
@@ -378,6 +389,22 @@ struct ScriptDetailView: View {
                 if !lg.running { break }
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+    }
+
+    private func stop() async {
+        stopping = true
+        defer { stopping = false }
+        do {
+            toast = try await api.get("scripts.stop", ["id": scriptID], as: MsgResp.self).msg
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if let lg = try? await api.get("scripts.log", ["id": scriptID], as: ScriptLogResp.self) {
+                output = lg.lines
+                running = lg.running
+            }
+            onChange()
+        } catch {
+            toast = error.localizedDescription
         }
     }
 
