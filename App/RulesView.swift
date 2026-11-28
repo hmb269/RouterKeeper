@@ -143,6 +143,15 @@ struct RuleRow: View {
     let summary: String
     let onToggle: (Bool) -> Void
 
+    private var lastOK: Bool { rule.lastOk ?? false }
+
+    private var lastText: String {
+        let mark: String = lastOK ? "✓ " : "✗ "
+        let when: String = shortTime(rule.lastRun ?? "")
+        let msg: String = rule.lastMsg ?? ""
+        return mark + "上次 " + when + "  " + msg
+    }
+
     var body: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
@@ -154,11 +163,10 @@ struct RuleRow: View {
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let last = rule.lastRun {
-                    let ok = rule.lastOk ?? false
-                    Text((ok ? "✓ " : "✗ ") + "上次 " + shortTime(last) + "  " + (rule.lastMsg ?? ""))
+                if rule.lastRun != nil {
+                    Text(lastText)
                         .font(.caption2)
-                        .foregroundStyle(ok ? Color.green : Color.red)
+                        .foregroundStyle(lastOK ? Color.green : Color.red)
                         .lineLimit(2)
                 }
             }

@@ -28,7 +28,7 @@ struct ChannelsView: View {
 
                     Section {
                         ForEach(hooks) { c in
-                            row(c, subtitle: (c.kindName ?? c.kind ?? "") + ((c.enabled ?? true) ? "" : " · 已停用"))
+                            row(c, subtitle: hookSubtitle(c))
                                 .contentShape(Rectangle())
                                 .onTapGesture { editing = c }
                                 .swipeActions {
@@ -72,6 +72,12 @@ struct ChannelsView: View {
             guard api.isConnected else { return }
             await load()
         }
+    }
+
+    private func hookSubtitle(_ c: Channel) -> String {
+        let kind: String = c.kindName ?? c.kind ?? ""
+        let off: Bool = !(c.enabled ?? true)
+        return off ? kind + " · 已停用" : kind
     }
 
     @ViewBuilder
