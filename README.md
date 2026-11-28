@@ -1,0 +1,50 @@
+# 路由管家
+
+iPhone 上管理 TR3000 路由器自动化的 App：一键运行任务、定时规则、企业微信 + 多个 Webhook 推送。
+
+App 通过 EMQX（MQTT）跟路由器上的 `task_trigger.py` 通信，在外面用 4G 也能控制，路由器不开任何端口。
+
+## 路由器端安装
+
+1. 用 WinSCP 在路由器上新建文件夹 `/root/routerkeeper/`，把本仓库 `router/` 里的 `app_api.py` 和 `install.sh` 传进去。
+2. 在 WinSCP 里按 Ctrl+T 打开终端，运行：
+
+   ```sh
+   sh /root/routerkeeper/install.sh
+   ```
+
+   脚本会先备份 `task_trigger.py`，在它的 `main()` 里加几行加载代码，检查语法后重启 task-trigger 服务。
+3. 输出里看到「已订阅 App 请求 topic」就说明装好了。
+
+以后更新路由器端：覆盖 `app_api.py`，再运行一次 `install.sh`（不会重复添加）。
+
+还原：把 `/root/task_trigger.py.bak.时间` 改回 `task_trigger.py`，再执行 `/etc/init.d/task-trigger restart`。
+
+## App 设置
+
+「设置」页填写的内容跟 `task_trigger.py` 里的一致：
+
+| App | task_trigger.py |
+|---|---|
+| 服务器 | `MQTT_HOST` |
+| 端口 | `MQTT_PORT`（8883） |
+| 用户名 / 密码 | `MQTT_USERNAME` / `MQTT_PASSWORD` |
+| 令牌 | `HTTP_TOKEN` |
+
+## 数据存在哪
+
+- `/root/routerkeeper/rules.json`：定时规则
+- `/root/routerkeeper/channels.json`：Webhook 列表
+- 企业微信应用直接读 `/root/camera/camera_config.py` 里的 `WECOM_ACCOUNTS`
+
+原有的 crontab 定时任务 App 只读取显示，不会修改。
+
+## 通信协议
+
+手机发到 `home/app/req`：
+
+```json
+{"id":"随机串","token":"HTTP_TOKEN","action":"tasks.list","data":{},"reply":"home/app/resp/<客户端ID>"}
+```
+
+路由器回到 `reply`：`{"id":"…","ok":true,"data":{…}}` 或 `{"id":"…","ok":false,"msg":"原因"}`。

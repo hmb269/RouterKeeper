@@ -1,0 +1,183 @@
+import Foundation
+
+// 路由器 app_api.py 返回的数据。JSON 用下划线命名，解码时自动转成驼峰。
+
+struct PingInfo: Decodable {
+    var version: String
+    var time: String
+    var weekday: String
+    var zone: String
+    var uptimeH: Double?
+    var load: String
+    var memTotalMb: Int?
+    var memFreeMb: Int?
+}
+
+struct TaskItem: Decodable, Identifiable {
+    var name: String
+    var desc: String
+    var running: Bool
+    var startedAt: String?
+    var finishedAt: String?
+    var returncode: Int?
+    var source: String?
+    var id: String { name }
+}
+
+struct Channel: Codable, Identifiable, Hashable {
+    var id: String = ""
+    var type: String = "webhook"      // wecom / webhook
+    var name: String = ""
+    var kind: String? = "wecom_bot"
+    var kindName: String?
+    var url: String? = ""
+    var method: String? = "POST"
+    var contentType: String? = "json"
+    var headers: String? = ""
+    var body: String? = ""
+    var secret: String? = ""
+    var enabled: Bool? = true
+
+    var isWebhook: Bool { type == "webhook" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, name, kind, kindName, url, method, contentType, headers, body, secret, enabled
+    }
+}
+
+extension Channel {
+    // 路由器返回的字段可能不全，缺的用默认值
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "webhook"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        kindName = try c.decodeIfPresent(String.self, forKey: .kindName)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        method = try c.decodeIfPresent(String.self, forKey: .method)
+        contentType = try c.decodeIfPresent(String.self, forKey: .contentType)
+        headers = try c.decodeIfPresent(String.self, forKey: .headers)
+        body = try c.decodeIfPresent(String.self, forKey: .body)
+        secret = try c.decodeIfPresent(String.self, forKey: .secret)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+    }
+}
+
+struct Rule: Codable, Identifiable, Hashable {
+    var id: String = ""
+    var name: String = ""
+    var enabled: Bool = true
+    var time: String = "06:30"
+    var days: [Int] = [1, 2, 3, 4, 5, 6, 7]
+    var action: String = "message"   // message / task
+    var title: String = ""
+    var content: String = ""
+    var task: String = ""
+    var channels: [String] = []
+    var notifyResult: Bool = true
+    var lastRun: String?
+    var lastOk: Bool?
+    var lastMsg: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, enabled, time, days, action, title, content, task, channels, notifyResult, lastRun, lastOk, lastMsg
+    }
+}
+
+extension Rule {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        time = try c.decodeIfPresent(String.self, forKey: .time) ?? "06:30"
+        days = try c.decodeIfPresent([Int].self, forKey: .days) ?? []
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? "message"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        channels = try c.decodeIfPresent([String].self, forKey: .channels) ?? []
+        notifyResult = try c.decodeIfPresent(Bool.self, forKey: .notifyResult) ?? true
+        lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
+        lastOk = try c.decodeIfPresent(Bool.self, forKey: .lastOk)
+        lastMsg = try c.decodeIfPresent(String.self, forKey: .lastMsg)
+    }
+}
+
+struct CronItem: Decodable, Identifiable {
+    var when: String
+    var what: String
+    var raw: String
+    var id: String { raw }
+}
+
+struct SendResult: Decodable, Identifiable {
+    var name: String
+    var ok: Bool
+    var msg: String
+    var id: String { name + msg }
+}
+
+// 应答外壳
+struct TasksResp: Decodable { var tasks: [TaskItem] }
+struct ChannelsResp: Decodable { var channels: [Channel]; var kinds: [String: String] }
+struct ChannelResp: Decodable { var channel: Channel }
+struct RulesResp: Decodable { var rules: [Rule] }
+struct RuleResp: Decodable { var rule: Rule }
+struct MsgResp: Decodable { var msg: String }
+struct TestResp: Decodable { var results: [SendResult] }
+struct CronResp: Decodable { var cron: [CronItem] }
+struct LogResp: Decodable { var lines: [String] }
+struct EmptyResp: Decodable {}
+
+// Webhook 类型（顺序就是选择器里的顺序）
+enum WebhookKind: String, CaseIterable, Identifiable {
+    case wecomBot = "wecom_bot", dingtalk, feishu, bark, serverchan, custom
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .wecomBot: return "企业微信群机器人"
+        case .dingtalk: return "钉钉机器人"
+        case .feishu: return "飞书机器人"
+        case .bark: return "Bark"
+        case .serverchan: return "Server酱"
+        case .custom: return "自定义"
+        }
+    }
+    var placeholder: String {
+        switch self {
+        case .wecomBot: return "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+        case .dingtalk: return "https://oapi.dingtalk.com/robot/send?access_token=…"
+        case .feishu: return "https://open.feishu.cn/open-apis/bot/v2/hook/…"
+        case .bark: return "https://api.day.app/你的Key"
+        case .serverchan: return "https://sctapi.ftqq.com/你的SendKey.send"
+        case .custom: return "https://example.com/hook"
+        }
+    }
+    var help: String {
+        switch self {
+        case .wecomBot: return "在企业微信群里「添加群机器人」，复制 Webhook 地址。"
+        case .dingtalk: return "群设置 → 机器人 → 自定义。安全设置选「加签」就把密钥填到下面；选「关键词」的话，消息内容里要带上那个关键词。"
+        case .feishu: return "群设置 → 群机器人 → 自定义机器人。开了「签名校验」就把密钥填到下面。"
+        case .bark: return "打开 Bark App，复制首页的地址（https://api.day.app/ 后面那段就是 Key）。"
+        case .serverchan: return "在 sct.ftqq.com 登录后复制 SendKey，地址格式 https://sctapi.ftqq.com/SendKey.send。"
+        case .custom: return "任意接口。模板里可以用 {title} 标题、{content} 内容、{text} 带时间的完整消息、{time} 时间，URL 里也能用。"
+        }
+    }
+    var needsSecret: Bool { self == .dingtalk || self == .feishu }
+}
+
+enum Weekday {
+    static let names = ["一", "二", "三", "四", "五", "六", "日"]
+
+    static func describe(_ days: [Int]) -> String {
+        let s = Set(days)
+        if s.count == 7 { return "每天" }
+        if s == [1, 2, 3, 4, 5] { return "工作日" }
+        if s == [6, 7] { return "周末" }
+        return "每周" + days.sorted().map { names[$0 - 1] }.joined(separator: "、")
+    }
+}

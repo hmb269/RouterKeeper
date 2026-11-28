@@ -10,7 +10,7 @@ final class MQTTClient: @unchecked Sendable {
         case message(topic: String, payload: Data)
     }
 
-    var onEvent: (@Sendable (Event) -> Void)?
+    var onEvent: ((Event) -> Void)?
 
     private let host: String
     private let port: UInt16

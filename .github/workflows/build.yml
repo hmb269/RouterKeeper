@@ -1,0 +1,73 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "router/**"
+      - "*.md"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "编译机（arm 排队太久时可选 macos-15-intel）"
+        required: false
+        default: "macos-latest"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          for attempt in 1 2 3; do
+            xcodebuild -project RouterKeeper.xcodeproj \
+              -target RouterKeeper \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build > build.log 2>&1 || true
+            grep -q "build system has crashed" build.log || break
+            echo "构建系统崩溃，第 $attempt 次重试"
+          done
+          if [ ! -d "build/Release-iphoneos/RouterKeeper.app" ]; then
+            grep -E "error:" build.log | sort -u | head -n 30 | while read -r line; do echo "::error::$line"; done
+            tail -n 40 build.log
+            exit 1
+          fi
+          grep -E "warning:" build.log | sort -u | head -n 30 || true
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/RouterKeeper.app Payload/
+          codesign --force --sign - Payload/RouterKeeper.app
+          zip -qry RouterKeeper.ipa Payload
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 路由管家 build ${{ github.run_number }}
+          files: RouterKeeper.ipa
+          body: |
+            路由管家 iPhone App。下载 RouterKeeper.ipa，用全能签安装。
+            路由器端文件在仓库的 router/ 目录。
