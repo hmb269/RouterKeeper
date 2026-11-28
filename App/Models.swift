@@ -77,12 +77,14 @@ struct Rule: Codable, Identifiable, Hashable {
     var task: String = ""
     var channels: [String] = []
     var notifyResult: Bool = true
+    var cloud: Bool = false
+    var cloudDelay: Int = 5
     var lastRun: String?
     var lastOk: Bool?
     var lastMsg: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, days, action, title, content, task, channels, notifyResult, lastRun, lastOk, lastMsg
+        case id, name, enabled, time, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, lastRun, lastOk, lastMsg
     }
 }
 
@@ -101,6 +103,8 @@ extension Rule {
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
         channels = try c.decodeIfPresent([String].self, forKey: .channels) ?? []
         notifyResult = try c.decodeIfPresent(Bool.self, forKey: .notifyResult) ?? true
+        cloud = try c.decodeIfPresent(Bool.self, forKey: .cloud) ?? false
+        cloudDelay = try c.decodeIfPresent(Int.self, forKey: .cloudDelay) ?? 5
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         lastOk = try c.decodeIfPresent(Bool.self, forKey: .lastOk)
         lastMsg = try c.decodeIfPresent(String.self, forKey: .lastMsg)
@@ -218,3 +222,41 @@ struct SettingGroup: Decodable, Identifiable {
 }
 
 struct SettingsResp: Decodable { var groups: [SettingGroup] }
+
+// 云端兜底
+struct CloudConfig: Decodable {
+    var url: String
+    var keySet: Bool
+    var keyMasked: String
+    var fallback: String
+    var offlineEnabled: Bool
+    var offlineChannels: [String]
+    var offlineAfter: Int
+    var lastSync: String?
+    var lastSyncOk: Bool?
+    var lastBeat: String?
+    var lastError: String?
+    var pendingAcks: Int?
+}
+
+struct CloudLogResult: Decodable, Identifiable {
+    var name: String
+    var ok: Bool
+    var msg: String
+    var id: String { name + msg }
+}
+
+struct CloudLog: Decodable, Identifiable {
+    var at: String
+    var rule: String
+    var summary: String
+    var results: [CloudLogResult]
+    var id: String { at + rule }
+}
+
+struct CloudStatus: Decodable {
+    var beat: String?
+    var syncedAt: String?
+    var rules: Int
+    var log: [CloudLog]
+}

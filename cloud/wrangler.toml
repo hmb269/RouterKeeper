@@ -1,0 +1,19 @@
+# 用 wrangler 部署时用（在网页后台部署可以不管这个文件）
+#   1. wrangler kv namespace create RK     → 把输出的 id 填到下面
+#   2. wrangler secret put RK_KEY          → 粘贴 App 里生成的密钥
+#   3. wrangler deploy
+name = "routerkeeper"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+kv_namespaces = [
+  { binding = "RK", id = "填 KV 的 id" }
+]
+
+[triggers]
+crons = ["* * * * *"]
+
+# 绑自己的域名（改成你的）
+routes = [
+  { pattern = "rk.example.com", custom_domain = true }
+]

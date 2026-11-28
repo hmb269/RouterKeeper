@@ -27,6 +27,7 @@
     channels.list/save/delete/test     推送渠道:企业微信(读 camera_config.py)+ 多个 Webhook
     rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
     cron.list / cron.save    原有的 crontab:只能改时间、停用/启用,命令本身不能改
+    cloud.get/save/test/status  云端兜底(Cloudflare Worker)
     settings.list/save/undo  脚本参数(SCRIPT_SETTINGS 里列出的变量,比如 Emby 账号密码)
     log.tail                 task_trigger.log 最近几行
 
@@ -50,11 +51,13 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.3"
+VERSION = "1.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
 RULES_FILE = os.path.join(BASE_DIR, "rules.json")
+CLOUD_FILE = os.path.join(BASE_DIR, "cloud.json")
+CLOUD_QUEUE_FILE = os.path.join(BASE_DIR, "cloud_queue.json")
 
 # 企业微信应用直接读摄像头脚本的配置(「我的」「周妞」),跟电饭锅监控一样
 CAMERA_CONFIG = "/root/camera/camera_config.py"
@@ -221,6 +224,7 @@ def channels_save(data):
             hooks.append(w)
         doc["webhooks"] = hooks
         _write_json(CHANNELS_FILE, doc)
+    cloud_dirty()
     log(f"保存 Webhook「{w['name']}」({KINDS[w['kind']]})")
     return {"channel": w}
 
@@ -237,6 +241,7 @@ def channels_delete(data):
         for r in rules.get("rules", []):
             r["channels"] = [c for c in r.get("channels", []) if c != cid]
         _write_json(RULES_FILE, rules)
+    cloud_dirty()
     return {}
 
 
@@ -395,15 +400,15 @@ def send_to(channel_ids, title, content):
                     _g["wecom_push"](text)
                 else:
                     raise RuntimeError("camera_config.py 里没有这个应用")
-                results.append({"name": f"企业微信·{name}", "ok": True, "msg": ""})
+                results.append({"id": cid, "name": f"企业微信·{name}", "ok": True, "msg": ""})
             except Exception as e:
-                results.append({"name": f"企业微信·{name}", "ok": False, "msg": str(e)[:200]})
+                results.append({"id": cid, "name": f"企业微信·{name}", "ok": False, "msg": str(e)[:200]})
         elif cid in hooks:
             w = hooks[cid]
             if not w.get("enabled", True):
                 continue
             ok, err = _send_one_webhook(w, title, content)
-            results.append({"name": w["name"], "ok": ok, "msg": err})
+            results.append({"id": cid, "name": w["name"], "ok": ok, "msg": err})
     for r in results:
         if not r["ok"]:
             log(f"推送到「{r['name']}」失败: {r['msg']}")
@@ -462,6 +467,8 @@ def _clean_rule(r):
         "task": task if action == "task" else "",
         "channels": channels,
         "notify_result": bool(r.get("notify_result", True)),
+        "cloud": bool(r.get("cloud", False)),
+        "cloud_delay": min(max(int(r.get("cloud_delay") or 5), 2), 60),
     }
 
 
@@ -496,6 +503,7 @@ def rules_save(data):
             rules.append(new)
         doc["rules"] = rules
         _write_json(RULES_FILE, doc)
+    cloud_dirty()
     log(f"保存规则「{new['name']}」{new['time']}")
     return {"rule": new}
 
@@ -506,6 +514,7 @@ def rules_delete(data):
         doc = _read_json(RULES_FILE, {"rules": []})
         doc["rules"] = [r for r in doc.get("rules", []) if r.get("id") != rid]
         _write_json(RULES_FILE, doc)
+    cloud_dirty()
     return {}
 
 
@@ -513,6 +522,7 @@ def rules_toggle(data):
     r = _update_rule(str(data.get("id") or ""), enabled=bool(data.get("enabled")))
     if not r:
         raise ApiError("找不到这条规则")
+    cloud_dirty()
     return {"rule": r}
 
 
@@ -542,19 +552,25 @@ def fire_rule(rule, how="定时"):
                 msg = "；".join(f"{r['name']}: {r['msg']}" for r in bad)[:300]
             else:
                 msg = f"已推送到 {len(res)} 个渠道"
+            if how == "定时":
+                done = [r["id"] for r in res if r["ok"]]
+                if done:
+                    cloud_ack(rule["id"], f"{now:%Y-%m-%d}", done)
         else:
-            ok, msg = _run_task_and_wait(rule)
+            ok, msg = _run_task_and_wait(rule, how, now)
     except Exception as e:
         ok, msg = False, str(e)[:300]
         log(f"规则「{rule['name']}」执行出错: {e}")
     _update_rule(rule["id"], last_run=f"{now:%Y-%m-%d %H:%M:%S}", last_ok=ok, last_msg=msg)
 
 
-def _run_task_and_wait(rule):
+def _run_task_and_wait(rule, how="定时", now=None):
     name = rule["task"]
     tasks, trigger = _g["TASKS"], _g["trigger"]
     desc = tasks[name]["desc"]
     res = trigger(name, source="路由管家")
+    if how == "定时" and (res.get("ok") or "正在跑" in str(res.get("msg", ""))):
+        cloud_ack(rule["id"], f"{(now or datetime.now()):%Y-%m-%d}", ["__run__"])
     if not res.get("ok"):
         if rule.get("notify_result") and rule.get("channels"):
             send_to(rule["channels"], f"⚠️ {desc} 没有执行", res.get("msg", ""))
@@ -1003,6 +1019,239 @@ def settings_undo(data):
     return _group_state(g)
 
 
+# ============================================================
+# 云端兜底(Cloudflare Worker)
+# ============================================================
+#
+# 路由器做三件事:
+#   同步 —— 规则 / 渠道有改动就把整份清单传给 Worker
+#   打卡 —— 定时规则推送成功后告诉 Worker「这条今天已发」(失败的渠道不打卡,Worker 会补)
+#   心跳 —— 每 5 分钟报一次平安
+# 打卡失败会放进队列,每 30 秒重试,30 分钟内都会继续试。
+
+_cloud_lock = threading.Lock()
+_cloud_state = {"dirty": True, "last_sync": None, "last_sync_ok": None, "last_beat": None, "last_error": ""}
+
+
+def _cloud_cfg():
+    c = _read_json(CLOUD_FILE, {})
+    c.setdefault("url", "")
+    c.setdefault("key", "")
+    c.setdefault("fallback", "")
+    c.setdefault("offline_enabled", False)
+    c.setdefault("offline_channels", [])
+    c.setdefault("offline_after", 15)
+    return c
+
+
+def _cloud_on(c=None):
+    c = c or _cloud_cfg()
+    return bool(c.get("url") and c.get("key"))
+
+
+def _cloud_req(path, body=None, c=None):
+    import requests
+    c = c or _cloud_cfg()
+    url = c["url"].rstrip("/") + path
+    headers = {"Authorization": f"Bearer {c['key']}"}
+    if body is None:
+        r = requests.get(url, headers=headers, timeout=12)
+    else:
+        r = requests.post(url, json=body, headers=headers, timeout=12)
+    try:
+        j = r.json()
+    except Exception:
+        raise RuntimeError(f"HTTP {r.status_code},返回的不是 JSON(地址对吗?)")
+    if not j.get("ok"):
+        raise RuntimeError(j.get("msg") or f"HTTP {r.status_code}")
+    return j
+
+
+def cloud_dirty():
+    _cloud_state["dirty"] = True
+
+
+def _cloud_payload(c):
+    hooks = {w["id"]: w for w in _webhooks()}
+    wecom = {}
+    for name, a in _wecom_apps().items():
+        wecom[name] = {"corpid": a.get("corpid"), "secret": a.get("secret"),
+                       "agentid": a.get("agentid"), "touser": a.get("touser", "@all")}
+    rules = []
+    for r in _rules():
+        rules.append({k: r.get(k) for k in ("id", "name", "enabled", "time", "days", "action", "title",
+                                             "content", "task", "channels", "cloud", "cloud_delay")})
+    return {
+        "rules": rules,
+        "webhooks": hooks,
+        "wecom": wecom,
+        "fallback": c.get("fallback", ""),
+        "offline": {"enabled": bool(c.get("offline_enabled")),
+                    "channels": c.get("offline_channels", []),
+                    "after_min": int(c.get("offline_after") or 15)},
+    }
+
+
+def cloud_sync(c=None):
+    c = c or _cloud_cfg()
+    if not _cloud_on(c):
+        return False
+    try:
+        _cloud_req("/sync", _cloud_payload(c), c)
+        _cloud_state.update(dirty=False, last_sync=f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+                            last_sync_ok=True, last_error="")
+        return True
+    except Exception as e:
+        _cloud_state.update(last_sync_ok=False, last_error=f"同步失败: {e}"[:200])
+        log(f"云端同步失败: {e}")
+        return False
+
+
+def _queue_load():
+    return _read_json(CLOUD_QUEUE_FILE, [])
+
+
+def _queue_save(q):
+    try:
+        _write_json(CLOUD_QUEUE_FILE, q)
+    except Exception:
+        pass
+
+
+def cloud_ack(rule_id, date, channels):
+    if not _cloud_on():
+        return
+    with _cloud_lock:
+        q = _queue_load()
+        q.append({"rule": rule_id, "date": date, "channels": channels, "t": time.time()})
+        _queue_save(q)
+    threading.Thread(target=_flush_queue, daemon=True).start()
+
+
+def _flush_queue():
+    with _cloud_lock:
+        q = _queue_load()
+        if not q:
+            return
+        c = _cloud_cfg()
+        left = []
+        for item in q:
+            if time.time() - item.get("t", 0) > 30 * 60:
+                log(f"打卡 30 分钟都没成功,放弃: {item.get('rule')}")
+                continue
+            try:
+                _cloud_req("/ack", {"date": item["date"], "rule": item["rule"],
+                                    "channels": item["channels"]}, c)
+            except Exception as e:
+                _cloud_state["last_error"] = f"打卡失败: {e}"[:200]
+                left.append(item)
+        _queue_save(left)
+
+
+def _cloud_loop():
+    last_beat = 0
+    last_sync = 0
+    while True:
+        try:
+            c = _cloud_cfg()
+            if _cloud_on(c):
+                now = time.time()
+                if _cloud_state["dirty"] or now - last_sync > 3600:
+                    if cloud_sync(c):
+                        last_sync = now
+                if now - last_beat >= 300:
+                    try:
+                        _cloud_req("/beat", {}, c)
+                        _cloud_state["last_beat"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+                        last_beat = now
+                    except Exception as e:
+                        _cloud_state["last_error"] = f"心跳失败: {e}"[:200]
+                        last_beat = now - 240          # 1 分钟后再试
+                _flush_queue()
+        except Exception as e:
+            log(f"云端线程出错: {e}")
+        time.sleep(30)
+
+
+def _mask_key(k):
+    return (k[:4] + "…" + k[-4:]) if len(k) > 10 else ("已设置" if k else "")
+
+
+def cloud_get(data):
+    c = _cloud_cfg()
+    return {
+        "url": c["url"],
+        "key_set": bool(c["key"]),
+        "key_masked": _mask_key(c["key"]),
+        "fallback": c["fallback"],
+        "offline_enabled": bool(c["offline_enabled"]),
+        "offline_channels": c["offline_channels"],
+        "offline_after": int(c["offline_after"] or 15),
+        "last_sync": _cloud_state["last_sync"],
+        "last_sync_ok": _cloud_state["last_sync_ok"],
+        "last_beat": _cloud_state["last_beat"],
+        "last_error": _cloud_state["last_error"],
+        "pending_acks": len(_queue_load()),
+    }
+
+
+def cloud_save(data):
+    c = _cloud_cfg()
+    url = str(data.get("url") or "").strip().rstrip("/")
+    if url and not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    if url and not re.match(r"^https?://[^\s/]+", url):
+        raise ApiError("Worker 地址格式不对,比如 https://rk.example.com")
+    c["url"] = url
+    key = str(data.get("key") or "").strip()
+    if key:                                   # 留空表示不改
+        if len(key) < 16:
+            raise ApiError("密钥太短,至少 16 位(可以在 App 里点「生成」)")
+        c["key"] = key
+    c["fallback"] = str(data.get("fallback") or "")
+    c["offline_enabled"] = bool(data.get("offline_enabled"))
+    c["offline_channels"] = [str(x) for x in (data.get("offline_channels") or [])][:10]
+    c["offline_after"] = min(max(int(data.get("offline_after") or 15), 10), 240)
+    with _file_lock:
+        _write_json(CLOUD_FILE, c)
+    try:
+        os.chmod(CLOUD_FILE, 0o600)
+    except Exception:
+        pass
+    cloud_dirty()
+    log("云端兜底设置已保存")
+    return cloud_get({})
+
+
+def cloud_test(data):
+    c = _cloud_cfg()
+    if not _cloud_on(c):
+        raise ApiError("先填好 Worker 地址和密钥并保存")
+    try:
+        p = _cloud_req("/ping", None, c)
+    except Exception as e:
+        raise ApiError(f"连不上 Worker: {e}")
+    ok = cloud_sync(c)
+    try:
+        _cloud_req("/beat", {}, c)
+        _cloud_state["last_beat"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+    except Exception:
+        pass
+    return {"msg": f"连接正常(Worker v{p.get('version')}),{'规则已同步' if ok else '但同步失败:' + _cloud_state['last_error']}"}
+
+
+def cloud_status(data):
+    c = _cloud_cfg()
+    if not _cloud_on(c):
+        raise ApiError("还没设置云端兜底")
+    try:
+        j = _cloud_req("/status", None, c)
+    except Exception as e:
+        raise ApiError(f"连不上 Worker: {e}")
+    return {"beat": j.get("beat"), "synced_at": j.get("synced_at"), "rules": j.get("rules", 0),
+            "log": j.get("log", [])}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -1021,6 +1270,10 @@ ACTIONS = {
     "settings.list": settings_list,
     "settings.save": settings_save,
     "settings.undo": settings_undo,
+    "cloud.get": cloud_get,
+    "cloud.save": cloud_save,
+    "cloud.test": cloud_test,
+    "cloud.status": cloud_status,
     "log.tail": log_tail,
 }
 
@@ -1121,4 +1374,5 @@ def start(g):
     _g = g
     threading.Thread(target=_attach_loop, daemon=True).start()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+    threading.Thread(target=_cloud_loop, daemon=True).start()
     log(f"模块已加载(v{VERSION}),规则 {len(_rules())} 条,Webhook {len(_webhooks())} 个")

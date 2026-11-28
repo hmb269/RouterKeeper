@@ -175,6 +175,11 @@ struct RuleRow: View {
                     Image(systemName: rule.action == "task" ? "play.rectangle" : "text.bubble")
                         .foregroundStyle(.tint)
                     Text(rule.name).font(.body.weight(.medium))
+                    if rule.cloud {
+                        Image(systemName: "icloud")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Text(summary)
                     .font(.caption)
@@ -294,6 +299,17 @@ struct RuleEditor: View {
                     Text(rule.action == "task"
                          ? "任务脚本本身发的企业微信推送照常，这里是额外再推一条「完成 / 失败」。"
                          : "可以多选。Webhook 在「推送」页添加。")
+                }
+
+                Section {
+                    Toggle("云端兜底", isOn: $rule.cloud)
+                    if rule.cloud {
+                        Stepper("没发出去的话，\(rule.cloudDelay) 分钟后补发", value: $rule.cloudDelay, in: 2...60)
+                    }
+                } footer: {
+                    Text(rule.action == "task"
+                         ? "路由器到点没执行这个任务时，由 Cloudflare 推一条告警。需要先在「设置 → 云端兜底」里配好。"
+                         : "路由器到点没发出去（断电、断网）时，由 Cloudflare 把没发成功的渠道补发一遍。需要先在「设置 → 云端兜底」里配好。")
                 }
 
                 if let last = rule.lastRun {

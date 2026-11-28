@@ -56,6 +56,17 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    NavigationLink {
+                        CloudSettingsView()
+                    } label: {
+                        Label("云端兜底", systemImage: "icloud")
+                    }
+                    .disabled(!api.isConnected)
+                } footer: {
+                    Text("路由器没按时推送时，由 Cloudflare Worker 补发；路由器离线时提醒你。")
+                }
+
                 if let info {
                     Section("路由器") {
                         LabeledContent("时间", value: "\(info.time) \(info.weekday)")

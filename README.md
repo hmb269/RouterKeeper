@@ -56,3 +56,7 @@ App 通过 EMQX（MQTT）跟路由器上的 `task_trigger.py` 通信，在外面
 - 只改文件顶格写的 `变量 = 值` 那一行，新值写成合法的 Python 字面量，不能写入代码。
 - 修改前自动备份到 `/root/routerkeeper/backups/`（每个文件保留 10 份），可以在 App 里一键恢复上一版。
 - 密码类参数 App 不显示原值。
+
+## 云端兜底
+
+路由器没按时推送时由 Cloudflare Worker 补发、路由器离线时提醒。部署步骤见 [CLOUD.md](CLOUD.md)，Worker 代码在 `cloud/worker.js`。
