@@ -28,6 +28,7 @@
     rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
     cron.list / cron.save    原有的 crontab:只能改时间、停用/启用,命令本身不能改
     cloud.get/save/test/status  云端兜底(Cloudflare Worker)
+    system.update            App 发来新版 app_api.py,替换后原地重启(只能走内网)
     scripts.*                自定义脚本(新建/修改/删除只能走内网 HTTP 8089)
     settings.list/save/undo  脚本参数(SCRIPT_SETTINGS 里列出的变量,比如 Emby 账号密码)
     log.tail                 task_trigger.log 最近几行
@@ -52,7 +53,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.7"
+VERSION = "1.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1271,7 +1272,7 @@ LAN_PORT = 8089
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
-LAN_ONLY = {"scripts.save", "scripts.delete"}
+LAN_ONLY = {"scripts.save", "scripts.delete", "system.update"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -1616,6 +1617,51 @@ def scripts_log(data):
     return {"lines": lines[-400:], "running": _script_info(s)["running"]}
 
 
+def system_update(data):
+    """App 把内置的新版 app_api.py 发过来:检查 → 备份 → 替换 → 重启服务。只能走内网。"""
+    code = str(data.get("code") or "").replace("\r\n", "\n")
+    if len(code.encode("utf-8")) > 1024 * 1024:
+        raise ApiError("文件太大")
+    m = re.search(r'^VERSION = "([\d.]+)"', code, re.M)
+    if not m or "def start(g)" not in code or "ACTIONS = {" not in code:
+        raise ApiError("这不是路由管家的 app_api.py")
+    new = m.group(1)
+    try:
+        compile(code, "app_api.py", "exec")
+    except SyntaxError as e:
+        raise ApiError(f"新版本语法检查没通过(第 {e.lineno} 行),没有更新")
+    me = os.path.abspath(__file__)
+    with _file_lock:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        shutil.copy2(me, os.path.join(BACKUP_DIR, f"app_api.py.v{VERSION}.{datetime.now():%Y%m%d%H%M%S}"))
+        for old in sorted((f for f in os.listdir(BACKUP_DIR) if f.startswith("app_api.py.v")), reverse=True)[BACKUP_KEEP:]:
+            try:
+                os.remove(os.path.join(BACKUP_DIR, old))
+            except Exception:
+                pass
+        tmp = me + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(code)
+        os.replace(tmp, me)
+    log(f"路由器端从 v{VERSION} 更新到 v{new},准备重启")
+    threading.Thread(target=_restart_self, daemon=True).start()
+    return {"msg": f"已更新到 v{new},路由器正在重启服务", "version": new}
+
+
+def _restart_self():
+    """原地重启 task_trigger 进程(进程号不变,procd 照常管理)。"""
+    import sys
+    time.sleep(1.5)
+    log("重启任务触发服务,加载新版本")
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    script = sys.argv[0] if sys.argv and sys.argv[0].endswith(".py") else _g.get("__file__", "/root/task_trigger.py")
+    os.execv(sys.executable, [sys.executable, script] + sys.argv[1:])
+
+
 def _is_lan(ip):
     import ipaddress
     try:
@@ -1650,7 +1696,7 @@ def _start_lan_server():
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                if n > SCRIPT_MAX_BYTES * 2:
+                if n > 2 * 1024 * 1024:
                     return self._send(413, {"ok": False, "msg": "请求太大"})
                 req = json.loads(self.rfile.read(n).decode("utf-8", errors="replace"))
                 if not isinstance(req, dict):
@@ -1708,6 +1754,7 @@ ACTIONS = {
     "scripts.run": scripts_run,
     "scripts.log": scripts_log,
     "scripts.stop": scripts_stop,
+    "system.update": system_update,
     "log.tail": log_tail,
 }
 

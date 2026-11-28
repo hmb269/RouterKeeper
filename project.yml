@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.1"
+    MARKETING_VERSION: "2.2"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -15,6 +15,9 @@ targets:
     platform: iOS
     sources:
       - App
+      # 路由器端文件打包进 App，设置里可以一键发给路由器
+      - path: router/app_api.py
+        buildPhase: resources
     info:
       path: App/Info.plist
       properties:

@@ -63,6 +63,19 @@ struct SettingsView: View {
                     PrimaryButton(title: "保存并重新连接", symbol: "arrow.triangle.2.circlepath") { saveAndConnect() }
                 }
 
+                RouterUpdateCard(routerVersion: info?.version) { v in
+                    Task {
+                        // 等路由器重启完，再读一次版本
+                        for _ in 0..<15 {
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            if let p = try? await api.get("ping", as: PingInfo.self) {
+                                info = p
+                                if p.version == v { break }
+                            }
+                        }
+                    }
+                }
+
                 AppearanceCard()
 
                 CardSection(footer: "路由器没按时推送时由 Cloudflare 补发；路由器离线时提醒你。") {
@@ -250,5 +263,110 @@ struct AppearanceCard: View {
             Text(label).font(.subheadline)
         }
         .padding(.vertical, 8)
+    }
+}
+
+// MARK: - 路由器端更新（App 里带着对应版本的 app_api.py）
+
+enum BundledRouter {
+    static var code: String? {
+        guard let url = Bundle.main.url(forResource: "app_api", withExtension: "py") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    static var version: String? {
+        guard let code else { return nil }
+        for line in code.split(separator: "\n") where line.hasPrefix("VERSION = \"") {
+            return line.replacingOccurrences(of: "VERSION = ", with: "").replacingOccurrences(of: "\"", with: "")
+        }
+        return nil
+    }
+
+    /// "1.10" > "1.9" 这种按数字比
+    static func newer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").compactMap { Int($0) }
+        let y = b.split(separator: ".").compactMap { Int($0) }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+}
+
+struct RouterUpdateCard: View {
+    @EnvironmentObject var api: RouterAPI
+    let routerVersion: String?
+    let onUpdated: (String) -> Void
+
+    @State private var busy = false
+    @State private var message: String?
+    @State private var ok = true
+    @State private var confirm = false
+
+    private var bundled: String { BundledRouter.version ?? "?" }
+    private var needs: Bool {
+        guard let r = routerVersion, let b = BundledRouter.version else { return false }
+        return BundledRouter.newer(b, than: r)
+    }
+
+    var body: some View {
+        CardSection(title: "路由器端", footer: "App 里带着对应版本的 app_api.py，点更新会通过家里内网发给路由器：先检查语法、备份旧版，再自动重启服务。要连家里 Wi-Fi。") {
+            HStack(spacing: 12) {
+                GradientIcon(symbol: needs ? "arrow.down.circle.fill" : "checkmark.seal.fill",
+                             colors: needs ? (.orange, Color(red: 1.0, green: 0.4, blue: 0.4)) : (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
+                             size: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(needs ? "有新版本" : "已是最新")
+                        .font(.subheadline.weight(.semibold))
+                    Text("路由器 v" + (routerVersion ?? "?") + " · App 内置 v" + bundled)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if busy {
+                    ProgressView()
+                } else {
+                    Button {
+                        if needs { Task { await update() } } else { confirm = true }
+                    } label: {
+                        Text(needs ? "更新" : "重新安装")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(needs ? Color.black.opacity(0.85) : Color.primary)
+                            .background(needs ? AnyShapeStyle(Theme.accent.gradient) : AnyShapeStyle(Color.white.opacity(0.10)), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(BundledRouter.code == nil || routerVersion == nil)
+                }
+            }
+            .padding(.vertical, 10)
+            if let message {
+                RowDivider()
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(ok ? Theme.up : Theme.down)
+                    .padding(.vertical, 10)
+            }
+        }
+        .confirmationDialog("路由器已经是 v\(routerVersion ?? "?")，还要重新安装吗？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("重新安装") { Task { await update() } }
+        }
+    }
+
+    private func update() async {
+        guard let code = BundledRouter.code else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let r = try await api.lan("system.update", ["code": code], as: MsgResp.self)
+            ok = true
+            message = r.msg
+            onUpdated(bundled)
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
     }
 }
