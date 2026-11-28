@@ -436,7 +436,9 @@ struct ScriptDetailView: View {
                     Task { await saveParam(p, v) }
                 }
             )) {
-                Label { Text(p.label).lineLimit(1) } icon: { paramIcon(p) }
+                Label {
+                    Text(p.label).fixedSize(horizontal: false, vertical: true)
+                } icon: { paramIcon(p) }
             }
             .disabled(savingParam == p.name)
         } else {
@@ -444,13 +446,19 @@ struct ScriptDetailView: View {
                 editingParam = p
             } label: {
                 HStack(spacing: 10) {
-                    Label { Text(shortLabel(p.label)).foregroundStyle(.primary).lineLimit(1) } icon: { paramIcon(p) }
-                        .layoutPriority(1)
+                    // 名字在上、当前值在下，长了就换行，不截断
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(p.label)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(p.display)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } icon: { paramIcon(p) }
                     Spacer(minLength: 8)
-                    Text(p.display)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -469,16 +477,6 @@ struct ScriptDetailView: View {
         default: sym = "textformat"
         }
         return Image(systemName: sym).foregroundStyle(Theme.accent)
-    }
-
-    /// 「喜欢的球队（中文队名）」→「喜欢的球队」，括号里的说明放到编辑页
-    private func shortLabel(_ s: String) -> String {
-        for sep in ["（", "("] {
-            if let r = s.range(of: sep), r.lowerBound > s.startIndex {
-                return String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return s
     }
 
     /// 返回错误信息；成功返回 nil
