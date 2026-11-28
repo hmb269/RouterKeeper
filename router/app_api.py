@@ -50,7 +50,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.2"
+VERSION = "1.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -827,12 +827,13 @@ def log_tail(data):
 # ============================================================
 #
 # 想在 App 里改别的变量,照着格式往这里加一条就行:
-#   type: str 文本 / secret 密码(App 里不显示原值) / int 整数 / float 小数
+#   type: str 文本 / url 网址(没写 http 会自动补 https://) / secret 密码(App 里不显示原值) / int 整数 / float 小数
 # 只认文件顶格写的 `变量名 = 值` 这一行,函数里面的同名变量不会动。
 
 SCRIPT_SETTINGS = [
     {"group": "Emby 保活", "file": "/root/emby/emby_keepalive.py", "items": [
-        {"var": "SERVER_URL", "label": "服务器地址", "type": "str"},
+        {"var": "SERVER_URL", "label": "服务器地址", "type": "url",
+         "note": "要带 https://,比如 https://emby.example.com:443(没写会自动补上)"},
         {"var": "USERNAME", "label": "用户名", "type": "str"},
         {"var": "PASSWORD", "label": "密码", "type": "secret"},
     ]},
@@ -957,6 +958,12 @@ def settings_save(data):
                 raise ApiError("不能包含换行")
             if len(v) > 2000:
                 raise ApiError("太长了")
+            if t == "url":
+                v = v.strip()
+                if not re.match(r"^https?://", v, re.I):
+                    v = "https://" + v
+                if not re.match(r"^https?://[^\s/]+", v, re.I) or re.search(r"\s", v):
+                    raise ApiError("网址格式不对,比如 https://emby.example.com:443")
             literal = repr(v)          # 写成合法的 Python 字符串,不会变成代码
     except (TypeError, ValueError):
         raise ApiError("要填数字")

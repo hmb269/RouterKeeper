@@ -189,6 +189,7 @@ struct SettingEditSheet: View {
         switch item.type {
         case "int": return .numberPad
         case "float": return .decimalPad
+        case "url": return .URL
         default: return .default
         }
     }
