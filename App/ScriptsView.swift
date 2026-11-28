@@ -47,6 +47,7 @@ struct ScriptsView: View {
     @State private var scripts: [ScriptMeta] = []
     @State private var creating = false
     @State private var toast: String?
+    @State private var deleting: ScriptMeta?
 
     var body: some View {
         NavigationStack {
@@ -70,10 +71,17 @@ struct ScriptsView: View {
                         .glassCard(24)
                     }
                     ForEach(scripts) { s in
-                        NavigationLink(value: s) {
-                            ScriptRow(script: s)
+                        SwipeDeleteRow(onDelete: { deleting = s }) {
+                            NavigationLink(value: s) {
+                                ScriptRow(script: s)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { deleting = s } label: {
+                                    Label("删除脚本", systemImage: "trash")
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                     Text("新建、修改、删除脚本要连家里 Wi-Fi；运行在哪都行。可以在脚本里点「设置定时运行」。")
                         .font(.caption)
@@ -96,11 +104,31 @@ struct ScriptsView: View {
                 .environmentObject(api)
             }
             .toast($toast)
+            .confirmationDialog("删除「\(deleting?.name ?? "")」？", isPresented: Binding(
+                get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+            ), titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let s = deleting { Task { await delete(s) } }
+                }
+            } message: {
+                Text("要连家里 Wi-Fi。代码会备份在路由器 backups 里。")
+            }
         }
         .task(id: api.connectGeneration) {
             guard api.isConnected else { return }
             await load()
         }
+    }
+
+    private func delete(_ s: ScriptMeta) async {
+        do {
+            _ = try await api.lan("scripts.delete", ["id": s.id], as: EmptyResp.self)
+            withAnimation { scripts.removeAll { $0.id == s.id } }
+            toast = "已删除「\(s.name)」"
+        } catch {
+            toast = error.localizedDescription
+        }
+        deleting = nil
     }
 
     private func load() async {

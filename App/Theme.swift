@@ -367,3 +367,41 @@ struct PrimaryButton: View {
         .disabled(busy)
     }
 }
+
+/// 左滑露出「删除」按钮的一行（用横向分页滚动实现，不跟上下滚动抢手势）
+struct SwipeDeleteRow<Content: View>: View {
+    var radius: CGFloat = 22
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var pos: Int? = 0
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                content()
+                    .containerRelativeFrame(.horizontal)
+                    .id(0)
+                Button {
+                    withAnimation(.snappy) { pos = 0 }
+                    onDelete()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "trash.fill").font(.body.weight(.semibold))
+                        Text("删除").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 78)
+                    .frame(maxHeight: .infinity)
+                    .background(Theme.down.gradient, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .id(1)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: $pos, anchor: .trailing)
+    }
+}
