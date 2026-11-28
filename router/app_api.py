@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.9"
+VERSION = "2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1522,7 +1522,164 @@ def scripts_list(data):
 
 def scripts_get(data):
     s = _get_script(str(data.get("id") or ""))
-    return {"script": _script_info(s), "code": _read(os.path.join(SCRIPTS_DIR, s["id"] + ".py"))}
+    code = _read(os.path.join(SCRIPTS_DIR, s["id"] + ".py"))
+    return {"script": _script_info(s), "code": code, "params": [_param_out(p) for p in _script_params(code)]}
+
+
+# ---------- 脚本参数:自动识别代码开头的大写常量,App 里直接用控件改 ----------
+#
+# 规则:模块顶层 `大写名字 = 字面量`(字符串/数字/True False/字符串列表)。
+# 如果代码里有「# ===== 设置 =====」这样的分隔行,只认这一段里的。
+# 名字说明取行尾注释,没有就取上一行的注释。
+
+_PARAM_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_SECRET_HINT = re.compile(r"PASS|PWD|TOKEN|SECRET|KEY|BDUSS|COOKIE", re.I)
+
+
+def _param_block(lines):
+    start = end = None
+    for i, ln in enumerate(lines, 1):
+        t = ln.strip()
+        if not (t.startswith("#") and "===" in t):
+            continue
+        if start is None and ("设置" in t or "配置" in t or "参数" in t):
+            start = i
+        elif start is not None and i > start:
+            end = i
+            break
+    return start, end
+
+
+def _script_params(src):
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    lines = src.splitlines()
+    blines = [ln.encode("utf-8") for ln in lines]
+    start, end = _param_block(lines)
+    names = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    names[t.id] = names.get(t.id, 0) + 1
+    out = []
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if not _PARAM_NAME.match(name) or names.get(name, 0) != 1:
+            continue
+        if start is not None and not (node.lineno > start and (end is None or node.lineno < end)):
+            continue
+        try:
+            val = ast.literal_eval(node.value)
+        except Exception:
+            continue
+        if isinstance(val, bool):
+            typ = "bool"
+        elif isinstance(val, int):
+            typ = "int"
+        elif isinstance(val, float):
+            typ = "float"
+        elif isinstance(val, str):
+            typ = "secret" if _SECRET_HINT.search(name) else "str"
+        elif isinstance(val, (list, tuple)) and all(isinstance(x, str) for x in val):
+            typ = "list"
+        else:
+            continue
+        # 说明:行尾注释 > 上一行注释 > 变量名
+        label = ""
+        tail = blines[node.end_lineno - 1][node.value.end_col_offset:].decode("utf-8", "replace")
+        if "#" in tail:
+            label = tail.split("#", 1)[1].strip()
+        elif node.lineno >= 2:
+            prev = lines[node.lineno - 2].strip()
+            if prev.startswith("#") and "===" not in prev:
+                label = prev.lstrip("#").strip()
+        out.append({"var": name, "type": typ, "value": val, "label": label[:60] or name, "node": node})
+    return out
+
+
+def _param_out(p):
+    v, t = p["value"], p["type"]
+    o = {"var": p["var"], "label": p["label"], "type": t}
+    if t == "bool":
+        o["on"] = v
+    elif t == "list":
+        o["items"] = list(v)
+    elif t == "secret":
+        o["value"] = _mask(v)
+        o["is_set"] = bool(v)
+    else:
+        o["value"] = str(v)
+    return o
+
+
+def _param_literal(t, raw):
+    def clean(x):
+        x = str(x if x is not None else "")
+        if "\n" in x or "\r" in x:
+            raise ApiError("不能包含换行")
+        if len(x) > 2000:
+            raise ApiError("太长了")
+        return x
+    try:
+        if t == "bool":
+            v = raw if isinstance(raw, bool) else str(raw).strip().lower() in ("1", "true", "yes", "on", "是")
+            return "True" if v else "False", v
+        if t == "int":
+            v = int(str(raw).strip())
+            return str(v), v
+        if t == "float":
+            v = float(str(raw).strip())
+            return repr(v), v
+    except (TypeError, ValueError):
+        raise ApiError("要填数字")
+    if t == "list":
+        if isinstance(raw, str):
+            raw = [x for x in re.split(r"[,，、\n]", raw)]
+        if not isinstance(raw, list):
+            raise ApiError("格式不对")
+        items = [clean(x).strip() for x in raw]
+        items = [x for x in items if x][:200]
+        return "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in items) + "]", items
+    v = clean(raw)
+    return json.dumps(v, ensure_ascii=False), v
+
+
+def scripts_param_save(data):
+    s = _get_script(str(data.get("id") or ""))
+    var = str(data.get("var") or "")
+    path = os.path.join(SCRIPTS_DIR, s["id"] + ".py")
+    with _file_lock:
+        src = _read(path)
+        p = next((x for x in _script_params(src) if x["var"] == var), None)
+        if not p:
+            raise ApiError(f"脚本里找不到参数 {var}")
+        t = p["type"]
+        if t == "secret" and not str(data.get("value") or ""):
+            raise ApiError("没填新值")
+        literal, val = _param_literal(t, data.get("value"))
+        if ast.literal_eval(literal) != val:          # 写进去的一定是纯字面量
+            raise ApiError("这个值没法安全写入")
+        node = p["node"].value
+        b = src.encode("utf-8")
+        starts = [0]
+        for ln in src.encode("utf-8").splitlines(True):
+            starts.append(starts[-1] + len(ln))
+        i0 = starts[node.lineno - 1] + node.col_offset
+        i1 = starts[node.end_lineno - 1] + node.end_col_offset
+        new = (b[:i0] + literal.encode("utf-8") + b[i1:]).decode("utf-8")
+        _write_script(path, new)
+        doc = _read_json(SCRIPTS_FILE, {"scripts": []})
+        for x in doc.get("scripts", []):
+            if x.get("id") == s["id"]:
+                x["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _write_json(SCRIPTS_FILE, doc)
+    log(f"改脚本参数「{s['name']}」{var}")
+    return {"params": [_param_out(x) for x in _script_params(new)]}
 
 
 def _check_code(code):
@@ -2100,6 +2257,7 @@ ACTIONS = {
     "cloud.status": cloud_status,
     "scripts.list": scripts_list,
     "scripts.get": scripts_get,
+    "scripts.param_save": scripts_param_save,
     "scripts.check": scripts_check,
     "scripts.save": scripts_save,
     "scripts.delete": scripts_delete,

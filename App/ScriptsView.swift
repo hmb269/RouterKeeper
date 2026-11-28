@@ -204,6 +204,8 @@ struct ScriptDetailView: View {
     @State private var stopping = false
     @State private var schedChannels: [Channel] = []
     @State private var schedTasks: [TaskItem] = []
+    @State private var editingParam: ScriptParam?
+    @State private var savingParam: String?
 
     var body: some View {
         List {
@@ -264,6 +266,18 @@ struct ScriptDetailView: View {
                         }
                     }
                     .padding(.vertical, 6)
+                }
+
+                if let params = d.params, !params.isEmpty {
+                    Section {
+                        ForEach(params) { p in
+                            paramRow(p)
+                        }
+                    } header: {
+                        Text("参数")
+                    } footer: {
+                        Text("改完直接生效，下次运行就用新值。在外面也能改。")
+                    }
                 }
 
                 Section {
@@ -344,6 +358,11 @@ struct ScriptDetailView: View {
                 .environmentObject(api)
             }
         }
+        .sheet(item: $editingParam) { p in
+            ParamEditSheet(param: p) { value in
+                await saveParam(p, value)
+            }
+        }
         .sheet(item: $scheduling) { r in
             RuleEditor(rule: r, channels: schedChannels, tasks: schedTasks) { _ in
                 toast = "已添加定时，在「自动化」里能看到"
@@ -383,6 +402,63 @@ struct ScriptDetailView: View {
     private func codeTitle(_ code: String) -> String {
         let n = code.components(separatedBy: "\n").count
         return "代码（" + String(n) + " 行）"
+    }
+
+    @ViewBuilder private func paramRow(_ p: ScriptParam) -> some View {
+        if p.type == "bool" {
+            Toggle(isOn: Binding(
+                get: { p.on == true },
+                set: { v in
+                    if let i = detail?.params?.firstIndex(where: { $0.name == p.name }) {
+                        detail?.params?[i].on = v
+                    }
+                    Task { await saveParam(p, v) }
+                }
+            )) {
+                Text(p.label)
+            }
+            .disabled(savingParam == p.name)
+        } else {
+            Button {
+                editingParam = p
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(p.label).foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(p.display)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    /// 返回错误信息；成功返回 nil
+    @discardableResult
+    private func saveParam(_ p: ScriptParam, _ value: Any) async -> String? {
+        savingParam = p.name
+        defer { savingParam = nil }
+        do {
+            let r = try await api.get("scripts.param_save", ["id": scriptID, "var": p.name, "value": value], as: ParamsResp.self)
+            detail?.params = r.params
+            if let i = detail?.params?.firstIndex(where: { $0.name == p.name }) {
+                toast = "\(r.params[i].label) 已改为 \(r.params[i].display)"
+            }
+            if let d = try? await api.get("scripts.get", ["id": scriptID], as: ScriptDetail.self) {
+                detail = d
+            }
+            return nil
+        } catch {
+            toast = error.localizedDescription
+            if let d = try? await api.get("scripts.get", ["id": scriptID], as: ScriptDetail.self) {
+                detail = d
+            }
+            return error.localizedDescription
+        }
     }
 
     private func load() async {
@@ -611,6 +687,131 @@ struct ScriptEditor: View {
         } catch {
             message = error.localizedDescription
             messageOK = false
+        }
+    }
+}
+
+
+// MARK: - 改一个脚本参数
+
+struct ParamEditSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let param: ScriptParam
+    let onSave: (Any) async -> String?
+
+    @State private var text = ""
+    @State private var items: [String] = []
+    @State private var newItem = ""
+    @State private var reveal = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Group {
+                    if param.type == "list" {
+                        Section {
+                            ForEach(items, id: \.self) { it in
+                                HStack {
+                                    Text(it)
+                                    Spacer()
+                                    Button {
+                                        withAnimation { items.removeAll { $0 == it } }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            .onMove { items.move(fromOffsets: $0, toOffset: $1) }
+                            HStack {
+                                TextField("添加一项", text: $newItem)
+                                    .onSubmit(add)
+                                Button(action: add) {
+                                    Image(systemName: "plus.circle.fill")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(newItem.trimmingCharacters(in: .whitespaces).isEmpty)
+                            }
+                        } header: {
+                            Text(param.label)
+                        } footer: {
+                            Text("一次也可以粘贴多个，用逗号或顿号隔开。")
+                        }
+                    } else {
+                        Section {
+                            HStack {
+                                if param.type == "secret" && !reveal {
+                                    SecureField("输入新的值", text: $text)
+                                } else {
+                                    TextField(param.type == "secret" ? "输入新的值" : param.label, text: $text, axis: .vertical)
+                                        .keyboardType(param.type == "int" ? .numberPad : param.type == "float" ? .decimalPad : .default)
+                                }
+                                if param.type == "secret" {
+                                    Button { reveal.toggle() } label: {
+                                        Image(systemName: reveal ? "eye.slash" : "eye")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        } header: {
+                            Text(param.label)
+                        } footer: {
+                            if param.type == "secret" { Text("出于安全，App 不显示原来的值，直接填新的。") }
+                        }
+                    }
+                    if let error {
+                        Section { Text(error).foregroundStyle(Theme.down) }
+                    }
+                }
+                .listRowBackground(GlassRow())
+            }
+            .glassList()
+            .navigationTitle(param.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Button("保存") { Task { await save() } }
+                            .disabled(param.type == "secret" && text.isEmpty)
+                    }
+                }
+            }
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                items = param.items ?? []
+                if param.type != "secret" { text = param.value ?? "" }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func add() {
+        let parts = newItem
+            .components(separatedBy: CharacterSet(charactersIn: ",，、"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !items.contains($0) }
+        withAnimation { items.append(contentsOf: parts) }
+        newItem = ""
+    }
+
+    private func save() async {
+        if !newItem.trimmingCharacters(in: .whitespaces).isEmpty { add() }
+        saving = true
+        defer { saving = false }
+        let value: Any = param.type == "list" ? items : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let err = await onSave(value) {
+            error = err
+        } else {
+            dismiss()
         }
     }
 }

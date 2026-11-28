@@ -313,5 +313,32 @@ struct ProxyTestResp: Decodable {
     var proxyUp: Bool?
 }
 struct ScriptResp: Decodable { var script: ScriptMeta }
-struct ScriptDetail: Decodable { var script: ScriptMeta; var code: String }
+struct ScriptDetail: Decodable { var script: ScriptMeta; var code: String; var params: [ScriptParam]? }
+
+/// 脚本开头的大写常量（路由器自动识别），App 里用控件改
+struct ScriptParam: Decodable, Identifiable, Hashable {
+    var name: String
+    var label: String
+    var type: String        // bool / int / float / str / secret / list
+    var value: String?
+    var on: Bool?
+    var items: [String]?
+    var isSet: Bool?
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name = "var", label, type, value, on, items, isSet
+    }
+
+    var display: String {
+        switch type {
+        case "bool": return on == true ? "开" : "关"
+        case "list": return (items ?? []).isEmpty ? "（空）" : (items ?? []).joined(separator: "、")
+        case "secret": return isSet == true ? (value ?? "") : "未设置"
+        default: return (value ?? "").isEmpty ? "（空）" : (value ?? "")
+        }
+    }
+}
+
+struct ParamsResp: Decodable { var params: [ScriptParam] }
 struct ScriptLogResp: Decodable { var lines: [String]; var running: Bool }
