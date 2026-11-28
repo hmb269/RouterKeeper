@@ -156,6 +156,8 @@ extension View {
     func glassList() -> some View {
         self
             .scrollContentBackground(.hidden)
+            // 底部留出玻璃标签栏的高度，最后一行能完整滚出来
+            .contentMargins(.bottom, 96, for: .scrollContent)
             .background(AppBackground())
     }
 }

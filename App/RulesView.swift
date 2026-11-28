@@ -497,7 +497,7 @@ struct RuleEditor: View {
                     WeekdayChips(days: $rule.days)
                 }
 
-                Section("做什么") {
+                Section {
                     Picker("动作", selection: $rule.action) {
                         Text("发送消息").tag("message")
                         Text("运行任务").tag("task")
@@ -526,10 +526,30 @@ struct RuleEditor: View {
                             ForEach(tasks.filter { $0.isScript }) { t in Text("📜 " + t.displayName).tag(t.name) }
                             ForEach(tasks.filter { !$0.isScript }) { t in Text(t.displayName).tag(t.name) }
                         }
-                        Toggle("完成后把结果推送到下面的渠道", isOn: $rule.notifyResult)
+                    }
+                } header: {
+                    Text("做什么")
+                } footer: {
+                    if rule.action == "task" {
+                        Text("任务自己会推送的内容（比如脚本里的 push、Emby 保活的企业微信通知）照常发到它自己设置的渠道，这里不用管。")
                     }
                 }
 
+                if rule.action == "task" {
+                    Section {
+                        Toggle("跑完再推一条「成功 / 失败」", isOn: $rule.notifyResult)
+                        Toggle("路由器没按时运行时，云端提醒我", isOn: $rule.cloud)
+                        if rule.cloud {
+                            Stepper("超过 \(rule.cloudDelay) 分钟没运行就提醒", value: $rule.cloudDelay, in: 2...60)
+                        }
+                    } header: {
+                        Text("额外提醒（可选）")
+                    } footer: {
+                        Text("云端没法替路由器跑任务，只能在路由器断电、断网没运行时发一条「没执行」提醒。需要先在「设置 → 云端兜底」里配好。")
+                    }
+                }
+
+                if rule.action == "message" || rule.notifyResult || rule.cloud {
                 Section {
                     if channels.isEmpty {
                         Text("还没有推送渠道").foregroundStyle(.secondary)
@@ -553,22 +573,23 @@ struct RuleEditor: View {
                         }
                     }
                 } header: {
-                    Text("推送到")
+                    Text(rule.action == "task" ? "提醒发到" : "推送到")
                 } footer: {
                     Text(rule.action == "task"
-                         ? "任务脚本本身发的企业微信推送照常，这里是额外再推一条「完成 / 失败」。"
+                         ? "上面打开的提醒发到这里。云端提醒没选渠道时，发到离线告警的渠道。"
                          : "可以多选。Webhook 在「推送」页添加。")
                 }
+                }
 
-                Section {
-                    Toggle("云端兜底", isOn: $rule.cloud)
-                    if rule.cloud {
-                        Stepper("没发出去的话，\(rule.cloudDelay) 分钟后补发", value: $rule.cloudDelay, in: 2...60)
+                if rule.action == "message" {
+                    Section {
+                        Toggle("云端兜底", isOn: $rule.cloud)
+                        if rule.cloud {
+                            Stepper("没发出去的话，\(rule.cloudDelay) 分钟后补发", value: $rule.cloudDelay, in: 2...60)
+                        }
+                    } footer: {
+                        Text("路由器到点没发出去（断电、断网）时，由 Cloudflare 把没发成功的渠道补发一遍。需要先在「设置 → 云端兜底」里配好。")
                     }
-                } footer: {
-                    Text(rule.action == "task"
-                         ? "路由器到点没执行这个任务时，由 Cloudflare 推一条告警。需要先在「设置 → 云端兜底」里配好。"
-                         : "路由器到点没发出去（断电、断网）时，由 Cloudflare 把没发成功的渠道补发一遍。需要先在「设置 → 云端兜底」里配好。")
                 }
 
                 if let last = rule.lastRun {

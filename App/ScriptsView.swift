@@ -647,6 +647,7 @@ struct ScriptEditor: View {
                             if channels.contains(c.id) { channels.removeAll { $0 == c.id } } else { channels.append(c.id) }
                         } label: {
                             HStack {
+                                IconTile(symbol: ChannelIcon.of(c).0, color: ChannelIcon.of(c).1, size: 26)
                                 Text(c.name).foregroundStyle(.primary)
                                 Spacer()
                                 if channels.contains(c.id) { Image(systemName: "checkmark").foregroundStyle(.tint) }
@@ -654,7 +655,9 @@ struct ScriptEditor: View {
                         }
                     }
                 } header: {
-                    Text("push() 默认推送到")
+                    Text("脚本的推送发到")
+                } footer: {
+                    Text("脚本里 push() 发的内容都到这里选的渠道。以后在「自动化」里给它设定时，不用再选推送。")
                 }
 
                 if let message {
