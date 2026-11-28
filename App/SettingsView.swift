@@ -72,7 +72,10 @@ struct SettingsView: View {
                     NavigationLink {
                         CloudSettingsView()
                     } label: {
-                        Label("云端兜底", systemImage: "icloud")
+                        HStack(spacing: 12) {
+                            IconTile(symbol: "icloud.fill", color: .cyan)
+                            Text("云端兜底")
+                        }
                     }
                     .disabled(!api.isConnected)
                 } footer: {
@@ -115,22 +118,31 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var statusRow: some View {
-        HStack {
+        HStack(spacing: 12) {
             switch api.status {
             case .connected:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("已连接")
+                IconTile(symbol: "checkmark", color: .green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已连接").font(.headline)
+                    Text(api.settings.host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             case .connecting:
+                IconTile(symbol: "ellipsis", color: .orange)
+                Text("正在连接…").font(.headline)
+                Spacer()
                 ProgressView()
-                Text("正在连接…")
             case .idle:
-                Image(systemName: "circle").foregroundStyle(.secondary)
-                Text("未连接")
+                IconTile(symbol: "wifi.slash", color: .gray)
+                Text("未连接").font(.headline)
             case .failed(let m):
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-                Text(m).font(.callout)
+                IconTile(symbol: "exclamationmark", color: .red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("连接失败").font(.headline)
+                    Text(m).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
+        .padding(.vertical, 3)
     }
 
     private func saveAndConnect() {

@@ -8,31 +8,59 @@ struct TasksView: View {
     @State private var loading = false
     @State private var confirmTask: TaskItem?
 
+    private var builtin: [TaskItem] { tasks.filter { !$0.isScript } }
+    private var scripts: [TaskItem] { tasks.filter { $0.isScript } }
+
     var body: some View {
         NavigationStack {
             ConnectionGate {
                 List {
                     if let info {
                         Section {
-                            RouterInfoRow(info: info)
+                            RouterHeroCard(info: info)
                         }
                     }
-                    Section("任务") {
+                    Section {
                         if tasks.isEmpty && loading {
                             ProgressView().frame(maxWidth: .infinity)
                         }
-                        ForEach(tasks) { t in
+                        ForEach(builtin) { t in
                             TaskRow(task: t) { confirmTask = t }
                         }
+                    } header: {
+                        Text("内置任务")
+                    }
+                    Section {
+                        if scripts.isEmpty {
+                            HStack(spacing: 12) {
+                                IconTile(symbol: "plus", color: .indigo.opacity(0.5))
+                                Text("在「脚本」页新建的脚本会出现在这里")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        ForEach(scripts) { t in
+                            TaskRow(task: t) { confirmTask = t }
+                        }
+                    } header: {
+                        Text("我的脚本")
                     }
                     Section {
                         NavigationLink {
                             ScriptSettingsView()
                         } label: {
-                            Label("脚本参数", systemImage: "slider.horizontal.3")
+                            HStack(spacing: 12) {
+                                IconTile(symbol: "slider.horizontal.3", color: .gray)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("脚本参数")
+                                    Text("Emby 账号密码、贴吧 BDUSS、测速阈值")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
-                    } footer: {
-                        Text("改 Emby 账号密码、贴吧 BDUSS、测速阈值等，不用打开电脑。")
                     }
                 }
                 .refreshable { await load() }
@@ -48,7 +76,7 @@ struct TasksView: View {
                     .disabled(!api.isConnected)
                 }
             }
-            .confirmationDialog("运行「\(confirmTask?.desc ?? "")」？",
+            .confirmationDialog("运行「\(confirmTask?.displayName ?? "")」？",
                                 isPresented: Binding(get: { confirmTask != nil },
                                                      set: { if !$0 { confirmTask = nil } }),
                                 titleVisibility: .visible) {
@@ -107,10 +135,10 @@ struct TaskRow: View {
             return "运行中 · " + start + " 开始"
         }
         if let end = task.finishedAt {
-            let result = task.returncode == 0 ? "✓ 成功" : "✗ 失败（退出码 \(task.returncode ?? -1)）"
+            let result = task.returncode == 0 ? "成功" : "失败（退出码 \(task.returncode ?? -1)）"
             return result + " · " + shortTime(end)
         }
-        return task.name
+        return task.isScript ? "脚本" : task.name
     }
 
     private var statusColor: Color {
@@ -120,61 +148,108 @@ struct TaskRow: View {
     }
 
     var body: some View {
+        let icon = TaskIcon.of(task.name)
         HStack(spacing: 12) {
+            IconTile(symbol: icon.0, color: icon.1)
             VStack(alignment: .leading, spacing: 3) {
-                Text(task.desc).font(.body)
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(statusColor)
+                Text(task.displayName)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if task.finishedAt != nil || task.running {
+                        Circle().fill(statusColor).frame(width: 6, height: 6)
+                    }
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(statusColor)
+                        .lineLimit(1)
+                }
             }
-            Spacer()
+            Spacer(minLength: 8)
             if task.running {
                 ProgressView()
+                    .frame(width: 34, height: 34)
             } else {
                 Button(action: onRun) {
                     Image(systemName: "play.fill")
-                        .font(.body)
-                        .frame(width: 36, height: 36)
-                        .background(Color.accentColor.opacity(0.12), in: Circle())
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.accent.gradient, in: Circle())
                 }
                 .buttonStyle(.borderless)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
-struct RouterInfoRow: View {
+/// 顶部的路由器状态卡片
+struct RouterHeroCard: View {
     let info: PingInfo
 
+    private var uptime: String {
+        guard let up = info.uptimeH else { return "—" }
+        return up >= 48 ? String(format: "%.0f 天", up / 24) : String(format: "%.1f 时", up)
+    }
+
+    private var memory: String {
+        guard let free = info.memFreeMb else { return "—" }
+        return "\(free) MB"
+    }
+
+    private var load1: String {
+        info.load.split(separator: " ").first.map(String.init) ?? info.load
+    }
+
+    private var zoneOK: Bool {
+        info.zone.contains("Shanghai") || info.zone.contains("CST")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "wifi.router").foregroundStyle(.tint)
-                Text("路由器在线").font(.headline)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                IconTile(symbol: "wifi.router", color: Theme.accent, size: 46)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TR3000").font(.title3.weight(.semibold))
+                    Text(info.weekday + " " + String(info.time.suffix(8).prefix(5)))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text("v\(info.version)").font(.caption).foregroundStyle(.secondary)
-            }
-            Text("\(info.time) \(info.weekday) · \(info.zone)")
-                .font(.subheadline)
-            HStack(spacing: 14) {
-                if let up = info.uptimeH {
-                    Label(up >= 48 ? String(format: "%.1f 天", up / 24) : String(format: "%.1f 小时", up),
-                          systemImage: "clock")
+                HStack(spacing: 5) {
+                    Circle().fill(Color.green).frame(width: 8, height: 8)
+                    Text("在线").font(.subheadline.weight(.medium)).foregroundStyle(.green)
                 }
-                Label(info.load, systemImage: "cpu")
-                if let free = info.memFreeMb, let total = info.memTotalMb {
-                    Label("\(free)/\(total)MB", systemImage: "memorychip")
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.green.opacity(0.12), in: Capsule())
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if !info.zone.contains("Shanghai") && !info.zone.contains("CST") {
-                Text("⚠️ 路由器时区不是北京时间，定时规则会按路由器的时间执行")
-                    .font(.caption).foregroundStyle(.orange)
+            HStack(spacing: 10) {
+                metric("已运行", uptime, "clock")
+                metric("负载", load1, "cpu")
+                metric("可用内存", memory, "memorychip")
+            }
+            if !zoneOK {
+                Label("路由器时区不是北京时间，定时规则会按路由器的时间执行", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+    }
+
+    private func metric(_ title: String, _ value: String, _ symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: symbol)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(.callout, design: .rounded).weight(.semibold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

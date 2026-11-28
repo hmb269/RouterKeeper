@@ -83,9 +83,7 @@ struct ChannelsView: View {
     @ViewBuilder
     private func row(_ c: Channel, subtitle: String) -> some View {
         HStack {
-            Image(systemName: c.isWebhook ? "link.circle.fill" : "message.circle.fill")
-                .font(.title2)
-                .foregroundStyle(c.isWebhook ? Color.purple : Color.blue)
+            IconTile(symbol: ChannelIcon.of(c).0, color: ChannelIcon.of(c).1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.name)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
@@ -97,7 +95,8 @@ struct ChannelsView: View {
             } else {
                 Button("测试") { Task { await test(c) } }
                     .buttonStyle(.bordered)
-                    .font(.caption)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
             }
         }
     }

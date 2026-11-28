@@ -45,6 +45,7 @@ struct RootView: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(4)
         }
+        .tint(Theme.accent)
         .onAppear {
             if !api.isConfigured { tab = 4 }
         }
@@ -90,11 +91,13 @@ struct ToastModifier: ViewModifier {
         content.overlay(alignment: .bottom) {
             if let message {
                 Text(message)
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(radius: 4)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(.thinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06)))
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
                     .padding(.bottom, 24)
                     .padding(.horizontal, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))

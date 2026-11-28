@@ -52,8 +52,18 @@ struct ScriptsView: View {
                 List {
                     Section {
                         if scripts.isEmpty {
-                            Text("还没有脚本。让 Claude 帮你写好，点右上角 ＋ 粘贴进来。")
-                                .foregroundStyle(.secondary)
+                            VStack(spacing: 8) {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                    .font(.system(size: 30, weight: .light))
+                                    .foregroundStyle(.secondary)
+                                Text("还没有脚本").font(.headline)
+                                Text("让 Claude 帮你写好程序，点右上角 ＋ 粘贴进来")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
                         }
                         ForEach(scripts) { s in
                             NavigationLink(value: s) {
@@ -118,14 +128,17 @@ struct ScriptRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(script.name)
-            if let d = script.desc, !d.isEmpty {
-                Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        HStack(spacing: 12) {
+            IconTile(symbol: "chevron.left.forwardslash.chevron.right", color: .indigo)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(script.name)
+                if let d = script.desc, !d.isEmpty {
+                    Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Text(status).font(.caption2).foregroundStyle(statusColor)
             }
-            Text(status).font(.caption2).foregroundStyle(statusColor)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
@@ -146,6 +159,9 @@ struct ScriptDetailView: View {
     @State private var showCode = false
     @State private var toast: String?
     @State private var error: String?
+    @State private var scheduling: Rule?
+    @State private var schedChannels: [Channel] = []
+    @State private var schedTasks: [TaskItem] = []
 
     var body: some View {
         List {
@@ -154,50 +170,82 @@ struct ScriptDetailView: View {
             }
             if let d = detail {
                 Section {
-                    if let desc = d.script.desc, !desc.isEmpty {
-                        Text(desc)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            IconTile(symbol: "chevron.left.forwardslash.chevron.right", color: .indigo, size: 46)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(d.script.name).font(.title3.weight(.semibold))
+                                if let desc = d.script.desc, !desc.isEmpty {
+                                    Text(desc).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Pill(text: "限时 " + timeoutText(d.script.timeout ?? 600))
+                            if let u = d.script.updated {
+                                Pill(text: "修改于 " + shortTime(u))
+                            }
+                            Pill(text: d.script.id)
+                        }
+                        Button {
+                            Task { await run() }
+                        } label: {
+                            HStack {
+                                if running {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "play.fill")
+                                }
+                                Text(running ? "运行中…" : "运行")
+                            }
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .foregroundStyle(.white)
+                            .background(Theme.accent.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(running)
                     }
-                    LabeledContent("限时", value: "\(d.script.timeout ?? 600) 秒")
-                    LabeledContent("任务名", value: d.script.id)
-                    if let u = d.script.updated {
-                        LabeledContent("修改时间", value: shortTime(u))
-                    }
+                    .padding(.vertical, 6)
                 }
 
                 Section {
                     Button {
-                        Task { await run() }
+                        Task { await openSchedule(d.script) }
                     } label: {
-                        HStack {
-                            Label(running ? "运行中…" : "运行", systemImage: "play.fill")
-                            Spacer()
-                            if running { ProgressView() }
-                        }
+                        Label("设置定时运行", systemImage: "alarm")
                     }
-                    .disabled(running)
                     Button {
                         editing = true
                     } label: {
-                        Label("编辑", systemImage: "pencil")
+                        Label("编辑代码", systemImage: "pencil")
                     }
                     Button(role: .destructive) {
                         confirmDelete = true
                     } label: {
-                        Label("删除", systemImage: "trash")
+                        Label("删除脚本", systemImage: "trash")
                     }
                 } footer: {
                     Text("编辑和删除要连家里 Wi-Fi。")
                 }
 
                 Section {
-                    if output.isEmpty {
-                        Text("还没有输出").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if output.isEmpty {
+                            Text("$ 还没有输出，点「运行」试试")
+                                .foregroundStyle(Color.white.opacity(0.45))
+                        }
+                        ForEach(Array(output.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .foregroundStyle(lineColor(line))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    ForEach(Array(output.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(.vertical, 6)
+                    .listRowBackground(Theme.terminalBG)
                 } header: {
                     HStack {
                         Text("上次运行输出")
@@ -237,12 +285,40 @@ struct ScriptDetailView: View {
                 .environmentObject(api)
             }
         }
+        .sheet(item: $scheduling) { r in
+            RuleEditor(rule: r, channels: schedChannels, tasks: schedTasks) { _ in
+                toast = "已添加定时，在「自动化」里能看到"
+            }
+            .environmentObject(api)
+        }
         .confirmationDialog("删除这个脚本？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) { Task { await delete() } }
         } message: {
             Text("代码会备份到路由器的 backups 文件夹。用到它的自动化规则会失效。")
         }
         .toast($toast)
+    }
+
+    private func timeoutText(_ t: Int) -> String {
+        t >= 60 && t % 60 == 0 ? "\(t / 60) 分钟" : "\(t) 秒"
+    }
+
+    private func lineColor(_ line: String) -> Color {
+        if line.hasPrefix("▶") || line.hasPrefix("■") { return Color.white.opacity(0.5) }
+        if line.hasPrefix("⏱") || line.contains("Traceback") || line.contains("Error") { return Color(red: 1.0, green: 0.45, blue: 0.42) }
+        if line.hasPrefix("[rk]") { return Color(red: 0.45, green: 0.82, blue: 1.0) }
+        return Color(red: 0.86, green: 0.92, blue: 0.86)
+    }
+
+    private func openSchedule(_ s: ScriptMeta) async {
+        schedChannels = (try? await api.get("channels.list", as: ChannelsResp.self).channels) ?? []
+        schedTasks = (try? await api.get("tasks.list", as: TasksResp.self).tasks) ?? []
+        var r = Rule()
+        r.name = s.name
+        r.action = "task"
+        r.task = s.id
+        r.notifyResult = false
+        scheduling = r
     }
 
     private func codeTitle(_ code: String) -> String {
