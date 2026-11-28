@@ -15,70 +15,45 @@ struct RulesView: View {
     var body: some View {
         NavigationStack {
             ConnectionGate {
-                List {
-                    Section {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let next = NextRun.find(rules) {
+                            NextRunCard(next: next, action: actionInfo(next.rule))
+                        }
+
+                        SectionTitle(text: "定时规则", trailing: rules.isEmpty ? nil : "\(rules.filter { $0.enabled }.count)/\(rules.count) 已开启")
+
                         if rules.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "alarm")
-                                    .font(.system(size: 34, weight: .light))
-                                    .foregroundStyle(.secondary)
-                                Text("还没有定时规则").font(.headline)
-                                Text("点右上角 ＋，设定几点发消息或运行任务")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
+                            EmptyRulesCard { editing = Rule() }
                         }
                         ForEach(rules) { r in
-                            RuleRow(rule: r,
-                                    action: actionInfo(r),
-                                    onToggle: { on in Task { await toggle(r, on) } })
-                                .contentShape(Rectangle())
+                            RuleCard(rule: r, action: actionInfo(r),
+                                     onToggle: { on in Task { await toggle(r, on) } })
+                                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                                 .onTapGesture { editing = r }
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        Task { await delete(r) }
-                                    } label: { Label("删除", systemImage: "trash") }
-                                }
-                                .swipeActions(edge: .leading) {
-                                    Button {
-                                        Task { await runNow(r) }
-                                    } label: { Label("立即执行", systemImage: "play.fill") }
-                                    .tint(.green)
+                                .contextMenu {
+                                    Button { Task { await runNow(r) } } label: { Label("立即执行一次", systemImage: "play.fill") }
+                                    Button { editing = r } label: { Label("编辑", systemImage: "pencil") }
+                                    Button(role: .destructive) { Task { await delete(r) } } label: { Label("删除", systemImage: "trash") }
                                 }
                         }
-                    } header: {
-                        Text("定时规则")
-                    } footer: {
-                        Text("到点由路由器自己执行，手机关机也照常。左滑删除，右滑立即执行一次。")
-                    }
+                        if !rules.isEmpty {
+                            Text("到点由路由器自己执行，手机关机也照常。长按卡片可以立即执行或删除。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                        }
 
-                    if !cron.isEmpty {
-                        Section {
-                            DisclosureGroup(isExpanded: $showCron) {
-                                ForEach(cron) { c in
-                                    CronRow(item: c)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { editingCron = c }
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    IconTile(symbol: "terminal", color: .gray)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("系统定时（crontab）")
-                                        Text("\(cron.count) 个脚本，原来写在路由器里的")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        } footer: {
-                            Text("点一项可以改时间或停用，执行的命令本身不能在 App 里改。")
+                        if !cron.isEmpty {
+                            SectionTitle(text: "系统定时", trailing: "crontab")
+                                .padding(.top, 10)
+                            CronCard(items: cron, expanded: $showCron) { editingCron = $0 }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 30)
                 }
+                .background(Color(.systemGroupedBackground))
                 .refreshable { await load() }
             }
             .navigationTitle("自动化")
@@ -169,14 +144,176 @@ struct RulesView: View {
     }
 }
 
+
+// MARK: - 卡片组件
+
+extension View {
+    func card(padding: CGFloat = 16) -> some View {
+        self.padding(padding)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+struct SectionTitle: View {
+    let text: String
+    var trailing: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).font(.title3.weight(.bold))
+            Spacer()
+            if let trailing {
+                Text(trailing).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+/// 一到日七个小圆点，亮的是会执行的日子
+struct WeekDots: View {
+    let days: [Int]
+    var on: Bool = true
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(1...7, id: \.self) { d in
+                let active = days.contains(d)
+                Text(Weekday.names[d - 1])
+                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(active ? Color.white : Color.secondary)
+                    .background(active ? (on ? Theme.accent : Color.gray) : Color(.tertiarySystemFill),
+                                in: Circle())
+            }
+        }
+    }
+}
+
+/// 下一个要执行的规则
+struct NextRun {
+    let rule: Rule
+    let date: Date
+
+    static func find(_ rules: [Rule], now: Date = Date()) -> NextRun? {
+        let cal = Calendar.current
+        var best: NextRun?
+        for r in rules where r.enabled {
+            let hm = r.time.split(separator: ":").compactMap { Int($0) }
+            guard hm.count == 2 else { continue }
+            for offset in 0..<8 {
+                guard let day = cal.date(byAdding: .day, value: offset, to: now),
+                      let at = cal.date(bySettingHour: hm[0], minute: hm[1], second: 0, of: day) else { continue }
+                let wd = cal.component(.weekday, from: at)          // 1=周日
+                let mine = wd == 1 ? 7 : wd - 1
+                if at > now && r.days.contains(mine) {
+                    if best == nil || at < best!.date { best = NextRun(rule: r, date: at) }
+                    break
+                }
+            }
+        }
+        return best
+    }
+
+    var dayText: String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "今天" }
+        if cal.isDateInTomorrow(date) { return "明天" }
+        let wd = cal.component(.weekday, from: date)
+        return "周" + Weekday.names[(wd == 1 ? 7 : wd - 1) - 1]
+    }
+
+    var countdown: String {
+        let mins = Int(date.timeIntervalSinceNow / 60) + 1
+        if mins < 60 { return "\(mins) 分钟后" }
+        let h = mins / 60, m = mins % 60
+        if h < 24 { return m == 0 ? "\(h) 小时后" : "\(h) 小时 \(m) 分后" }
+        return "\(h / 24) 天后"
+    }
+}
+
+struct NextRunCard: View {
+    let next: NextRun
+    let action: RuleAction
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("下一个", systemImage: "alarm.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Text(next.countdown)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(next.rule.time)
+                    .font(.system(size: 44, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                Text(next.dayText)
+                    .font(.headline)
+                    .opacity(0.85)
+            }
+            .foregroundStyle(.white)
+            HStack(spacing: 6) {
+                Image(systemName: action.symbol).font(.caption.weight(.bold))
+                Text(next.rule.name + " · " + action.text)
+                    .font(.subheadline)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(18)
+        .background(
+            LinearGradient(colors: [Theme.accent, Color(red: 0.36, green: 0.30, blue: 0.95)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+        )
+        .shadow(color: Theme.accent.opacity(0.28), radius: 14, y: 6)
+        .padding(.top, 4)
+    }
+}
+
+struct EmptyRulesCard: View {
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            IconTile(symbol: "alarm", color: Theme.accent, size: 48)
+            Text("还没有定时规则").font(.headline)
+            Text("设定几点发消息，或者几点运行某个任务")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button(action: onAdd) {
+                Text("新建规则")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(.white)
+                    .background(Theme.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .card()
+    }
+}
+
 struct RuleAction {
     let symbol: String
     let color: Color
     let text: String
 }
 
-/// 闹钟样式的规则行：大号时间 + 重复 + 做什么
-struct RuleRow: View {
+/// 规则卡片
+struct RuleCard: View {
     let rule: Rule
     let action: RuleAction
     let onToggle: (Bool) -> Void
@@ -184,80 +321,145 @@ struct RuleRow: View {
     private var lastOK: Bool { rule.lastOk ?? false }
 
     private var lastText: String {
-        let mark: String = lastOK ? "上次成功 · " : "上次失败 · "
         let when: String = shortTime(rule.lastRun ?? "")
-        let msg: String = lastOK ? "" : "  " + (rule.lastMsg ?? "")
-        return mark + when + msg
+        return (lastOK ? "上次成功 · " : "上次失败 · ") + when
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(rule.time)
-                        .font(.system(size: 36, weight: .light, design: .rounded))
+                        .font(.system(size: 40, weight: .light, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(rule.enabled ? Color.primary : Color.secondary)
-                    Text(Weekday.describe(rule.days))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if rule.cloud {
-                        Image(systemName: "icloud.fill")
-                            .font(.caption)
-                            .foregroundStyle(Theme.accent.opacity(0.8))
-                    }
+                    WeekDots(days: rule.days, on: rule.enabled)
                 }
-                Text(rule.name)
-                    .font(.subheadline.weight(.semibold))
-                HStack(spacing: 6) {
-                    Image(systemName: action.symbol)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
-                        .background(action.color.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Spacer()
+                Toggle("", isOn: Binding(get: { rule.enabled }, set: { onToggle($0) }))
+                    .labelsHidden()
+                    .tint(.green)
+            }
+
+            Divider()
+
+            HStack(spacing: 12) {
+                IconTile(symbol: action.symbol, color: rule.enabled ? action.color : .gray, size: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rule.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                     Text(action.text)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if rule.lastRun != nil {
-                    Text(lastText)
-                        .font(.caption2)
-                        .foregroundStyle(lastOK ? Color.green : Color.red)
-                        .lineLimit(2)
+                Spacer(minLength: 6)
+                if rule.cloud {
+                    Image(systemName: "icloud.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent.opacity(rule.enabled ? 0.85 : 0.4))
                 }
             }
-            Spacer(minLength: 4)
-            Toggle("", isOn: Binding(get: { rule.enabled }, set: { onToggle($0) }))
-                .labelsHidden()
-                .tint(.green)
+
+            if rule.lastRun != nil {
+                HStack(spacing: 5) {
+                    Circle().fill(lastOK ? Color.green : Color.red).frame(width: 6, height: 6)
+                    Text(lastText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if !lastOK, let m = rule.lastMsg, !m.isEmpty {
+                        Text(m).font(.caption2).foregroundStyle(.red).lineLimit(1)
+                    }
+                }
+            }
         }
-        .padding(.vertical, 4)
-        .opacity(rule.enabled ? 1 : 0.6)
+        .card()
+        .opacity(rule.enabled ? 1 : 0.72)
     }
 }
 
-/// crontab 里的一行
-struct CronRow: View {
+/// 系统定时（crontab）卡片
+struct CronCard: View {
+    let items: [CronItem]
+    @Binding var expanded: Bool
+    let onTap: (CronItem) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "terminal.fill", color: Color(white: 0.35), size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("路由器原有的定时脚本").font(.subheadline.weight(.semibold))
+                        Text("\(items.filter { $0.isEnabled }.count) 个开启 · 点开可改时间或停用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 0 : -90))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(spacing: 0) {
+                    ForEach(items) { c in
+                        Divider().padding(.leading, 46)
+                        Button { onTap(c) } label: { CronLine(item: c) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 8)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .card()
+    }
+}
+
+struct CronLine: View {
     let item: CronItem
+
+    private var timeText: String {
+        if let t = item.time { return t }
+        if item.mode == "interval" { return "每\(item.every ?? 1)时" }
+        return "自定义"
+    }
+
+    private var repeatText: String {
+        if !item.isEnabled { return "已停用" }
+        if let d = item.days, item.mode == "daily" { return Weekday.describe(d) }
+        return item.when
+    }
 
     var body: some View {
         let icon = TaskIcon.of(item.what)
         HStack(spacing: 12) {
-            IconTile(symbol: icon.0, color: icon.1, size: 28)
+            IconTile(symbol: icon.0, color: item.isEnabled ? icon.1 : .gray, size: 34)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.what).font(.subheadline)
-                Text(item.isEnabled ? item.when : "已停用")
+                Text(item.what.replacingOccurrences(of: ".py", with: ""))
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                Text(repeatText)
                     .font(.caption)
                     .foregroundStyle(item.isEnabled ? Color.secondary : Color.orange)
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            Text(timeText)
+                .font(.system(size: 20, weight: .regular, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(item.isEnabled ? Color.primary : Color.secondary)
         }
-        .opacity(item.isEnabled ? 1 : 0.55)
-        .padding(.vertical, 2)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .opacity(item.isEnabled ? 1 : 0.6)
     }
 }
 

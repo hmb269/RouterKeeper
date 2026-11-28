@@ -9,7 +9,6 @@ struct TasksView: View {
     @State private var confirmTask: TaskItem?
 
     private var builtin: [TaskItem] { tasks.filter { !$0.isScript } }
-    private var scripts: [TaskItem] { tasks.filter { $0.isScript } }
 
     var body: some View {
         NavigationStack {
@@ -25,45 +24,20 @@ struct TasksView: View {
                             ProgressView().frame(maxWidth: .infinity)
                         }
                         ForEach(builtin) { t in
-                            TaskRow(task: t) { confirmTask = t }
+                            NavigationLink(value: t) {
+                                TaskRow(task: t) { confirmTask = t }
+                            }
                         }
                     } header: {
-                        Text("内置任务")
-                    }
-                    Section {
-                        if scripts.isEmpty {
-                            HStack(spacing: 12) {
-                                IconTile(symbol: "plus", color: .indigo.opacity(0.5))
-                                Text("在「脚本」页新建的脚本会出现在这里")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        ForEach(scripts) { t in
-                            TaskRow(task: t) { confirmTask = t }
-                        }
-                    } header: {
-                        Text("我的脚本")
-                    }
-                    Section {
-                        NavigationLink {
-                            ScriptSettingsView()
-                        } label: {
-                            HStack(spacing: 12) {
-                                IconTile(symbol: "slider.horizontal.3", color: .gray)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("脚本参数")
-                                    Text("Emby 账号密码、贴吧 BDUSS、测速阈值")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
+                        Text("任务")
+                    } footer: {
+                        Text("点 ▶ 直接运行；点任务进去可以改它的参数、看什么时候自动运行。自己写的脚本在「脚本」页。")
                     }
                 }
                 .refreshable { await load() }
+                .navigationDestination(for: TaskItem.self) { t in
+                    TaskDetailView(task: t)
+                }
             }
             .navigationTitle("路由管家")
             .toolbar {

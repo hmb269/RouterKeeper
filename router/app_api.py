@@ -52,7 +52,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -671,6 +671,7 @@ def tasks_list(data):
         items.append({
             "name": name,
             "desc": t.get("desc", name),
+            "script": t.get("script", ""),
             "running": bool(st.get("running")),
             "started_at": st.get("started_at"),
             "finished_at": st.get("finished_at"),

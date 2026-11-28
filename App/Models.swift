@@ -13,9 +13,10 @@ struct PingInfo: Decodable {
     var memFreeMb: Int?
 }
 
-struct TaskItem: Decodable, Identifiable {
+struct TaskItem: Decodable, Identifiable, Hashable {
     var name: String
     var desc: String
+    var script: String?
     var running: Bool
     var startedAt: String?
     var finishedAt: String?
