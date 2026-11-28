@@ -5,50 +5,61 @@ struct TasksView: View {
     @State private var tasks: [TaskItem] = []
     @State private var info: PingInfo?
     @State private var toast: String?
-    @State private var loading = false
     @State private var confirmTask: TaskItem?
 
     private var builtin: [TaskItem] { tasks.filter { !$0.isScript } }
+    private var subtitle: String {
+        guard api.isConnected else { return "未连接" }
+        guard let info else { return "TR3000" }
+        return "TR3000 · " + info.weekday + " " + String(info.time.suffix(8).prefix(5))
+    }
+
+    private let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
         NavigationStack {
-            ConnectionGate {
-                List {
+            PageScroll(title: "路由管家", subtitle: subtitle) {
+                NavigationLink {
+                    LogView()
+                } label: {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 42, height: 42)
+                        .glassCapsule()
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+                .disabled(!api.isConnected)
+            } content: {
+                if api.isConnected {
                     if let info {
-                        Section {
-                            RouterHeroCard(info: info)
-                        }
+                        RouterHeroCard(info: info)
                     }
-                    Section {
-                        if tasks.isEmpty && loading {
-                            ProgressView().frame(maxWidth: .infinity)
-                        }
+                    LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(builtin) { t in
                             NavigationLink(value: t) {
-                                TaskRow(task: t) { confirmTask = t }
+                                TaskCard(task: t)
+                            }
+                            .buttonStyle(.plain)
+                            .overlay(alignment: .topTrailing) {
+                                RunButton(running: t.running) { confirmTask = t }
+                                    .padding(12)
                             }
                         }
-                    } header: {
-                        Text("任务")
-                    } footer: {
-                        Text("点 ▶ 直接运行；点任务进去可以改它的参数、看什么时候自动运行。自己写的脚本在「脚本」页。")
                     }
-                }
-                .refreshable { await load() }
-                .navigationDestination(for: TaskItem.self) { t in
-                    TaskDetailView(task: t)
+                    Text("点 ▶ 直接运行；点卡片进去改参数、看什么时候自动运行。自己写的脚本在「脚本」页。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                } else {
+                    GateCard()
                 }
             }
-            .navigationTitle("路由管家")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        LogView()
-                    } label: {
-                        Image(systemName: "doc.text.magnifyingglass")
-                    }
-                    .disabled(!api.isConnected)
-                }
+            .refreshable { await load() }
+            .navigationDestination(for: TaskItem.self) { t in
+                TaskDetailView(task: t)
             }
             .confirmationDialog("运行「\(confirmTask?.displayName ?? "")」？",
                                 isPresented: Binding(get: { confirmTask != nil },
@@ -74,8 +85,6 @@ struct TasksView: View {
     }
 
     private func load() async {
-        loading = true
-        defer { loading = false }
         info = try? await api.get("ping", as: PingInfo.self)
         await loadTasks()
     }
@@ -99,61 +108,66 @@ struct TasksView: View {
     }
 }
 
-struct TaskRow: View {
+/// 卡片右上角的运行按钮
+struct RunButton: View {
+    let running: Bool
+    let action: () -> Void
+
+    var body: some View {
+        if running {
+            ProgressView()
+                .frame(width: 34, height: 34)
+                .glassCapsule()
+        } else {
+            Button(action: action) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .frame(width: 34, height: 34)
+                    .background(Theme.accent.gradient, in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// 任务卡片（双列）
+struct TaskCard: View {
     let task: TaskItem
-    let onRun: () -> Void
 
     private var statusText: String {
-        if task.running {
-            let start = task.startedAt.map(shortTime) ?? ""
-            return "运行中 · " + start + " 开始"
-        }
-        if let end = task.finishedAt {
-            let result = task.returncode == 0 ? "成功" : "失败（退出码 \(task.returncode ?? -1)）"
-            return result + " · " + shortTime(end)
-        }
-        return task.isScript ? "脚本" : task.name
+        if task.running { return "运行中" }
+        guard let end = task.finishedAt else { return "这次开机还没运行" }
+        return (task.returncode == 0 ? "成功 · " : "失败 · ") + shortTime(end)
     }
 
     private var statusColor: Color {
         if task.running { return .orange }
-        if task.finishedAt != nil { return task.returncode == 0 ? .green : .red }
-        return .secondary
+        guard task.finishedAt != nil else { return Color.white.opacity(0.3) }
+        return task.returncode == 0 ? Theme.up : Theme.down
     }
 
     var body: some View {
-        let icon = TaskIcon.of(task.name)
-        HStack(spacing: 12) {
-            IconTile(symbol: icon.0, color: icon.1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(task.displayName)
+        let icon = TaskIcon.pair(task.name)
+        VStack(alignment: .leading, spacing: 10) {
+            GradientIcon(symbol: icon.0, colors: (icon.1, icon.2), size: 36)
+            Text(task.displayName)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(icon.1)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+            HStack(spacing: 5) {
+                Circle().fill(statusColor).frame(width: 6, height: 6)
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                HStack(spacing: 4) {
-                    if task.finishedAt != nil || task.running {
-                        Circle().fill(statusColor).frame(width: 6, height: 6)
-                    }
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(statusColor)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            if task.running {
-                ProgressView()
-                    .frame(width: 34, height: 34)
-            } else {
-                Button(action: onRun) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.accent.gradient, in: Circle())
-                }
-                .buttonStyle(.borderless)
             }
         }
-        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassCard(22)
     }
 }
 
@@ -180,28 +194,29 @@ struct RouterHeroCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                IconTile(symbol: "wifi.router", color: Theme.accent, size: 46)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("TR3000").font(.title3.weight(.semibold))
-                    Text(info.weekday + " " + String(info.time.suffix(8).prefix(5)))
-                        .font(.subheadline)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                GradientIcon(symbol: "wifi.router.fill", colors: (Theme.accent, ThemeStore.shared.palette.glow2.color), size: 54)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("TR3000")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                    Text("ImmortalWrt · 路由管家 v" + info.version)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 5) {
-                    Circle().fill(Color.green).frame(width: 8, height: 8)
-                    Text("在线").font(.subheadline.weight(.medium)).foregroundStyle(.green)
+                    Circle().fill(Theme.up).frame(width: 7, height: 7)
+                    Text("在线").font(.caption.weight(.semibold)).foregroundStyle(Theme.up)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.green.opacity(0.12), in: Capsule())
+                .background(Theme.up.opacity(0.14), in: Capsule())
             }
-            HStack(spacing: 10) {
-                metric("已运行", uptime, "clock")
-                metric("负载", load1, "cpu")
-                metric("可用内存", memory, "memorychip")
+            HStack(spacing: 8) {
+                chip("已运行", uptime, Color(red: 0.42, green: 0.86, blue: 1.0))
+                chip("负载", load1, Color(red: 1.0, green: 0.62, blue: 0.35))
+                chip("可用内存", memory, Color(red: 0.70, green: 0.55, blue: 1.0))
             }
             if !zoneOK {
                 Label("路由器时区不是北京时间，定时规则会按路由器的时间执行", systemImage: "exclamationmark.triangle.fill")
@@ -209,21 +224,26 @@ struct RouterHeroCard: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(.vertical, 6)
+        .padding(18)
+        .glassCard(26)
     }
 
-    private func metric(_ title: String, _ value: String, _ symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: symbol)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    private func chip(_ title: String, _ value: String, _ c: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Circle().fill(c).frame(width: 6, height: 6)
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+            }
             Text(value)
-                .font(.system(.callout, design: .rounded).weight(.semibold))
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(c.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -245,6 +265,7 @@ struct LogView: View {
 
     var body: some View {
         List {
+            Group {
             if let error {
                 Text(error).foregroundStyle(.red)
             }
@@ -254,6 +275,9 @@ struct LogView: View {
                     .textSelection(.enabled)
             }
         }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
         .listStyle(.plain)
         .navigationTitle("运行日志")
         .navigationBarTitleDisplayMode(.inline)

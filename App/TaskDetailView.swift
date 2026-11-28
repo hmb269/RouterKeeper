@@ -25,6 +25,7 @@ struct TaskDetailView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 header
             }
@@ -96,6 +97,9 @@ struct TaskDetailView: View {
                 Text("自动运行")
             }
         }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
         .navigationTitle(t.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }

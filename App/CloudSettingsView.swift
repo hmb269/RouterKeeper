@@ -24,6 +24,7 @@ struct CloudSettingsView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 TextField("https://rk.你的域名.xyz", text: $url)
                     .keyboardType(.URL)
@@ -143,6 +144,9 @@ struct CloudSettingsView: View {
                 }
             }
         }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
         .navigationTitle("云端兜底")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }

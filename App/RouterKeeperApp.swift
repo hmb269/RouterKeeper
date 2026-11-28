@@ -25,30 +25,70 @@ struct RouterKeeperApp: App {
 
 struct RootView: View {
     @EnvironmentObject var api: RouterAPI
+    @ObservedObject private var theme = ThemeStore.shared
     @State private var tab = 0
+    @Namespace private var tabSpace
+
+    private var themeKey: String {
+        let a = theme.palette.accent
+        return theme.preset + String(format: "%.3f%.3f%.3f", a.r, a.g, a.b)
+    }
+
+    private let tabs: [(String, String)] = [
+        ("任务", "play.circle.fill"), ("自动化", "alarm.fill"), ("脚本", "chevron.left.forwardslash.chevron.right"),
+        ("推送", "paperplane.fill"), ("设置", "gearshape.fill"),
+    ]
 
     var body: some View {
+        // 左右滑动翻页；底部是自己画的玻璃标签栏
         TabView(selection: $tab) {
-            TasksView()
-                .tabItem { Label("任务", systemImage: "play.circle") }
-                .tag(0)
-            RulesView()
-                .tabItem { Label("自动化", systemImage: "clock.arrow.circlepath") }
-                .tag(1)
-            ScriptsView()
-                .tabItem { Label("脚本", systemImage: "chevron.left.forwardslash.chevron.right") }
-                .tag(2)
-            ChannelsView()
-                .tabItem { Label("推送", systemImage: "paperplane") }
-                .tag(3)
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(4)
+            // 换了主题颜色时让前四页重画一遍（设置页不重画，免得调色时颜色选择器被关掉）
+            TasksView().id(themeKey).tag(0)
+            RulesView().id(themeKey).tag(1)
+            ScriptsView().id(themeKey).tag(2)
+            ChannelsView().id(themeKey).tag(3)
+            SettingsView().tag(4)
         }
-        .tint(Theme.accent)
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .background(AppBackground())
+        .ignoresSafeArea(.container, edges: .bottom)
+        .safeAreaInset(edge: .bottom) { tabBar }
+        .tint(theme.palette.accent.color)
+        .preferredColorScheme(.dark)
+        .scrollDismissesKeyboard(.interactively)
         .onAppear {
             if !api.isConfigured { tab = 4 }
         }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(tabs.enumerated()), id: \.offset) { i, t in
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = i }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: t.1).font(.system(size: 18, weight: .semibold))
+                        Text(t.0).font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(tab == i ? theme.palette.accent.color : Color.white.opacity(0.85))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background {
+                        if tab == i {
+                            Capsule().fill(Color.white.opacity(0.12))
+                                .matchedGeometryEffect(id: "tab", in: tabSpace)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(5)
+        .glassCapsule()
+        .padding(.horizontal, 20)
+        .padding(.bottom, 2)
     }
 }
 
@@ -64,22 +104,80 @@ struct ConnectionGate<Content: View>: View {
         case .connected:
             content()
         case .connecting:
-            ProgressView("正在连接路由器…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 14) {
+                ProgressView().controlSize(.large)
+                Text("正在连接路由器…").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppBackground())
         case .idle, .failed:
-            ContentUnavailableView {
-                Label("没有连上路由器", systemImage: "wifi.exclamationmark")
-            } description: {
-                if case .failed(let m) = api.status { Text(m) } else { Text("点下面重新连接") }
-            } actions: {
+            VStack(spacing: 16) {
+                GradientIcon(symbol: "wifi.exclamationmark", colors: (Color(red: 1.0, green: 0.55, blue: 0.35), Color(red: 0.95, green: 0.30, blue: 0.45)), size: 64)
+                Text("没有连上路由器").font(.title3.weight(.bold))
+                Group {
+                    if case .failed(let m) = api.status { Text(m) } else { Text("点下面重新连接") }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 30)
                 if api.isConfigured {
-                    Button("重新连接") { api.reconnect() }
-                        .buttonStyle(.borderedProminent)
+                    Button { api.reconnect() } label: {
+                        Text("重新连接")
+                            .font(.headline)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 12)
+                            .foregroundStyle(Color.black.opacity(0.85))
+                            .background(Theme.accent.gradient, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 } else {
-                    Text("先到「设置」里填写服务器和令牌").foregroundStyle(.secondary)
+                    Text("先到「设置」里填写服务器和令牌").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppBackground())
+        }
+    }
+}
+
+/// 页面里的「没连上」卡片
+struct GateCard: View {
+    @EnvironmentObject var api: RouterAPI
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if api.status == .connecting {
+                ProgressView().controlSize(.large)
+                Text("正在连接路由器…").foregroundStyle(.secondary)
+            } else {
+                GradientIcon(symbol: "wifi.exclamationmark", colors: (Color(red: 1.0, green: 0.55, blue: 0.35), Color(red: 0.95, green: 0.30, blue: 0.45)), size: 56)
+                Text("没有连上路由器").font(.headline)
+                Group {
+                    if case .failed(let m) = api.status { Text(m) } else { Text("App 在前台时自动连接") }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                if api.isConfigured {
+                    Button { api.reconnect() } label: {
+                        Text("重新连接")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(Color.black.opacity(0.85))
+                            .background(Theme.accent.gradient, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("先到「设置」里填写服务器和令牌").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
+        .padding(.horizontal, 16)
+        .glassCard(24)
     }
 }
 
@@ -98,7 +196,7 @@ struct ToastModifier: ViewModifier {
                     .background(.thinMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06)))
                     .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 90)
                     .padding(.horizontal, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: message) {

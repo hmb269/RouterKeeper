@@ -78,6 +78,7 @@ struct CronEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+            Group {
                 Section {
                     Text(item.what).font(.headline)
                     Text(item.command ?? item.raw)
@@ -144,6 +145,9 @@ struct CronEditor: View {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
             .navigationTitle("修改定时")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -18,6 +18,7 @@ struct SettingEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+            Group {
                 Section {
                     HStack {
                         if item.isSecret && !reveal {
@@ -50,6 +51,9 @@ struct SettingEditSheet: View {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
             .navigationTitle(group.group)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -13,48 +13,45 @@ struct ChannelsView: View {
 
     var body: some View {
         NavigationStack {
-            ConnectionGate {
-                List {
-                    Section {
-                        ForEach(wecom) { c in
-                            row(c, subtitle: "路由器上 camera_config.py 里的应用")
-                        }
+            PageScroll(title: "推送", subtitle: api.isConnected ? "\(wecom.count) 个企业微信应用 · \(hooks.count) 个 Webhook" : "未连接") {
+                HeaderButton(symbol: "plus") { editing = Channel() }
+                    .disabled(!api.isConnected)
+            } content: {
+                if api.isConnected {
+                    CardSection(title: "企业微信应用", footer: "读取路由器上 camera_config.py 里的配置") {
                         if wecom.isEmpty {
-                            Text("没读到企业微信应用").foregroundStyle(.secondary)
+                            Text("没读到企业微信应用").foregroundStyle(.secondary).padding(.vertical, 12)
                         }
-                    } header: {
-                        Text("企业微信应用")
+                        ForEach(Array(wecom.enumerated()), id: \.element.id) { i, c in
+                            if i > 0 { RowDivider() }
+                            row(c, subtitle: "企业微信自建应用")
+                                .padding(.vertical, 10)
+                        }
                     }
-
-                    Section {
-                        ForEach(hooks) { c in
+                    CardSection(title: "Webhook", footer: "支持企业微信群机器人、钉钉、飞书、Bark、Server酱和自定义接口，可以加任意多个。点一项编辑，长按删除。") {
+                        if hooks.isEmpty {
+                            Button { editing = Channel() } label: {
+                                Label("添加 Webhook", systemImage: "plus.circle.fill")
+                                    .padding(.vertical, 12)
+                            }
+                        }
+                        ForEach(Array(hooks.enumerated()), id: \.element.id) { i, c in
+                            if i > 0 { RowDivider() }
                             row(c, subtitle: hookSubtitle(c))
+                                .padding(.vertical, 10)
                                 .contentShape(Rectangle())
                                 .onTapGesture { editing = c }
-                                .swipeActions {
-                                    Button(role: .destructive) {
-                                        Task { await delete(c) }
-                                    } label: { Label("删除", systemImage: "trash") }
+                                .contextMenu {
+                                    Button { editing = c } label: { Label("编辑", systemImage: "pencil") }
+                                    Button(role: .destructive) { Task { await delete(c) } } label: { Label("删除", systemImage: "trash") }
                                 }
                         }
-                        if hooks.isEmpty {
-                            Text("点右上角 ＋ 添加 Webhook").foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Webhook")
-                    } footer: {
-                        Text("支持企业微信群机器人、钉钉、飞书、Bark、Server酱和自定义接口，可以加任意多个。点一项编辑，左滑删除。")
                     }
-                }
-                .refreshable { await load() }
-            }
-            .navigationTitle("推送渠道")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { editing = Channel() } label: { Image(systemName: "plus") }
-                        .disabled(!api.isConnected)
+                } else {
+                    GateCard()
                 }
             }
+            .refreshable { await load() }
             .sheet(item: $editing) { c in
                 WebhookEditor(channel: c) { saved in
                     if let i = channels.firstIndex(where: { $0.id == saved.id }) {
@@ -82,10 +79,11 @@ struct ChannelsView: View {
 
     @ViewBuilder
     private func row(_ c: Channel, subtitle: String) -> some View {
-        HStack {
-            IconTile(symbol: ChannelIcon.of(c).0, color: ChannelIcon.of(c).1)
+        let icon = ChannelIcon.of(c)
+        HStack(spacing: 12) {
+            GradientIcon(symbol: icon.0, colors: (icon.1, icon.1.opacity(0.55)), size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(c.name)
+                Text(c.name).font(.subheadline.weight(.semibold))
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             .opacity((c.enabled ?? true) ? 1 : 0.5)
@@ -93,10 +91,14 @@ struct ChannelsView: View {
             if testing == c.id {
                 ProgressView()
             } else {
-                Button("测试") { Task { await test(c) } }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                Button { Task { await test(c) } } label: {
+                    Text("测试")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -150,6 +152,7 @@ struct WebhookEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+            Group {
                 Section {
                     TextField("名字，比如「家庭群」", text: str(\.name))
                     Picker("类型", selection: opt(\.kind, "wecom_bot")) {
@@ -231,6 +234,9 @@ struct WebhookEditor: View {
                     Text("测试不用先保存，按当前填写的内容发送。")
                 }
             }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
             .navigationTitle(isNew ? "添加 Webhook" : "编辑 Webhook")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

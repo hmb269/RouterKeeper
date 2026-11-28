@@ -8,6 +8,8 @@ struct CodeEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let v = UITextView()
         v.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        v.textColor = .white
+        v.keyboardAppearance = .dark
         v.autocorrectionType = .no
         v.autocapitalizationType = .none
         v.smartQuotesType = .no
@@ -15,7 +17,7 @@ struct CodeEditor: UIViewRepresentable {
         v.smartInsertDeleteType = .no
         v.spellCheckingType = .no
         v.keyboardType = .asciiCapable
-        v.backgroundColor = .secondarySystemBackground
+        v.backgroundColor = UIColor.black.withAlphaComponent(0.35)
         v.layer.cornerRadius = 8
         v.textContainerInset = UIEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
         v.delegate = context.coordinator
@@ -48,43 +50,43 @@ struct ScriptsView: View {
 
     var body: some View {
         NavigationStack {
-            ConnectionGate {
-                List {
-                    Section {
-                        if scripts.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                    .font(.system(size: 30, weight: .light))
-                                    .foregroundStyle(.secondary)
-                                Text("还没有脚本").font(.headline)
-                                Text("让 Claude 帮你写好程序，点右上角 ＋ 粘贴进来")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
+            PageScroll(title: "脚本", subtitle: api.isConnected ? "\(scripts.count) 个脚本 · 改代码要连家里 Wi-Fi" : "未连接") {
+                HeaderButton(symbol: "plus") { creating = true }
+                    .disabled(!api.isConnected)
+            } content: {
+                if api.isConnected {
+                    if scripts.isEmpty {
+                        VStack(spacing: 12) {
+                            GradientIcon(symbol: "chevron.left.forwardslash.chevron.right",
+                                         colors: (TaskIcon.pair("sc_").1, TaskIcon.pair("sc_").2), size: 56)
+                            Text("还没有脚本").font(.headline)
+                            Text("让 Claude 帮你写好程序，点右上角 ＋ 粘贴进来")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                         }
-                        ForEach(scripts) { s in
-                            NavigationLink(value: s) {
-                                ScriptRow(script: s)
-                            }
-                        }
-                    } footer: {
-                        Text("新建、修改、删除脚本要连家里 Wi-Fi；运行在哪都行。保存后脚本会出现在「任务」里，也能在「自动化」里定时。")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 30)
+                        .glassCard(24)
                     }
-                }
-                .refreshable { await load() }
-                .navigationDestination(for: ScriptMeta.self) { s in
-                    ScriptDetailView(scriptID: s.id, onChange: { Task { await load() } })
+                    ForEach(scripts) { s in
+                        NavigationLink(value: s) {
+                            ScriptRow(script: s)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text("新建、修改、删除脚本要连家里 Wi-Fi；运行在哪都行。可以在脚本里点「设置定时运行」。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                } else {
+                    GateCard()
                 }
             }
-            .navigationTitle("脚本")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { creating = true } label: { Image(systemName: "plus") }
-                        .disabled(!api.isConnected)
-                }
+            .refreshable { await load() }
+            .navigationDestination(for: ScriptMeta.self) { s in
+                ScriptDetailView(scriptID: s.id, onChange: { Task { await load() } })
             }
             .sheet(isPresented: $creating) {
                 ScriptEditor(meta: nil, code: ScriptEditor.template) { _ in
@@ -117,28 +119,39 @@ struct ScriptRow: View {
         if script.running == true { return "运行中…" }
         guard let at = script.lastAt else { return "还没运行过" }
         let rc = script.lastRc ?? -1
-        let result: String = rc == 0 ? "✓ 成功" : (rc == 124 ? "⏱ 超时" : "✗ 失败（\(rc)）")
+        let result: String = rc == 0 ? "成功" : (rc == 124 ? "超时" : "失败（\(rc)）")
         return result + " · " + shortTime(at)
     }
 
     private var statusColor: Color {
         if script.running == true { return .orange }
-        guard script.lastAt != nil else { return .secondary }
-        return script.lastRc == 0 ? .green : .red
+        guard script.lastAt != nil else { return Color.white.opacity(0.3) }
+        return script.lastRc == 0 ? Theme.up : Theme.down
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            IconTile(symbol: "chevron.left.forwardslash.chevron.right", color: .indigo)
-            VStack(alignment: .leading, spacing: 3) {
+        let icon = TaskIcon.pair("sc_")
+        HStack(spacing: 14) {
+            GradientIcon(symbol: icon.0, colors: (icon.1, icon.2), size: 42)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(script.name)
+                    .font(.headline)
+                    .foregroundStyle(icon.1)
                 if let d = script.desc, !d.isEmpty {
                     Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Text(status).font(.caption2).foregroundStyle(statusColor)
+                HStack(spacing: 5) {
+                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                }
             }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 3)
+        .padding(16)
+        .glassCard(22)
     }
 }
 
@@ -165,6 +178,7 @@ struct ScriptDetailView: View {
 
     var body: some View {
         List {
+            Group {
             if let error {
                 Text(error).foregroundStyle(.red)
             }
@@ -271,6 +285,9 @@ struct ScriptDetailView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
         .navigationTitle(detail?.script.name ?? "脚本")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
@@ -405,6 +422,7 @@ struct ScriptEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+            Group {
                 Section {
                     TextField("名字，比如「公网 IP 变化提醒」", text: $name)
                     TextField("说明（可不填）", text: $desc, axis: .vertical)
@@ -460,6 +478,9 @@ struct ScriptEditor: View {
                     }
                 }
             }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
             .navigationTitle(meta == nil ? "新建脚本" : "编辑脚本")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
