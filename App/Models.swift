@@ -260,3 +260,23 @@ struct CloudStatus: Decodable {
     var rules: Int
     var log: [CloudLog]
 }
+
+// 自定义脚本
+struct ScriptMeta: Decodable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var desc: String?
+    var timeout: Int?
+    var channels: [String]?
+    var updated: String?
+    var size: Int?
+    var lastAt: String?
+    var lastRc: Int?
+    var lastSecs: Double?
+    var running: Bool?
+}
+
+struct ScriptsResp: Decodable { var scripts: [ScriptMeta] }
+struct ScriptResp: Decodable { var script: ScriptMeta }
+struct ScriptDetail: Decodable { var script: ScriptMeta; var code: String }
+struct ScriptLogResp: Decodable { var lines: [String]; var running: Bool }

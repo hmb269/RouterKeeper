@@ -28,6 +28,7 @@
     rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
     cron.list / cron.save    原有的 crontab:只能改时间、停用/启用,命令本身不能改
     cloud.get/save/test/status  云端兜底(Cloudflare Worker)
+    scripts.*                自定义脚本(新建/修改/删除只能走内网 HTTP 8089)
     settings.list/save/undo  脚本参数(SCRIPT_SETTINGS 里列出的变量,比如 Emby 账号密码)
     log.tail                 task_trigger.log 最近几行
 
@@ -51,7 +52,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.4"
+VERSION = "1.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1252,6 +1253,384 @@ def cloud_status(data):
             "log": j.get("log", [])}
 
 
+# ============================================================
+# 自定义脚本(新建 / 修改 / 删除只能在家里内网做)
+# ============================================================
+#
+# 脚本存在 /root/routerkeeper/scripts/<id>.py,元信息在 scripts.json。
+# 每个脚本自动注册成一个任务(任务名就是脚本 id),所以「任务」页能点运行,
+# 「自动化」里能定时,也能开云端兜底。
+# 运行时通过 scripts/run_script.py 包一层:限时、把输出实时写到 <id>.log。
+# 脚本里可以 `from rk import push, load_state, save_state` 用 App 里配好的推送渠道。
+#
+# 安全:改代码的操作只接受内网 HTTP(LAN_PORT)发来的请求,来源 IP 必须是内网地址;
+# 从 EMQX(外网)来的修改请求一律拒绝。运行已保存的脚本不受限制。
+
+LAN_PORT = 8089
+SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
+SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
+SCRIPT_MAX_BYTES = 200 * 1024
+LAN_ONLY = {"scripts.save", "scripts.delete"}
+
+RUNNER_SRC = r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# 路由管家脚本运行器(由 app_api.py 自动生成,不要手动改)
+import json, os, subprocess, sys, threading, time
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+META = os.path.join(os.path.dirname(HERE), "scripts.json")
+MAX_LINES = 400
+
+
+def main():
+    sid = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        with open(META, encoding="utf-8") as f:
+            meta = next(s for s in json.load(f).get("scripts", []) if s.get("id") == sid)
+    except Exception:
+        print(f"找不到脚本 {sid}")
+        return 2
+    path = os.path.join(HERE, sid + ".py")
+    logp = os.path.join(HERE, sid + ".log")
+    timeout = int(meta.get("timeout") or 600)
+    env = dict(os.environ, RK_SCRIPT_ID=sid, PYTHONUNBUFFERED="1",
+               RK_CHANNELS=json.dumps(meta.get("channels") or [], ensure_ascii=False),
+               PYTHONPATH=HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    start = time.time()
+    lines = []
+    with open(logp, "w", encoding="utf-8") as lf:
+        def out(line):
+            lines.append(line)
+            lf.write(line + "\n")
+            lf.flush()
+        out(f"▶ {datetime.now():%Y-%m-%d %H:%M:%S} 开始运行「{meta.get('name', sid)}」(限时 {timeout} 秒)")
+        p = subprocess.Popen([sys.executable, path], cwd=HERE, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        killed = []
+        timer = threading.Timer(timeout, lambda: (killed.append(1), p.kill()))
+        timer.start()
+        for line in p.stdout:
+            out(line.rstrip("\n"))
+        rc = p.wait()
+        timer.cancel()
+        secs = time.time() - start
+        if killed:
+            rc = 124
+            out(f"⏱ 超过 {timeout} 秒,已强制结束")
+        out(f"■ 结束,退出码 {rc},用时 {secs:.1f} 秒")
+    if len(lines) > MAX_LINES:
+        with open(logp, "w", encoding="utf-8") as lf:
+            lf.write("\n".join(lines[:5] + [f"…(中间省略 {len(lines) - MAX_LINES} 行)…"] + lines[-(MAX_LINES - 5):]) + "\n")
+    with open(os.path.join(HERE, sid + ".last.json"), "w", encoding="utf-8") as f:
+        json.dump({"at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "rc": rc, "secs": round(secs, 1)}, f)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+RK_SRC = r'''# -*- coding: utf-8 -*-
+"""路由管家脚本工具库(由 app_api.py 自动生成,不要手动改)
+
+    from rk import push, load_state, save_state
+
+    push("标题", "内容")                          # 推到这个脚本在 App 里设置的推送渠道
+    push("标题", "内容", to=["企业微信·我的", "Bark"])   # 指定渠道,写 App 里显示的名字
+    st = load_state()          # 读上次保存的数据(dict),第一次是 {}
+    save_state({"ip": "1.2.3.4"})   # 保存,下次运行还能读到
+
+推送时第一行会自动加上「日期 时间 星期」。push 全部成功返回 True。
+"""
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(_HERE))
+import app_api as _api   # noqa: E402
+
+_SID = os.environ.get("RK_SCRIPT_ID", "manual")
+
+
+def _resolve(to):
+    if isinstance(to, str):
+        to = [to]
+    chans = _api.channels_list()["channels"]
+    ids = []
+    for t in to:
+        hit = next((c["id"] for c in chans if t in (c["id"], c["name"])), None)
+        if hit:
+            ids.append(hit)
+        else:
+            print(f"[rk] 找不到推送渠道「{t}」,可用的有:{'、'.join(c['name'] for c in chans)}", flush=True)
+    return ids
+
+
+def push(title, content="", to=None):
+    if to:
+        ids = _resolve(to)
+    else:
+        ids = json.loads(os.environ.get("RK_CHANNELS") or "[]")
+    if not ids:
+        print("[rk] 没有推送渠道:在 App 里给脚本选默认渠道,或者 push(..., to=[...])", flush=True)
+        return False
+    res = _api.send_to(ids, str(title), str(content))
+    for r in res:
+        print(f"[rk] 推送到 {r['name']}:{'成功' if r['ok'] else '失败 ' + r['msg']}", flush=True)
+    return bool(res) and all(r["ok"] for r in res)
+
+
+def _state_path():
+    return os.path.join(_HERE, f"{_SID}.state.json")
+
+
+def load_state():
+    try:
+        with open(_state_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_state(d):
+    tmp = _state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, _state_path())
+'''
+
+SCRIPT_TEMPLATE = '''from rk import push, load_state, save_state
+
+# 在这里写你的程序
+push("测试", "脚本运行成功")
+'''
+
+
+def _ensure_script_files():
+    os.makedirs(SCRIPTS_DIR, exist_ok=True)
+    for name, src in (("run_script.py", RUNNER_SRC), ("rk.py", RK_SRC)):
+        path = os.path.join(SCRIPTS_DIR, name)
+        if _read(path) != src:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
+
+
+def _scripts():
+    return _read_json(SCRIPTS_FILE, {"scripts": []}).get("scripts", [])
+
+
+def _script_task(s):
+    return {"script": os.path.join(SCRIPTS_DIR, "run_script.py"), "cwd": SCRIPTS_DIR,
+            "desc": "📜 " + s["name"], "args": [s["id"]], "notify_start": False}
+
+
+def _register_scripts():
+    tasks = _g.get("TASKS")
+    if tasks is None:
+        return
+    ids = set()
+    for s in _scripts():
+        tasks[s["id"]] = _script_task(s)
+        ids.add(s["id"])
+    for k in [k for k in tasks if k.startswith("sc_") and k not in ids]:
+        del tasks[k]
+
+
+def _script_info(s):
+    sid = s["id"]
+    last = _read_json(os.path.join(SCRIPTS_DIR, sid + ".last.json"), {})
+    running = False
+    if _g.get("_state_lock"):
+        with _g["_state_lock"]:
+            running = bool((_g["_state"].get(sid) or {}).get("running"))
+    path = os.path.join(SCRIPTS_DIR, sid + ".py")
+    return dict(s, size=os.path.getsize(path) if os.path.exists(path) else 0,
+                last_at=last.get("at"), last_rc=last.get("rc"), last_secs=last.get("secs"),
+                running=running)
+
+
+def _get_script(sid):
+    s = next((x for x in _scripts() if x.get("id") == sid), None)
+    if not s:
+        raise ApiError("找不到这个脚本")
+    return s
+
+
+def scripts_list(data):
+    return {"scripts": [_script_info(s) for s in _scripts()]}
+
+
+def scripts_get(data):
+    s = _get_script(str(data.get("id") or ""))
+    return {"script": _script_info(s), "code": _read(os.path.join(SCRIPTS_DIR, s["id"] + ".py"))}
+
+
+def _check_code(code):
+    if len(code.encode("utf-8")) > SCRIPT_MAX_BYTES:
+        raise ApiError("代码太长了(最多 200KB)")
+    try:
+        compile(code, "<脚本>", "exec")
+    except SyntaxError as e:
+        line = (e.text or "").strip()
+        raise ApiError(f"第 {e.lineno} 行语法错误:{e.msg}" + (f"\n{line}" if line else ""))
+
+
+def scripts_check(data):
+    _check_code(str(data.get("code") or ""))
+    return {"msg": "语法检查通过"}
+
+
+def scripts_save(data):
+    d = data.get("script") or {}
+    name = str(d.get("name") or "").strip()[:30]
+    if not name:
+        raise ApiError("名字不能为空")
+    code = str(d.get("code") or "").replace("\r\n", "\n")
+    if not code.strip():
+        raise ApiError("代码是空的")
+    _check_code(code)
+    meta = {
+        "id": str(d.get("id") or "") or _new_id("sc"),
+        "name": name,
+        "desc": str(d.get("desc") or "")[:200],
+        "timeout": min(max(int(d.get("timeout") or 600), 10), 7200),
+        "channels": [str(c) for c in (d.get("channels") or [])][:10],
+        "updated": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+    }
+    if not re.match(r"^sc_[0-9a-f]{8}$", meta["id"]):
+        raise ApiError("脚本 id 不对")
+    _ensure_script_files()
+    path = os.path.join(SCRIPTS_DIR, meta["id"] + ".py")
+    with _file_lock:
+        doc = _read_json(SCRIPTS_FILE, {"scripts": []})
+        items = doc.get("scripts", [])
+        for i, old in enumerate(items):
+            if old.get("id") == meta["id"]:
+                items[i] = meta
+                break
+        else:
+            items.append(meta)
+        if os.path.exists(path):
+            os.makedirs(BACKUP_DIR, exist_ok=True)
+            shutil.copy2(path, os.path.join(BACKUP_DIR, f"{meta['id']}.py.{datetime.now():%Y%m%d%H%M%S%f}"))
+            for old in _backups(path)[BACKUP_KEEP:]:
+                try:
+                    os.remove(os.path.join(BACKUP_DIR, old))
+                except Exception:
+                    pass
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(code)
+        os.replace(tmp, path)
+        doc["scripts"] = items
+        _write_json(SCRIPTS_FILE, doc)
+    _register_scripts()
+    cloud_dirty()
+    log(f"保存脚本「{name}」({len(code)} 字符)")
+    return {"script": _script_info(meta)}
+
+
+def scripts_delete(data):
+    sid = str(data.get("id") or "")
+    s = _get_script(sid)
+    with _file_lock:
+        doc = _read_json(SCRIPTS_FILE, {"scripts": []})
+        doc["scripts"] = [x for x in doc.get("scripts", []) if x.get("id") != sid]
+        _write_json(SCRIPTS_FILE, doc)
+        path = os.path.join(SCRIPTS_DIR, sid + ".py")
+        if os.path.exists(path):
+            os.makedirs(BACKUP_DIR, exist_ok=True)
+            shutil.move(path, os.path.join(BACKUP_DIR, f"{sid}.py.deleted.{datetime.now():%Y%m%d%H%M%S}"))
+        for ext in (".log", ".last.json"):
+            try:
+                os.remove(os.path.join(SCRIPTS_DIR, sid + ext))
+            except FileNotFoundError:
+                pass
+    _register_scripts()
+    log(f"删除脚本「{s['name']}」(备份在 backups 里)")
+    return {}
+
+
+def scripts_run(data):
+    sid = str(data.get("id") or "")
+    _get_script(sid)
+    _register_scripts()
+    res = _g["trigger"](sid, source="mqtt")
+    if not res.get("ok"):
+        raise ApiError(res.get("msg", "启动失败"))
+    return {"msg": "已开始运行"}
+
+
+def scripts_log(data):
+    s = _get_script(str(data.get("id") or ""))
+    lines = _read(os.path.join(SCRIPTS_DIR, s["id"] + ".log")).splitlines()
+    return {"lines": lines[-400:], "running": _script_info(s)["running"]}
+
+
+def _is_lan(ip):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        return a.is_private or a.is_loopback
+    except Exception:
+        return False
+
+
+def _start_lan_server():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code, obj):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if not _is_lan(self.client_address[0]):
+                return self._send(403, {"ok": False, "msg": "只接受内网访问"})
+            self._send(200, {"ok": True, "msg": "路由管家内网通道", "version": VERSION})
+
+        def do_POST(self):
+            if not _is_lan(self.client_address[0]):
+                log(f"拒绝了外网地址 {self.client_address[0]} 的内网请求")
+                return self._send(403, {"ok": False, "msg": "只接受内网访问"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > SCRIPT_MAX_BYTES * 2:
+                    return self._send(413, {"ok": False, "msg": "请求太大"})
+                req = json.loads(self.rfile.read(n).decode("utf-8", errors="replace"))
+                if not isinstance(req, dict):
+                    raise ValueError
+            except Exception:
+                return self._send(400, {"ok": False, "msg": "请求不是 JSON"})
+            resp = handle_request(req, via="lan")
+            resp["id"] = req.get("id")
+            self._send(200, resp)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    def serve():
+        while True:
+            try:
+                srv = ThreadingHTTPServer(("0.0.0.0", LAN_PORT), Handler)
+                srv.daemon_threads = True
+                log(f"内网通道监听端口 {LAN_PORT}(改脚本只走这里)")
+                srv.serve_forever()
+            except Exception as e:
+                log(f"内网通道启动失败: {e},30 秒后重试")
+                time.sleep(30)
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -1274,6 +1653,13 @@ ACTIONS = {
     "cloud.save": cloud_save,
     "cloud.test": cloud_test,
     "cloud.status": cloud_status,
+    "scripts.list": scripts_list,
+    "scripts.get": scripts_get,
+    "scripts.check": scripts_check,
+    "scripts.save": scripts_save,
+    "scripts.delete": scripts_delete,
+    "scripts.run": scripts_run,
+    "scripts.log": scripts_log,
     "log.tail": log_tail,
 }
 
@@ -1282,8 +1668,8 @@ ACTIONS = {
 # MQTT 请求分发
 # ============================================================
 
-def handle_request(req: dict) -> dict:
-    """处理一条请求,返回应答(不含 id)。单独拿出来,方便测试。"""
+def handle_request(req: dict, via: str = "mqtt") -> dict:
+    """处理一条请求,返回应答(不含 id)。via: mqtt(EMQX,可能来自外网) / lan(内网 HTTP)。"""
     token = str(req.get("token") or "")
     want = str(_g.get("HTTP_TOKEN") or "")
     if not want or not hmac.compare_digest(token.encode(), want.encode()):
@@ -1292,6 +1678,8 @@ def handle_request(req: dict) -> dict:
     fn = ACTIONS.get(action)
     if not fn:
         return {"ok": False, "msg": f"不认识的操作「{action[:30]}」,路由器端可能需要更新"}
+    if action in LAN_ONLY and via != "lan":
+        return {"ok": False, "msg": "为了安全,新建/修改/删除脚本只能在家里 Wi-Fi 下操作"}
     data = req.get("data") or {}
     if not isinstance(data, dict):
         return {"ok": False, "msg": "data 格式不对"}
@@ -1375,4 +1763,10 @@ def start(g):
     threading.Thread(target=_attach_loop, daemon=True).start()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_cloud_loop, daemon=True).start()
+    try:
+        _ensure_script_files()
+        _register_scripts()
+    except Exception as e:
+        log(f"脚本初始化失败: {e}")
+    _start_lan_server()
     log(f"模块已加载(v{VERSION}),规则 {len(_rules())} 条,Webhook {len(_webhooks())} 个")

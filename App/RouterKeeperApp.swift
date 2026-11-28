@@ -35,15 +35,18 @@ struct RootView: View {
             RulesView()
                 .tabItem { Label("自动化", systemImage: "clock.arrow.circlepath") }
                 .tag(1)
+            ScriptsView()
+                .tabItem { Label("脚本", systemImage: "chevron.left.forwardslash.chevron.right") }
+                .tag(2)
             ChannelsView()
                 .tabItem { Label("推送", systemImage: "paperplane") }
-                .tag(2)
+                .tag(3)
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(3)
+                .tag(4)
         }
         .onAppear {
-            if !api.isConfigured { tab = 3 }
+            if !api.isConfigured { tab = 4 }
         }
     }
 }

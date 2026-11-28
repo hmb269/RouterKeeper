@@ -60,3 +60,20 @@ App 通过 EMQX（MQTT）跟路由器上的 `task_trigger.py` 通信，在外面
 ## 云端兜底
 
 路由器没按时推送时由 Cloudflare Worker 补发、路由器离线时提醒。部署步骤见 [CLOUD.md](CLOUD.md)，Worker 代码在 `cloud/worker.js`。
+
+## 自定义脚本
+
+App「脚本」页可以粘贴 Python 程序让路由器运行。为了安全，**新建 / 修改 / 删除只能在家里 Wi-Fi 下**（App 直连路由器 8089 端口，路由器只接受内网 IP），运行已保存的脚本在哪都行。
+
+- 脚本存在 `/root/routerkeeper/scripts/`，每次修改前旧版本备份到 `backups/`
+- 每个脚本自动成为一个任务（任务名 `sc_xxxxxxxx`），能在「自动化」里定时、开云端兜底
+- 脚本里可以用工具库：
+
+```python
+from rk import push, load_state, save_state
+
+push("标题", "内容")                         # 推到脚本设置的默认渠道
+push("标题", "内容", to=["企业微信·我的"])     # 指定渠道（App 里显示的名字）
+st = load_state()                            # 读上次保存的数据
+save_state({"ip": "1.2.3.4"})
+```

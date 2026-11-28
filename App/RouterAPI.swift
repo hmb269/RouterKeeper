@@ -7,6 +7,20 @@ struct ConnSettings: Codable, Equatable {
     var username = ""
     var password = ""
     var token = ""
+    var lanHost = "192.168.31.2"     // 路由器内网地址（改脚本走内网）
+
+    init() {}
+
+    // 老版本存的设置没有新字段，缺的用默认值，不能整个丢掉
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        port = try c.decodeIfPresent(String.self, forKey: .port) ?? "8883"
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        lanHost = try c.decodeIfPresent(String.self, forKey: .lanHost) ?? "192.168.31.2"
+    }
 
     static let key = "connSettings"
 
@@ -186,6 +200,42 @@ final class RouterAPI: ObservableObject {
 
     func get<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
         let d = try await call(action, data)
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        do {
+            return try dec.decode(T.self, from: d)
+        } catch {
+            throw APIError.msg("路由器返回的数据看不懂，可能需要更新路由器端 app_api.py")
+        }
+    }
+
+    // MARK: - 内网通道（新建/修改/删除脚本只能走这里）
+
+    static let lanPort = 8089
+
+    func lan<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
+        let host = settings.lanHost.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, let url = URL(string: "http://\(host):\(Self.lanPort)/") else {
+            throw APIError.msg("先在设置里填路由器内网地址")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["id": UUID().uuidString, "token": settings.token, "action": action, "data": data]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let respData: Data
+        do {
+            (respData, _) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw APIError.msg("连不上路由器内网（\(host)）。改脚本要连家里 Wi-Fi；第一次用还要在弹窗里允许「本地网络」")
+        }
+        guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
+            throw APIError.msg("路由器返回的数据看不懂")
+        }
+        guard (obj["ok"] as? Bool) == true else {
+            throw APIError.msg(obj["msg"] as? String ?? "路由器返回失败")
+        }
+        let d = try JSONSerialization.data(withJSONObject: obj["data"] ?? [String: Any]())
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
         do {

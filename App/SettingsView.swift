@@ -42,6 +42,18 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    LabeledContent("路由器内网地址") {
+                        TextField("192.168.31.2", text: $draft.lanHost)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                } footer: {
+                    Text("新建、修改、删除脚本时 App 直接连这个地址（端口 8089），只有在家里 Wi-Fi 下才连得上。")
+                }
+
+                Section {
                     SecureField("令牌", text: $draft.token)
                 } header: {
                     Text("访问令牌")
@@ -124,6 +136,7 @@ struct SettingsView: View {
     private func saveAndConnect() {
         draft.host = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.port = draft.port.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.lanHost = draft.lanHost.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.save()
         api.settings = draft
         api.reconnect()
