@@ -324,10 +324,11 @@ struct ScriptParam: Decodable, Identifiable, Hashable {
     var on: Bool?
     var items: [String]?
     var isSet: Bool?
+    var options: [String]?
     var id: String { name }
 
     enum CodingKeys: String, CodingKey {
-        case name = "var", label, type, value, on, items, isSet
+        case name = "var", label, type, value, on, items, isSet, options
     }
 
     var display: String {

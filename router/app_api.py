@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.0"
+VERSION = "2.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1564,12 +1564,23 @@ def _script_params(src):
             for t in node.targets:
                 if isinstance(t, ast.Name):
                     names[t.id] = names.get(t.id, 0) + 1
+    # 「XXX_OPTIONS = [...]」给参数 XXX 提供可点选的选项(放在代码哪里都行)
+    options = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id.endswith("_OPTIONS")):
+            try:
+                v = ast.literal_eval(node.value)
+            except Exception:
+                continue
+            if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
+                options[node.targets[0].id[:-8]] = [str(x) for x in v][:300]
     out = []
     for node in tree.body:
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
             continue
         name = node.targets[0].id
-        if not _PARAM_NAME.match(name) or names.get(name, 0) != 1:
+        if not _PARAM_NAME.match(name) or names.get(name, 0) != 1 or name.endswith("_OPTIONS"):
             continue
         if start is not None and not (node.lineno > start and (end is None or node.lineno < end)):
             continue
@@ -1598,13 +1609,16 @@ def _script_params(src):
             prev = lines[node.lineno - 2].strip()
             if prev.startswith("#") and "===" not in prev:
                 label = prev.lstrip("#").strip()
-        out.append({"var": name, "type": typ, "value": val, "label": label[:60] or name, "node": node})
+        out.append({"var": name, "type": typ, "value": val, "label": label[:60] or name, "node": node,
+                    "options": options.get(name) if typ in ("list", "str") else None})
     return out
 
 
 def _param_out(p):
     v, t = p["value"], p["type"]
     o = {"var": p["var"], "label": p["label"], "type": t}
+    if p.get("options"):
+        o["options"] = p["options"]
     if t == "bool":
         o["on"] = v
     elif t == "list":

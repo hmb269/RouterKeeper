@@ -759,8 +759,38 @@ struct ParamEditSheet: View {
             Form {
                 Group {
                     if param.type == "list" {
+                        if let opts = param.options, !opts.isEmpty {
+                            Section {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
+                                    ForEach(opts, id: \.self) { o in
+                                        let on = items.contains(o)
+                                        Button {
+                                            withAnimation(.snappy) {
+                                                if on { items.removeAll { $0 == o } } else { items.append(o) }
+                                            }
+                                        } label: {
+                                            Text(o)
+                                                .font(.subheadline.weight(on ? .semibold : .regular))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 9)
+                                                .foregroundStyle(on ? Color.black.opacity(0.85) : Color.primary)
+                                                .background(on ? AnyShapeStyle(Theme.accent.gradient) : AnyShapeStyle(Color.white.opacity(0.08)),
+                                                            in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 6)
+                            } header: {
+                                Text(param.label)
+                            } footer: {
+                                Text(items.isEmpty ? "点一下选中，再点一下取消。" : "已选：" + items.joined(separator: "、"))
+                            }
+                        }
                         Section {
-                            ForEach(items, id: \.self) { it in
+                            ForEach(items.filter { !(param.options ?? []).contains($0) }, id: \.self) { it in
                                 HStack {
                                     Text(it)
                                     Spacer()
@@ -772,20 +802,19 @@ struct ParamEditSheet: View {
                                     .buttonStyle(.borderless)
                                 }
                             }
-                            .onMove { items.move(fromOffsets: $0, toOffset: $1) }
-                            HStack {
-                                TextField("添加一项", text: $newItem)
+                            HStack(spacing: 10) {
+                                TextField("输入后点「添加」", text: $newItem)
+                                    .submitLabel(.done)
                                     .onSubmit(add)
-                                Button(action: add) {
-                                    Image(systemName: "plus.circle.fill")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(newItem.trimmingCharacters(in: .whitespaces).isEmpty)
+                                Button("添加", action: add)
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(newItem.trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                         } header: {
-                            Text(param.label)
+                            Text((param.options ?? []).isEmpty ? param.label : "自己填")
                         } footer: {
-                            Text("一次也可以粘贴多个，用逗号或顿号隔开。")
+                            Text("一次也可以填多个，用逗号或顿号隔开。")
                         }
                     } else {
                         Section {
@@ -838,7 +867,7 @@ struct ParamEditSheet: View {
                 if param.type != "secret" { text = param.value ?? "" }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents((param.options ?? []).isEmpty ? [.medium, .large] : [.large])
     }
 
     private func add() {
