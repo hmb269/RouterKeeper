@@ -48,7 +48,7 @@ jobs:
             grep -q "build system has crashed" build.log || break
             echo "构建系统崩溃，第 $attempt 次重试"
           done
-          if [ ! -d "build/Release-iphoneos/RouterKeeper.app" ]; then
+          if [ ! -f "build/Release-iphoneos/RouterKeeper.app/RouterKeeper" ]; then
             grep -E "error:" build.log | sort -u | head -n 30 | while read -r line; do echo "::error::$line"; done
             tail -n 40 build.log
             exit 1
