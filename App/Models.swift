@@ -190,3 +190,31 @@ enum Weekday {
         return "每周" + days.sorted().map { names[$0 - 1] }.joined(separator: "、")
     }
 }
+
+// 脚本参数（Emby 账号密码等）
+struct SettingItem: Decodable, Identifiable {
+    var name: String        // 变量名
+    var label: String
+    var type: String        // str / secret / int / float
+    var note: String?
+    var found: Bool
+    var value: String
+    var isSet: Bool?
+    var id: String { name }
+    var isSecret: Bool { type == "secret" }
+
+    enum CodingKeys: String, CodingKey {
+        case name = "var", label, type, note, found, value, isSet
+    }
+}
+
+struct SettingGroup: Decodable, Identifiable {
+    var group: String
+    var file: String
+    var exists: Bool
+    var backups: Int
+    var items: [SettingItem]
+    var id: String { file }
+}
+
+struct SettingsResp: Decodable { var groups: [SettingGroup] }

@@ -27,6 +27,7 @@
     channels.list/save/delete/test     推送渠道:企业微信(读 camera_config.py)+ 多个 Webhook
     rules.list/save/delete/toggle/run  定时规则(到点由路由器自己执行,手机关机也照常)
     cron.list / cron.save    原有的 crontab:只能改时间、停用/启用,命令本身不能改
+    settings.list/save/undo  脚本参数(SCRIPT_SETTINGS 里列出的变量,比如 Emby 账号密码)
     log.tail                 task_trigger.log 最近几行
 
 数据文件(都在本目录):
@@ -34,12 +35,14 @@
     rules.json      定时规则
 """
 
+import ast
 import base64
 import hashlib
 import hmac
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -47,7 +50,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -819,6 +822,180 @@ def log_tail(data):
     return {"lines": lines}
 
 
+# ============================================================
+# 脚本参数(只改指定的变量,不能改代码)
+# ============================================================
+#
+# 想在 App 里改别的变量,照着格式往这里加一条就行:
+#   type: str 文本 / secret 密码(App 里不显示原值) / int 整数 / float 小数
+# 只认文件顶格写的 `变量名 = 值` 这一行,函数里面的同名变量不会动。
+
+SCRIPT_SETTINGS = [
+    {"group": "Emby 保活", "file": "/root/emby/emby_keepalive.py", "items": [
+        {"var": "SERVER_URL", "label": "服务器地址", "type": "str"},
+        {"var": "USERNAME", "label": "用户名", "type": "str"},
+        {"var": "PASSWORD", "label": "密码", "type": "secret"},
+    ]},
+    {"group": "贴吧签到", "file": "/root/tieba/tieba_sign.py", "items": [
+        {"var": "BDUSS", "label": "BDUSS", "type": "secret",
+         "note": "多个账号用 # 隔开。如果 /root/tieba/.env 里也写了 TIEBA_BDUSS,以 .env 为准"},
+    ]},
+    {"group": "CFST 测速", "file": "/root/cfst/cfst_auto_speedtest.py", "items": [
+        {"var": "SPEED_THRESHOLD_MBPS", "label": "速度阈值(MB/s)", "type": "float",
+         "note": "低于这个速度的 IP 不算合格"},
+    ]},
+]
+
+BACKUP_DIR = os.path.join(BASE_DIR, "backups")
+BACKUP_KEEP = 10
+
+
+def _assign_re(var):
+    return re.compile(r"^(" + re.escape(var) + r")[ \t]*=[ \t]*(.*)$", re.M)
+
+
+def _parse_rhs(rhs):
+    """取出 `= ` 右边的值和行尾注释。返回 (值, 注释) ,解析不了返回 (None, "")。"""
+    rhs = rhs.rstrip()
+    try:
+        return ast.literal_eval(rhs), ""
+    except Exception:
+        pass
+    # 可能带了行尾注释:从右往左找 #,前半段能解析就算
+    idx = rhs.rfind("#")
+    while idx > 0:
+        try:
+            return ast.literal_eval(rhs[:idx].rstrip()), rhs[idx:]
+        except Exception:
+            idx = rhs.rfind("#", 0, idx)
+    return None, ""
+
+
+def _mask(v):
+    s = str(v or "")
+    if not s:
+        return ""
+    return "•" * min(8, len(s)) + (s[-2:] if len(s) > 6 else "")
+
+
+def _find_setting(path, var):
+    for g in SCRIPT_SETTINGS:
+        if g["file"] == path:
+            for it in g["items"]:
+                if it["var"] == var:
+                    return g, it
+    raise ApiError("这个参数不在可修改列表里")
+
+
+def _group_state(g):
+    path = g["file"]
+    out = {"group": g["group"], "file": path, "exists": os.path.exists(path),
+           "backups": len(_backups(path)), "items": []}
+    src = _read(path) if out["exists"] else ""
+    for it in g["items"]:
+        m = _assign_re(it["var"]).search(src)
+        val = _parse_rhs(m.group(2))[0] if m else None
+        found = m is not None and val is not None
+        item = {"var": it["var"], "label": it["label"], "type": it["type"],
+                "note": it.get("note", ""), "found": found}
+        if it["type"] == "secret":
+            item["value"] = _mask(val) if found else ""
+            item["is_set"] = bool(val)
+        else:
+            item["value"] = "" if val is None else str(val)
+        out["items"].append(item)
+    return out
+
+
+def _backups(path):
+    name = os.path.basename(path)
+    try:
+        files = [f for f in os.listdir(BACKUP_DIR) if f.startswith(name + ".")]
+    except FileNotFoundError:
+        return []
+    return sorted(files, reverse=True)
+
+
+def _write_script(path, src):
+    """先检查语法,备份旧文件,再原子替换(保留权限)。"""
+    try:
+        compile(src, path, "exec")
+    except SyntaxError as e:
+        raise ApiError(f"改完语法检查没通过,没有保存: {e.msg}(第 {e.lineno} 行)")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    name = os.path.basename(path)
+    shutil.copy2(path, os.path.join(BACKUP_DIR, f"{name}.{datetime.now():%Y%m%d%H%M%S%f}"))
+    for old in _backups(path)[BACKUP_KEEP:]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        except Exception:
+            pass
+    tmp = path + ".rktmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(src)
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+
+
+def settings_list(data):
+    return {"groups": [_group_state(g) for g in SCRIPT_SETTINGS]}
+
+
+def settings_save(data):
+    path, var = str(data.get("file") or ""), str(data.get("var") or "")
+    g, it = _find_setting(path, var)
+    raw = data.get("value")
+    t = it["type"]
+    try:
+        if t == "int":
+            literal = str(int(str(raw).strip()))
+        elif t == "float":
+            literal = repr(float(str(raw).strip()))
+        else:
+            v = str(raw if raw is not None else "")
+            if "\n" in v or "\r" in v:
+                raise ApiError("不能包含换行")
+            if len(v) > 2000:
+                raise ApiError("太长了")
+            literal = repr(v)          # 写成合法的 Python 字符串,不会变成代码
+    except (TypeError, ValueError):
+        raise ApiError("要填数字")
+    with _file_lock:
+        if not os.path.exists(path):
+            raise ApiError(f"路由器上没有 {path}")
+        src = _read(path)
+        matches = list(_assign_re(var).finditer(src))
+        if len(matches) != 1:
+            raise ApiError(f"在脚本里找到 {len(matches)} 处 {var} =,没法确定改哪一行")
+        m = matches[0]
+        old_val, comment = _parse_rhs(m.group(2))
+        if old_val is None:
+            raise ApiError(f"{var} 那一行不是简单的值,没法自动改")
+        line = f"{var} = {literal}" + (f"  {comment}" if comment else "")
+        new_src = src[:m.start()] + line + src[m.end():]
+        _write_script(path, new_src)
+    log(f"修改参数: {g['group']} {it['label']}")
+    return _group_state(g)
+
+
+def settings_undo(data):
+    path = str(data.get("file") or "")
+    g = next((x for x in SCRIPT_SETTINGS if x["file"] == path), None)
+    if not g:
+        raise ApiError("这个文件不在可修改列表里")
+    with _file_lock:
+        baks = _backups(path)
+        if not baks:
+            raise ApiError("没有可以恢复的备份")
+        src = os.path.join(BACKUP_DIR, baks[0])
+        tmp = path + ".rktmp"
+        shutil.copy2(src, tmp)
+        os.replace(tmp, path)
+        os.remove(src)                 # 恢复用掉的这份备份删掉,再点一次就回到更早的版本
+    log(f"恢复参数: {g['group']} → {baks[0]}")
+    return _group_state(g)
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -834,6 +1011,9 @@ ACTIONS = {
     "rules.run": rules_run,
     "cron.list": cron_list,
     "cron.save": cron_save,
+    "settings.list": settings_list,
+    "settings.save": settings_save,
+    "settings.undo": settings_undo,
     "log.tail": log_tail,
 }
 

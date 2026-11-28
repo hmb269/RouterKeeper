@@ -48,3 +48,11 @@ App 通过 EMQX（MQTT）跟路由器上的 `task_trigger.py` 通信，在外面
 ```
 
 路由器回到 `reply`：`{"id":"…","ok":true,"data":{…}}` 或 `{"id":"…","ok":false,"msg":"原因"}`。
+
+## 脚本参数
+
+「任务」页底部的「脚本参数」可以改 `app_api.py` 里 `SCRIPT_SETTINGS` 列出的变量（目前是 Emby 地址/用户名/密码、贴吧 BDUSS、CFST 速度阈值）。
+
+- 只改文件顶格写的 `变量 = 值` 那一行，新值写成合法的 Python 字面量，不能写入代码。
+- 修改前自动备份到 `/root/routerkeeper/backups/`（每个文件保留 10 份），可以在 App 里一键恢复上一版。
+- 密码类参数 App 不显示原值。

@@ -25,6 +25,15 @@ struct TasksView: View {
                             TaskRow(task: t) { confirmTask = t }
                         }
                     }
+                    Section {
+                        NavigationLink {
+                            ScriptSettingsView()
+                        } label: {
+                            Label("脚本参数", systemImage: "slider.horizontal.3")
+                        }
+                    } footer: {
+                        Text("改 Emby 账号密码、贴吧 BDUSS、测速阈值等，不用打开电脑。")
+                    }
                 }
                 .refreshable { await load() }
             }
