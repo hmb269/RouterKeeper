@@ -147,6 +147,42 @@ struct CookerSettingsView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        Text("电饭锅图案").font(.subheadline).padding(.top, 6)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 10)], spacing: 12) {
+                            ForEach(CookerArtStyle.all) { st in
+                                Button {
+                                    prefs.art = st.id
+                                    savePrefs()
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        CookerArt(style: st, mood: .cook, accent: WidgetAccent.resolve(prefs.accent, code: 2, online: true).color,
+                                                  since: Date().addingTimeInterval(-1395), size: 58)
+                                            .padding(6)
+                                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(Color.white.opacity(prefs.art == st.id ? 0.14 : 0.05)))
+                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(Theme.accent.opacity(prefs.art == st.id ? 1 : 0), lineWidth: 2))
+                                        Text(st.name).font(.caption2).foregroundStyle(prefs.art == st.id ? .primary : .secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Button {
+                                prefs.art = "none"
+                                savePrefs()
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "nosign").font(.title2).foregroundStyle(.secondary)
+                                        .frame(width: 70, height: 65)
+                                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(Color.white.opacity(prefs.art == "none" ? 0.14 : 0.05)))
+                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Theme.accent.opacity(prefs.art == "none" ? 1 : 0), lineWidth: 2))
+                                    Text("不显示").font(.caption2).foregroundStyle(prefs.art == "none" ? .primary : .secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Text("背景").font(.subheadline).padding(.top, 6)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 10)], spacing: 10) {
                             ForEach(WidgetBG.all) { bg in

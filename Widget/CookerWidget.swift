@@ -203,6 +203,25 @@ extension View {
     }
 }
 
+/// 小组件上的大电饭锅（款式在 App 里选；选了「不显示」返回 nil）
+private func art(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> CookerArt? {
+    guard let style = CookerArtStyle.find(e.prefs.art) else { return nil }
+    let st = e.status
+    let online = st?.online ?? false
+    let mood: CookerArt.Mood = !online ? .idle : (st?.code == 2 ? .cook : st?.code == 3 ? .warm : st?.code == 5 ? .pre : .idle)
+    var screen = "--:--"
+    if !online { screen = st == nil ? "--:--" : "离线" }
+    else if st?.code == 3 { screen = "保温" }
+    else if st?.code == 5 {
+        if let d = st?.doneAt {
+            let f = DateFormatter(); f.dateFormat = "HH:mm"
+            screen = f.string(from: Date(timeIntervalSince1970: d))
+        } else { screen = "预约" }
+    }
+    return CookerArt(style: style, mood: mood, accent: skin.accent.color, since: e.since, screen: screen,
+                     size: size, steam: skin.isDark ? .white : Color(white: 0.55))
+}
+
 private func headline(_ e: CookerEntry) -> String {
     guard let st = e.status else { return "电饭锅" }
     if !st.online { return "已离线" }
@@ -422,6 +441,35 @@ struct CookerSmallView: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let skin = Skin(e, scheme: scheme)
+        if let pic = art(e, skin, size: 94) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(e.status?.name ?? "电饭锅").font(.system(size: 13, weight: .bold))
+                        Text(e.date, style: .time).font(.system(size: 10, weight: .medium, design: .rounded))
+                            .monospacedDigit().opacity(skin.dim)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Spacer(minLength: 0)
+                Text(headline(e))
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .minimumScaleFactor(0.7).lineLimit(1)
+                keyLine(e, size: 13)
+                    .foregroundStyle(skin.key)
+                    .lineLimit(e.status == nil ? 3 : 1).minimumScaleFactor(0.7)
+            }
+            .overlay(alignment: .topTrailing) { pic.offset(x: 8, y: -4) }
+            .foregroundStyle(skin.fg)
+            .padding(14)
+            .tapToRefresh()
+            .cookerBackground(skin)
+        } else {
+            plain(skin)
+        }
+    }
+
+    private func plain(_ skin: Skin) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HeaderRow(e: e, skin: skin)
             Spacer(minLength: 6)
@@ -473,7 +521,20 @@ struct CookerMediumView: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let skin = Skin(e, scheme: scheme)
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
+            if let pic = art(e, skin, size: 128) {
+                pic.padding(.leading, -4)
+                VStack(alignment: .leading, spacing: 0) {
+                    HeaderRow(e: e, skin: skin)
+                    Spacer(minLength: 4)
+                    StateBlock(e: e, skin: skin, big: 30)
+                    if let meals = e.status?.meals, !meals.isEmpty {
+                        Spacer(minLength: 6)
+                        MealDots(meals: meals, skin: skin)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
             VStack(alignment: .leading, spacing: 0) {
                 HeaderRow(e: e, skin: skin)
                 Spacer(minLength: 6)
@@ -486,6 +547,7 @@ struct CookerMediumView: View {
                                          startPoint: .top, endPoint: .bottom))
                     .frame(width: 0.8).padding(.vertical, 4)
                 MealTimeline(meals: meals, skin: skin).frame(width: 128)
+            }
             }
         }
         .foregroundStyle(skin.fg)
@@ -506,7 +568,9 @@ struct CookerLargeView: View {
             HStack(alignment: .center, spacing: 14) {
                 StateBlock(e: e, skin: skin, big: 40)
                 Spacer(minLength: 4)
-                if let meals = e.status?.meals, !meals.isEmpty {
+                if let pic = art(e, skin, size: 140) {
+                    pic.padding(.trailing, -6)
+                } else if let meals = e.status?.meals, !meals.isEmpty {
                     ZStack {
                         MealRing(meals: meals, skin: skin, line: 9)
                         Image(systemName: skin.icon).font(.system(size: 24, weight: .bold)).foregroundStyle(skin.key)
@@ -608,15 +672,19 @@ struct CookerRingView: View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
                 MealRing(meals: e.status?.meals ?? [], skin: skin, line: 10)
-                VStack(spacing: 2) {
-                    Image(systemName: skin.icon).font(.system(size: 18, weight: .bold)).foregroundStyle(skin.key)
-                    Text(shortState(e)).font(.system(size: 13, weight: .bold, design: .rounded))
+                if let pic = art(e, skin, size: 58) {
+                    pic.offset(y: 2)
+                } else {
+                    VStack(spacing: 2) {
+                        Image(systemName: skin.icon).font(.system(size: 18, weight: .bold)).foregroundStyle(skin.key)
+                        Text(shortState(e)).font(.system(size: 13, weight: .bold, design: .rounded))
+                    }
                 }
             }
             .frame(width: 86, height: 86)
             Spacer(minLength: 6)
-            Text(e.status?.name ?? "电饭锅").font(.system(size: 12, weight: .semibold)).opacity(skin.dim + 0.15)
-            keyLine(e, size: 15)
+            Text(headline(e)).font(.system(size: 15, weight: .bold, design: .rounded))
+            keyLine(e, size: 13)
                 .foregroundStyle(skin.key)
                 .lineLimit(e.status == nil ? 3 : 1).minimumScaleFactor(0.7)
         }

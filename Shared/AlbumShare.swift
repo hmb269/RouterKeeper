@@ -13,6 +13,7 @@ enum AlbumShare {
         var h: String, p: String, u: String, w: String, t: String
         var b: Int, i: Int
         var c: String?, s: String?      // 颜色、背景（新版才有）
+        var a: String?                  // 电饭锅图案
     }
 
     static var authorized: Bool {
@@ -31,7 +32,7 @@ enum AlbumShare {
 
     private static func title(conn s: ConnSettings, prefs: WidgetPrefs) -> String? {
         let pl = Payload(h: s.host, p: s.port, u: s.username, w: s.password, t: s.token, b: prefs.busyMin, i: prefs.idleMin,
-                         c: prefs.accent, s: prefs.style)
+                         c: prefs.accent, s: prefs.style, a: prefs.art)
         guard let plain = try? JSONEncoder().encode(pl),
               let sealed = try? AES.GCM.seal(plain, using: SharedStore.secret).combined else { return nil }
         return prefix + sealed.base64EncodedString()
@@ -47,7 +48,7 @@ enum AlbumShare {
         s.host = pl.h; s.port = pl.p; s.username = pl.u; s.password = pl.w; s.token = pl.t
         var p = WidgetPrefs()
         p.busyMin = pl.b; p.idleMin = pl.i
-        p.accent = pl.c ?? "auto"; p.style = pl.s ?? "system"
+        p.accent = pl.c ?? "auto"; p.style = pl.s ?? "system"; p.art = pl.a ?? "pearl"
         return (s, p)
     }
 
