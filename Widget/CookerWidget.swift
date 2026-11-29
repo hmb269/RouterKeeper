@@ -11,37 +11,6 @@ struct RefreshCookerIntent: AppIntent {
     func perform() async throws -> some IntentResult { .result() }
 }
 
-enum RefreshEvery: String, AppEnum {
-    case m5, m10, m15, m30, m60
-
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "刷新间隔"
-    static var caseDisplayRepresentations: [RefreshEvery: DisplayRepresentation] = [
-        .m5: "5 分钟", .m10: "10 分钟", .m15: "15 分钟", .m30: "30 分钟", .m60: "1 小时",
-    ]
-
-    var minutes: Double {
-        switch self {
-        case .m5: return 5
-        case .m10: return 10
-        case .m15: return 15
-        case .m30: return 30
-        case .m60: return 60
-        }
-    }
-}
-
-/// 长按小组件 →「编辑小组件」里能改
-struct CookerConfigIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "电饭锅"
-    static var description = IntentDescription("设置自动刷新的间隔。点小组件随时手动刷新。")
-
-    @Parameter(title: "煮饭、预约时多久刷新", default: .m5)
-    var busyEvery: RefreshEvery
-
-    @Parameter(title: "其它时候多久刷新", default: .m30)
-    var idleEvery: RefreshEvery
-}
-
 // MARK: - 数据
 
 struct CookerEntry: TimelineEntry {
@@ -62,14 +31,14 @@ struct CookerEntry: TimelineEntry {
         since: Date().addingTimeInterval(-1380), stale: false, note: nil)
 }
 
-struct CookerProvider: AppIntentTimelineProvider {
+struct CookerProvider: TimelineProvider {
     private let cacheKey = "cookerWidgetCache"
 
     func placeholder(in context: Context) -> CookerEntry { .placeholder }
 
-    func snapshot(for configuration: CookerConfigIntent, in context: Context) async -> CookerEntry {
-        if context.isPreview { return .placeholder }
-        return await fetchWithDeadline(12)
+    func getSnapshot(in context: Context, completion: @escaping (CookerEntry) -> Void) {
+        if context.isPreview { completion(.placeholder); return }
+        Task { completion(await fetchWithDeadline(12)) }
     }
 
     /// 无论如何都在限定时间内交出结果，不让小组件一直卡在占位图
@@ -101,20 +70,24 @@ struct CookerProvider: AppIntentTimelineProvider {
         }
     }
 
-    func timeline(for configuration: CookerConfigIntent, in context: Context) async -> Timeline<CookerEntry> {
-        WidgetDiag.save(ok: true, msg: "开始取数据…")
-        let e = await fetchWithDeadline(15)
-        // 煮饭中 / 预约中用「煮饭时」的间隔，其它时候用「其它时候」的间隔（系统按电量可能再往后推）
-        let busy = e.status?.code == 2 || e.status?.code == 5
-        var mins = busy ? configuration.busyEvery.minutes : configuration.idleEvery.minutes
-        if e.stale { mins = min(mins, 10) }
-        return Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60)))
+    func getTimeline(in context: Context, completion: @escaping (Timeline<CookerEntry>) -> Void) {
+        Task {
+            WidgetDiag.save(ok: true, msg: "开始取数据…")
+            let e = await fetchWithDeadline(15)
+            // 煮饭中 / 预约中用「煮饭时」的间隔，其它时候用「平时」的间隔（在 App 电饭锅设置里改）
+            let p = WidgetPrefs.load()
+            let busy = e.status?.code == 2 || e.status?.code == 5
+            var mins = Double(busy ? p.busyMin : p.idleMin)
+            if e.stale || e.note != nil { mins = min(mins, 10) }
+            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60))))
+        }
     }
 
     private func fetch() async -> CookerEntry {
         guard let s = SharedConn.load(), !s.host.isEmpty, !s.token.isEmpty else {
-            WidgetDiag.save(ok: false, msg: "读不到连接设置（App Group 和共享剪贴板都没拿到）")
-            return CookerEntry(date: Date(), status: nil, since: nil, stale: false, note: "打开一次路由管家")
+            WidgetDiag.save(ok: false, msg: "读不到连接设置（\(SharedStore.channels)）")
+            return CookerEntry(date: Date(), status: nil, since: nil, stale: false,
+                               note: "读不到 App 的设置\n\(SharedStore.channels)")
         }
         do {
             let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s, timeout: 9)
@@ -223,7 +196,7 @@ struct CookerMainBlock: View {
             detailLine(e)
                 .font(.caption.weight(.semibold))
                 .opacity(0.9)
-                .lineLimit(1)
+                .lineLimit(e.status == nil ? 4 : 1)
                 .minimumScaleFactor(0.8)
                 .padding(.top, 1)
         }
@@ -356,7 +329,7 @@ struct CookerWidgetView: View {
 struct CookerWidget: Widget {
     static let kind = "CookerWidget"
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: Self.kind, intent: CookerConfigIntent.self, provider: CookerProvider()) { e in
+        StaticConfiguration(kind: Self.kind, provider: CookerProvider()) { e in
             CookerWidgetView(e: e)
         }
         .configurationDisplayName("电饭锅")

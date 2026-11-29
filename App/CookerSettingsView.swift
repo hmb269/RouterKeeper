@@ -24,6 +24,7 @@ struct CookerSettingsView: View {
     @State private var message: String?
     @State private var ok = true
     @State private var widgetDiag: String? = WidgetDiag.load()
+    @State private var prefs = WidgetPrefs.load()
 
     struct EditablePeriod: Identifiable, Hashable {
         let id = UUID()
@@ -106,6 +107,12 @@ struct CookerSettingsView: View {
                 }
 
                 Section {
+                    Picker("煮饭、预约时多久刷新", selection: Binding(get: { prefs.busyMin }, set: { prefs.busyMin = $0; savePrefs() })) {
+                        ForEach(WidgetPrefs.options, id: \.self) { m in Text(m == 60 ? "1 小时" : "\(m) 分钟").tag(m) }
+                    }
+                    Picker("其它时候多久刷新", selection: Binding(get: { prefs.idleMin }, set: { prefs.idleMin = $0; savePrefs() })) {
+                        ForEach(WidgetPrefs.options, id: \.self) { m in Text(m == 60 ? "1 小时" : "\(m) 分钟").tag(m) }
+                    }
                     Text(widgetDiag ?? "小组件还没刷新过")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -121,7 +128,7 @@ struct CookerSettingsView: View {
                 } header: {
                     Text("小组件")
                 } footer: {
-                    Text("这里显示小组件最近一次取数据的结果。小组件一直空白或显示连不上时，把这一行截图发给 Claude。")
+                    Text("点小组件随时手动刷新。iOS 会限制每天自动刷新的次数，实际可能比设的晚一点。上面灰色那行是小组件最近一次取数据的结果，小组件不对劲时截图发给 Claude。")
                 }
 
                 if let message {
@@ -215,6 +222,11 @@ struct CookerSettingsView: View {
             ok = false
             message = error.localizedDescription
         }
+    }
+
+    private func savePrefs() {
+        prefs.save()
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func hm(_ s: String) -> Date {

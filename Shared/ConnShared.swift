@@ -40,14 +40,10 @@ struct ConnSettings: Codable, Equatable {
 }
 
 
-/// 把连接设置共享给小组件。
-/// 重签名后 App Group 不一定能用，所以再写一份到「命名剪贴板」（同一签名下的 App 和小组件共用），
-/// 剪贴板里的内容加密过，别的 App 读到也看不懂。小组件哪个能读到用哪个。
-enum SharedConn {
+/// App 和小组件之间传数据。重签名后哪条通道能用说不准，所以三条一起写，读的时候哪条通到用哪条：
+/// App Group → 共享钥匙串 → 命名剪贴板（加密，同一签名下的 App 和小组件共用）
+enum SharedStore {
     static let groupID = "group.com.hmb269.routerkeeper"
-    private static let key = "sharedConn"
-    private static let boardName = UIPasteboard.Name("com.hmb269.routerkeeper.conn")
-    private static let type = "com.hmb269.routerkeeper.conn"
     private static let secret = SymmetricKey(data: SHA256.hash(data: Data("路由管家·小组件·共享连接设置·v1".utf8)))
 
     private static var groupDefaults: UserDefaults? {
@@ -55,54 +51,150 @@ enum SharedConn {
         return UserDefaults(suiteName: groupID)
     }
 
-    static func publish(_ s: ConnSettings) {
-        guard let plain = try? JSONEncoder().encode(s) else { return }
+    private static func board(_ key: String) -> UIPasteboard.Name { UIPasteboard.Name("com.hmb269.routerkeeper.\(key)") }
+    private static func type(_ key: String) -> String { "com.hmb269.routerkeeper.\(key)" }
+
+    static func put(_ plain: Data, key: String) {
         groupDefaults?.set(plain, forKey: key)
+        SharedKeychain.save(plain, key: key)
         if let sealed = try? AES.GCM.seal(plain, using: secret).combined {
-            UIPasteboard(name: boardName, create: true)?.setData(sealed, forPasteboardType: type)
+            UIPasteboard(name: board(key), create: true)?.setData(sealed, forPasteboardType: type(key))
         }
     }
 
-    /// 上次 load() 是从哪读到的（给小组件诊断用）
-    static var lastSource = "无"
-
-    static func load() -> ConnSettings? {
-        if let d = groupDefaults?.data(forKey: key), let s = try? JSONDecoder().decode(ConnSettings.self, from: d) {
-            lastSource = "App Group"
-            return s
-        }
-        if let sealed = UIPasteboard(name: boardName, create: false)?.data(forPasteboardType: type),
+    /// 返回 (数据, 从哪条通道读到的)
+    static func get(_ key: String) -> (Data, String)? {
+        if let d = groupDefaults?.data(forKey: key) { return (d, "App Group") }
+        if let d = SharedKeychain.load(key: key) { return (d, "钥匙串") }
+        if let sealed = UIPasteboard(name: board(key), create: false)?.data(forPasteboardType: type(key)),
            let box = try? AES.GCM.SealedBox(combined: sealed),
-           let plain = try? AES.GCM.open(box, using: secret),
-           let s = try? JSONDecoder().decode(ConnSettings.self, from: plain) {
-            lastSource = "共享剪贴板"
-            return s
+           let plain = try? AES.GCM.open(box, using: secret) {
+            return (plain, "共享剪贴板")
         }
-        lastSource = "无"
         return nil
+    }
+
+    /// 三条通道各自通不通（小组件上显示，排查用）
+    static var channels: String {
+        "App Group \(groupDefaults != nil ? "✓" : "✗") · 钥匙串 \(SharedKeychain.group != nil ? "✓" : "✗")"
     }
 }
 
-/// 小组件每次刷新的结果，App 里能看到（排查小组件不显示用）
-enum WidgetDiag {
-    private static let boardName = UIPasteboard.Name("com.hmb269.routerkeeper.widgetdiag")
-    private static let key = "widgetDiag"
+enum SharedKeychain {
+    /// 形如 TEAMID.com.hmb269.routerkeeper.shared，签名不允许时为 nil
+    static let group: String? = {
+        guard let prefix = teamPrefix() else { return nil }
+        let g = prefix + ".com.hmb269.routerkeeper.shared"
+        var probe: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.hmb269.routerkeeper.probe",
+            kSecAttrAccount as String: "probe",
+            kSecAttrAccessGroup as String: g,
+        ]
+        SecItemDelete(probe as CFDictionary)
+        probe[kSecValueData as String] = Data([1])
+        probe[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let st = SecItemAdd(probe as CFDictionary, nil)
+        return (st == errSecSuccess || st == errSecDuplicateItem) ? g : nil
+    }()
 
+    static func load(key: String) -> Data? {
+        guard let g = group else { return nil }
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.hmb269.routerkeeper.shared",
+            kSecAttrAccount as String: key,
+            kSecAttrAccessGroup as String: g,
+            kSecReturnData as String: true,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    static func save(_ data: Data, key: String) {
+        guard let g = group else { return }
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.hmb269.routerkeeper.shared",
+            kSecAttrAccount as String: key,
+            kSecAttrAccessGroup as String: g,
+        ]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func teamPrefix() -> String? {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.hmb269.routerkeeper.prefix",
+            kSecAttrAccount as String: "prefix",
+        ]
+        var q = base
+        q[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        var st = SecItemCopyMatching(q as CFDictionary, &result)
+        if st == errSecItemNotFound {
+            var add = base
+            add[kSecValueData as String] = Data()
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            add[kSecReturnAttributes as String] = true
+            st = SecItemAdd(add as CFDictionary, &result)
+        }
+        guard st == errSecSuccess,
+              let attrs = result as? [String: Any],
+              let ag = attrs[kSecAttrAccessGroup as String] as? String,
+              let prefix = ag.split(separator: ".").first else { return nil }
+        return String(prefix)
+    }
+}
+
+/// 连接设置共享给小组件
+enum SharedConn {
+    static var lastSource = "无"
+
+    static func publish(_ s: ConnSettings) {
+        if let d = try? JSONEncoder().encode(s) { SharedStore.put(d, key: "conn") }
+    }
+
+    static func load() -> ConnSettings? {
+        guard let (d, src) = SharedStore.get("conn"), let s = try? JSONDecoder().decode(ConnSettings.self, from: d) else {
+            lastSource = "无"
+            return nil
+        }
+        lastSource = src
+        return s
+    }
+}
+
+/// 小组件刷新间隔（分钟），在 App 的电饭锅设置里改
+struct WidgetPrefs: Codable, Equatable {
+    var busyMin = 5
+    var idleMin = 30
+    static let options = [5, 10, 15, 30, 60]
+
+    static func load() -> WidgetPrefs {
+        if let (d, _) = SharedStore.get("widgetPrefs"), let p = try? JSONDecoder().decode(WidgetPrefs.self, from: d) { return p }
+        return WidgetPrefs()
+    }
+
+    func save() {
+        if let d = try? JSONEncoder().encode(self) { SharedStore.put(d, key: "widgetPrefs") }
+    }
+}
+
+/// 小组件每次刷新的结果，App 里能看到
+enum WidgetDiag {
     static func save(ok: Bool, msg: String) {
         let f = DateFormatter()
         f.dateFormat = "MM-dd HH:mm:ss"
-        let line = "\(f.string(from: Date())) \(ok ? "✅" : "❌") \(msg)"
-        UIPasteboard(name: boardName, create: true)?.string = line
-        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedConn.groupID) != nil {
-            UserDefaults(suiteName: SharedConn.groupID)?.set(line, forKey: key)
-        }
+        SharedStore.put(Data("\(f.string(from: Date())) \(ok ? "✅" : "❌") \(msg)".utf8), key: "widgetDiag")
     }
 
     static func load() -> String? {
-        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedConn.groupID) != nil,
-           let s = UserDefaults(suiteName: SharedConn.groupID)?.string(forKey: key) {
-            return s
-        }
-        return UIPasteboard(name: boardName, create: false)?.string
+        SharedStore.get("widgetDiag").flatMap { String(data: $0.0, encoding: .utf8) }
     }
 }
