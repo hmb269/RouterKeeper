@@ -47,7 +47,7 @@ enum AlbumShare {
         s.host = pl.h; s.port = pl.p; s.username = pl.u; s.password = pl.w; s.token = pl.t
         var p = WidgetPrefs()
         p.busyMin = pl.b; p.idleMin = pl.i
-        p.accent = pl.c ?? "auto"; p.style = pl.s ?? "dark"
+        p.accent = pl.c ?? "auto"; p.style = pl.s ?? "system"
         return (s, p)
     }
 

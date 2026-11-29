@@ -163,7 +163,7 @@ struct CookerCard: View {
             let d: [String: Any] = refresh ? ["refresh": true] : [:]
             let old = st?.code
             st = try await api.get("cooker.status", d, as: CookerStatus.self)
-            if old != st?.code { WidgetCenter.shared.reloadTimelines(ofKind: "CookerWidget") }   // 状态变了让小组件也刷新
+            if old != st?.code { WidgetCenter.shared.reloadAllTimelines() }   // 状态变了让小组件也刷新
             if refresh { message = nil }
         } catch {
             let m = error.localizedDescription

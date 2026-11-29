@@ -127,15 +127,17 @@ struct CookerProvider: TimelineProvider {
 
 private struct Skin {
     let accent: WidgetAccent
-    let style: WidgetStyle
+    let bg: WidgetBG
+    let isDark: Bool
     let icon: String
     let deco: String
 
-    init(_ e: CookerEntry) {
+    init(_ e: CookerEntry, scheme: ColorScheme) {
         let online = e.status?.online ?? false
         let code = e.status?.code
-        accent = WidgetAccent.resolve(e.prefs.accent, code: code, online: online && e.status != nil)
-        style = WidgetStyle(rawValue: e.prefs.style) ?? .dark
+        accent = WidgetAccent.resolve(e.prefs.accent, code: code, online: online)
+        bg = WidgetBG.find(e.prefs.style)
+        isDark = bg.kind == .system ? scheme == .dark : bg.dark
         switch (online, code) {
         case (false, _): icon = "wifi.slash"; deco = "fork.knife"
         case (_, 2): icon = "flame.fill"; deco = "flame.fill"
@@ -145,9 +147,50 @@ private struct Skin {
         }
     }
 
-    /// 重点文字的颜色：深色背景用主色，亮彩背景用白色
-    var key: Color { style == .dark ? accent.color : .white }
-    var dim: Double { style == .dark ? 0.55 : 0.75 }
+    var fg: Color { isDark ? .white : Color(white: 0.1) }
+    /// 重点文字：深色底用主色，浅色底用深一点的主色，亮彩底用白色
+    var key: Color { bg.kind == .vivid ? .white : (isDark ? accent.color : accent.onLight) }
+    var dim: Double { isDark ? 0.55 : 0.5 }
+    var track: Color { fg.opacity(isDark ? 0.12 : 0.09) }
+    var card: Color { fg.opacity(isDark ? 0.07 : 0.05) }
+}
+
+private let systemBG = Color(UIColor { t in
+    t.userInterfaceStyle == .dark ? UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 1) : .white
+})
+
+struct CookerBackground: View {
+    fileprivate let skin: Skin
+    var body: some View {
+        switch skin.bg.kind {
+        case .system:
+            systemBG
+        case .flat:
+            LinearGradient(colors: [WidgetBG.hex(skin.bg.top), WidgetBG.hex(skin.bg.bottom)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .glow:
+            ZStack {
+                LinearGradient(colors: [WidgetBG.hex(skin.bg.top), WidgetBG.hex(skin.bg.bottom)], startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [skin.accent.color.opacity(0.42), .clear], center: .topLeading, startRadius: 0, endRadius: 190)
+                RadialGradient(colors: [skin.accent.color.opacity(0.14), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 160)
+                deco(opacity: 0.06, tint: skin.accent.color)
+            }
+        case .vivid:
+            ZStack {
+                LinearGradient(colors: [skin.accent.color, skin.accent.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [.white.opacity(0.28), .clear], center: .topLeading, startRadius: 0, endRadius: 170)
+                deco(opacity: 0.1, tint: .white)
+            }
+        }
+    }
+
+    private func deco(opacity: Double, tint: Color) -> some View {
+        Image(systemName: skin.deco)
+            .font(.system(size: 110, weight: .bold))
+            .foregroundStyle(tint.opacity(opacity))
+            .rotationEffect(.degrees(-14))
+            .offset(x: 58, y: 44)
+    }
 }
 
 private func headline(_ e: CookerEntry) -> String {
@@ -157,16 +200,25 @@ private func headline(_ e: CookerEntry) -> String {
     return st.state
 }
 
-/// 预约说明括号里那段：「17:00 开始加热, 快煮 40 分钟」
+private func shortState(_ e: CookerEntry) -> String {
+    guard let st = e.status, st.online else { return "离线" }
+    switch st.code {
+    case 2: return "煮饭"
+    case 3: return "好了"
+    case 5: return "预约"
+    default: return "空闲"
+    }
+}
+
+/// 预约说明括号里那段：「17:00 开始加热 · 快煮 40 分钟」
 private func precookDetail(_ st: CookerStatus) -> String? {
     guard let p = st.precook, let a = p.firstIndex(where: { $0 == "(" || $0 == "（" }) else { return nil }
     return String(p[p.index(after: a)...]).trimmingCharacters(in: CharacterSet(charactersIn: ")）"))
         .replacingOccurrences(of: ",", with: " · ")
 }
 
-/// 状态下面那行重点：计时 / 预约倒计时 / 今天煮过
-@ViewBuilder private func keyLine(_ e: CookerEntry, big: Bool) -> some View {
-    let size: CGFloat = big ? 17 : 14
+/// 状态下面那行重点：计时 / 预约煮好时间 / 今天煮过
+@ViewBuilder private func keyLine(_ e: CookerEntry, size: CGFloat) -> some View {
     if let st = e.status, st.online {
         if let since = e.since, st.code == 2 || st.code == 3 {
             HStack(spacing: 5) {
@@ -174,13 +226,11 @@ private func precookDetail(_ st: CookerStatus) -> String? {
                 Text(since, style: .timer).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
             }
         } else if st.code == 5, let d = st.doneAt {
-            let done = Date(timeIntervalSince1970: d)
             HStack(spacing: 5) {
-                Text(done, style: .time).font(.system(size: size, weight: .semibold, design: .rounded))
+                Text(Date(timeIntervalSince1970: d), style: .time).font(.system(size: size, weight: .semibold, design: .rounded))
                 Text("煮好").font(.system(size: size - 3, weight: .semibold))
             }
         } else if st.code == 5 {
-            // 路由器端没给出时间戳时，用预约说明括号前那段：「今天 17:40 煮好」
             let head = (st.precook ?? "").split(whereSeparator: { $0 == "(" || $0 == "（" }).first.map(String.init) ?? ""
             Text(head.isEmpty ? "已预约" : head.replacingOccurrences(of: "今天 ", with: ""))
                 .font(.system(size: size, weight: .semibold))
@@ -197,26 +247,26 @@ private func precookDetail(_ st: CookerStatus) -> String? {
 
 private struct IconChip: View {
     let skin: Skin
+    var size: CGFloat = 26
     var body: some View {
+        let vivid = skin.bg.kind == .vivid
         Image(systemName: skin.icon)
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(skin.style == .dark ? skin.accent.color : .white)
-            .frame(width: 26, height: 26)
-            .background(Circle().fill(skin.style == .dark ? skin.accent.color.opacity(0.18) : .white.opacity(0.22)))
-            .overlay(Circle().stroke(skin.style == .dark ? skin.accent.color.opacity(0.35) : .white.opacity(0.3), lineWidth: 0.6))
+            .font(.system(size: size * 0.46, weight: .bold))
+            .foregroundStyle(vivid ? .white : skin.key)
+            .frame(width: size, height: size)
+            .background(Circle().fill(vivid ? Color.white.opacity(0.22) : skin.key.opacity(0.16)))
     }
 }
 
-/// 顶上一行：图标 + 电饭锅 + 更新时间
 private struct HeaderRow: View {
     let e: CookerEntry
     let skin: Skin
     var body: some View {
         HStack(spacing: 7) {
             IconChip(skin: skin)
-            Text((e.status?.name ?? "电饭锅"))
+            Text(e.status?.name ?? "电饭锅")
                 .font(.system(size: 12, weight: .semibold))
-                .opacity(skin.dim + 0.15)
+                .opacity(skin.dim + 0.2)
             Spacer(minLength: 2)
             if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 10)).opacity(0.7) }
             Text(e.date, style: .time)
@@ -227,7 +277,38 @@ private struct HeaderRow: View {
     }
 }
 
-/// 早 / 午 / 晚三个小点（小号用）
+private func mealStatus(_ m: CookerMeal) -> String {
+    if m.cooked { return "已煮" }
+    switch m.stage {
+    case "now": return "还没煮"
+    case "past": return "没煮"
+    default: return "未到"
+    }
+}
+
+/// 一顿饭的状态点：煮过=实心对勾、这顿还没煮=主色空心、其它=暗
+private struct MealNode: View {
+    let m: CookerMeal
+    let skin: Skin
+    let size: CGFloat
+    var body: some View {
+        ZStack {
+            if m.cooked {
+                Circle().fill(skin.key)
+                Image(systemName: "checkmark").font(.system(size: size * 0.55, weight: .heavy))
+                    .foregroundStyle(skin.isDark ? Color.black.opacity(0.7) : .white)
+                    .opacity(size >= 12 ? 1 : 0)
+            } else if m.stage == "now" {
+                Circle().stroke(skin.key, lineWidth: max(1.5, size * 0.16))
+                Circle().fill(skin.key).frame(width: size * 0.35, height: size * 0.35)
+            } else {
+                Circle().stroke(skin.fg.opacity(0.28), lineWidth: 1.2)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 private struct MealDots: View {
     let meals: [CookerMeal]
     let skin: Skin
@@ -245,30 +326,7 @@ private struct MealDots: View {
     }
 }
 
-/// 一顿饭的状态点：煮过=实心、这顿还没煮=空心高亮、其它=暗
-private struct MealNode: View {
-    let m: CookerMeal
-    let skin: Skin
-    let size: CGFloat
-    var body: some View {
-        ZStack {
-            if m.cooked {
-                Circle().fill(skin.key)
-                Image(systemName: "checkmark").font(.system(size: size * 0.55, weight: .heavy))
-                    .foregroundStyle(skin.style == .dark ? Color.black.opacity(0.75) : skin.accent.deep)
-                    .opacity(size >= 12 ? 1 : 0)
-            } else if m.stage == "now" {
-                Circle().stroke(skin.key, lineWidth: max(1.5, size * 0.16))
-                Circle().fill(skin.key).frame(width: size * 0.35, height: size * 0.35)
-            } else {
-                Circle().stroke(Color.white.opacity(0.3), lineWidth: 1.2)
-            }
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-/// 中号右边：竖着的时间线
+/// 竖着的饭点时间线（中号右边）
 private struct MealTimeline: View {
     let meals: [CookerMeal]
     let skin: Skin
@@ -282,148 +340,223 @@ private struct MealTimeline: View {
                         Text(m.from + "–" + m.to)
                             .font(.system(size: 9.5, weight: .medium, design: .rounded))
                             .monospacedDigit()
-                            .opacity(skin.dim * 0.9)
+                            .opacity(skin.dim)
                     }
                     Spacer(minLength: 2)
-                    Text(status(m))
+                    Text(mealStatus(m))
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : .white.opacity(skin.dim))
+                        .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
                 }
                 if i < meals.count - 1 {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.16))
-                        .frame(width: 1.2, height: 9)
-                        .padding(.leading, 6.4)
+                    Rectangle().fill(skin.fg.opacity(0.16)).frame(width: 1.2, height: 9).padding(.leading, 6.4)
                 }
             }
         }
     }
-
-    private func status(_ m: CookerMeal) -> String {
-        if m.cooked { return "已煮" }
-        switch m.stage {
-        case "now": return "还没煮"
-        case "past": return "没煮"
-        default: return "未到"
-        }
-    }
 }
 
-struct CookerBackground: View {
-    fileprivate let skin: Skin
+/// 大号下面的三张饭点卡片
+private struct MealCard: View {
+    let m: CookerMeal
+    let skin: Skin
     var body: some View {
-        ZStack {
-            if skin.style == .dark {
-                LinearGradient(colors: [Color(red: 0.10, green: 0.105, blue: 0.13), Color(red: 0.025, green: 0.03, blue: 0.045)],
-                               startPoint: .top, endPoint: .bottom)
-                RadialGradient(colors: [skin.accent.color.opacity(0.42), .clear], center: .topLeading, startRadius: 0, endRadius: 190)
-                RadialGradient(colors: [skin.accent.color.opacity(0.14), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 160)
-            } else {
-                LinearGradient(colors: [skin.accent.color, skin.accent.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
-                RadialGradient(colors: [.white.opacity(0.28), .clear], center: .topLeading, startRadius: 0, endRadius: 170)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(m.name).font(.system(size: 15, weight: .bold))
+                Spacer()
+                MealNode(m: m, skin: skin, size: 16)
             }
-            Image(systemName: skin.deco)
-                .font(.system(size: 110, weight: .bold))
-                .foregroundStyle(skin.style == .dark ? skin.accent.color.opacity(0.06) : .white.opacity(0.09))
-                .rotationEffect(.degrees(-14))
-                .offset(x: 58, y: 44)
+            Text(m.from + "–" + m.to)
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .opacity(skin.dim)
+            Text(mealStatus(m))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(skin.card))
     }
 }
+
+/// 圆环：三段弧分别是早 / 午 / 晚
+private struct MealRing: View {
+    let meals: [CookerMeal]
+    let skin: Skin
+    let line: CGFloat
+    var body: some View {
+        let n = max(meals.count, 1)
+        let gap = 0.035
+        ZStack {
+            ForEach(Array(meals.enumerated()), id: \.offset) { i, m in
+                let a = Double(i) / Double(n) + gap / 2, b = Double(i + 1) / Double(n) - gap / 2
+                Circle().trim(from: a, to: b)
+                    .stroke(skin.track, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                if m.cooked || m.stage == "now" {
+                    Circle().trim(from: a, to: b)
+                        .stroke(m.cooked ? skin.key : skin.key.opacity(0.4),
+                                style: StrokeStyle(lineWidth: line, lineCap: .round, dash: m.cooked ? [] : [2, 5]))
+                }
+            }
+        }
+        .rotationEffect(.degrees(-90 + 360 * 0.035 / 2))
+    }
+}
+
+// MARK: 状态小组件
 
 struct CookerSmallView: View {
     let e: CookerEntry
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let skin = Skin(e)
+        let skin = Skin(e, scheme: scheme)
         VStack(alignment: .leading, spacing: 0) {
             HeaderRow(e: e, skin: skin)
             Spacer(minLength: 6)
             Text(headline(e))
                 .font(.system(size: 30, weight: .bold, design: .rounded))
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-            keyLine(e, big: false)
+                .minimumScaleFactor(0.7).lineLimit(1)
+            keyLine(e, size: 14)
                 .foregroundStyle(skin.key)
-                .lineLimit(e.status == nil ? 4 : 1)
-                .minimumScaleFactor(0.75)
+                .lineLimit(e.status == nil ? 4 : 1).minimumScaleFactor(0.75)
                 .padding(.top, 1)
             if let meals = e.status?.meals, !meals.isEmpty {
                 Spacer(minLength: 8)
                 MealDots(meals: meals, skin: skin)
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(skin.fg)
         .padding(16)
         .tapToRefresh()
         .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+    }
+}
+
+private struct StateBlock: View {
+    let e: CookerEntry
+    let skin: Skin
+    let big: CGFloat
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(headline(e))
+                .font(.system(size: big, weight: .bold, design: .rounded))
+                .minimumScaleFactor(0.7).lineLimit(1)
+            keyLine(e, size: big * 0.5)
+                .foregroundStyle(skin.key)
+                .lineLimit(e.status == nil ? 4 : 1).minimumScaleFactor(0.75)
+                .padding(.top, 2)
+            if let st = e.status, st.code == 5, let d = precookDetail(st) {
+                Text(d).font(.system(size: 10.5, weight: .medium)).opacity(skin.dim + 0.1)
+                    .lineLimit(1).minimumScaleFactor(0.8).padding(.top, 3)
+            } else if let st = e.status, st.online, st.code == 2 || st.code == 3, !st.today.isEmpty {
+                Text("今天煮过 " + st.today.suffix(3).joined(separator: " · "))
+                    .font(.system(size: 10.5, weight: .medium)).opacity(skin.dim + 0.1).padding(.top, 3)
+            }
+        }
     }
 }
 
 struct CookerMediumView: View {
     let e: CookerEntry
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let skin = Skin(e)
+        let skin = Skin(e, scheme: scheme)
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 0) {
                 HeaderRow(e: e, skin: skin)
                 Spacer(minLength: 6)
-                Text(headline(e))
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-                keyLine(e, big: true)
-                    .foregroundStyle(skin.key)
-                    .lineLimit(e.status == nil ? 4 : 1)
-                    .minimumScaleFactor(0.75)
-                    .padding(.top, 2)
-                if let st = e.status, st.code == 5, let d = precookDetail(st) {
-                    Text(d)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .opacity(skin.dim + 0.1)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.top, 3)
-                } else if let st = e.status, st.online, st.code == 2 || st.code == 3 || st.code == 5, !st.today.isEmpty {
-                    Text("今天煮过 " + st.today.suffix(3).joined(separator: " · "))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .opacity(skin.dim + 0.1)
-                        .padding(.top, 3)
-                }
+                StateBlock(e: e, skin: skin, big: 34)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
             if let meals = e.status?.meals, !meals.isEmpty {
                 Rectangle()
-                    .fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.18), .white.opacity(0)],
+                    .fill(LinearGradient(colors: [skin.fg.opacity(0), skin.fg.opacity(0.16), skin.fg.opacity(0)],
                                          startPoint: .top, endPoint: .bottom))
-                    .frame(width: 0.8)
-                    .padding(.vertical, 4)
-                MealTimeline(meals: meals, skin: skin)
-                    .frame(width: 128)
+                    .frame(width: 0.8).padding(.vertical, 4)
+                MealTimeline(meals: meals, skin: skin).frame(width: 128)
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(skin.fg)
         .padding(16)
         .tapToRefresh()
         .containerBackground(for: .widget) { CookerBackground(skin: skin) }
     }
 }
 
+struct CookerLargeView: View {
+    let e: CookerEntry
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let skin = Skin(e, scheme: scheme)
+        VStack(alignment: .leading, spacing: 0) {
+            HeaderRow(e: e, skin: skin)
+            Spacer(minLength: 10)
+            HStack(alignment: .center, spacing: 14) {
+                StateBlock(e: e, skin: skin, big: 40)
+                Spacer(minLength: 4)
+                if let meals = e.status?.meals, !meals.isEmpty {
+                    ZStack {
+                        MealRing(meals: meals, skin: skin, line: 9)
+                        Image(systemName: skin.icon).font(.system(size: 24, weight: .bold)).foregroundStyle(skin.key)
+                    }
+                    .frame(width: 84, height: 84)
+                }
+            }
+            Spacer(minLength: 12)
+            if let meals = e.status?.meals, !meals.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(meals, id: \.self) { m in MealCard(m: m, skin: skin) }
+                }
+            }
+            Spacer(minLength: 10)
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 11, weight: .semibold))
+                Text(todayText(e)).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Spacer()
+                Text("点一下刷新").font(.system(size: 10, weight: .medium))
+            }
+            .opacity(skin.dim + 0.1)
+        }
+        .foregroundStyle(skin.fg)
+        .padding(18)
+        .tapToRefresh()
+        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+    }
+
+    private func todayText(_ e: CookerEntry) -> String {
+        guard let st = e.status else { return "还没取到数据" }
+        return st.today.isEmpty ? "今天还没煮过饭" : "今天煮过 " + st.today.joined(separator: " · ")
+    }
+}
+
 struct CookerAccessoryView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
     let e: CookerEntry
     var body: some View {
-        let skin = Skin(e)
+        let skin = Skin(e, scheme: scheme)
         switch family {
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
-                VStack(spacing: 1) {
-                    Image(systemName: skin.icon).font(.system(size: 15, weight: .bold))
-                    Text(short).font(.system(size: 11, weight: .bold)).minimumScaleFactor(0.7)
+                if let meals = e.status?.meals, !meals.isEmpty {
+                    MealRing(meals: meals, skin: skin, line: 3.5).padding(3)
+                }
+                VStack(spacing: 0) {
+                    Image(systemName: skin.icon).font(.system(size: 13, weight: .bold))
+                    Text(shortState(e)).font(.system(size: 10, weight: .bold)).minimumScaleFactor(0.7)
                 }
             }
+            .widgetAccentable()
             .tapToRefresh()
+            .containerBackground(for: .widget) { Color.clear }
+        case .accessoryInline:
+            Label {
+                Text((e.status?.name ?? "电饭锅") + " " + headline(e))
+            } icon: {
+                Image(systemName: skin.icon)
+            }
             .containerBackground(for: .widget) { Color.clear }
         default:
             VStack(alignment: .leading, spacing: 1) {
@@ -432,21 +565,11 @@ struct CookerAccessoryView: View {
                     Text((e.status?.name ?? "电饭锅") + " · " + headline(e)).fontWeight(.bold)
                 }
                 .font(.headline)
-                keyLine(e, big: false)
+                keyLine(e, size: 15)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .tapToRefresh()
             .containerBackground(for: .widget) { Color.clear }
-        }
-    }
-
-    private var short: String {
-        guard let st = e.status, st.online else { return "离线" }
-        switch st.code {
-        case 2: return "煮饭"
-        case 3: return "好了"
-        case 5: return "预约"
-        default: return "空闲"
         }
     }
 }
@@ -457,28 +580,139 @@ struct CookerWidgetView: View {
     var body: some View {
         switch family {
         case .systemMedium: CookerMediumView(e: e)
-        case .accessoryCircular, .accessoryRectangular: CookerAccessoryView(e: e)
+        case .systemLarge: CookerLargeView(e: e)
+        case .accessoryCircular, .accessoryRectangular, .accessoryInline: CookerAccessoryView(e: e)
         default: CookerSmallView(e: e)
         }
     }
 }
 
+// MARK: 圆环小组件
+
+struct CookerRingView: View {
+    let e: CookerEntry
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let skin = Skin(e, scheme: scheme)
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                MealRing(meals: e.status?.meals ?? [], skin: skin, line: 10)
+                VStack(spacing: 2) {
+                    Image(systemName: skin.icon).font(.system(size: 18, weight: .bold)).foregroundStyle(skin.key)
+                    Text(shortState(e)).font(.system(size: 13, weight: .bold, design: .rounded))
+                }
+            }
+            .frame(width: 86, height: 86)
+            Spacer(minLength: 6)
+            Text(e.status?.name ?? "电饭锅").font(.system(size: 12, weight: .semibold)).opacity(skin.dim + 0.15)
+            keyLine(e, size: 15)
+                .foregroundStyle(skin.key)
+                .lineLimit(e.status == nil ? 3 : 1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(skin.fg)
+        .padding(16)
+        .tapToRefresh()
+        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+    }
+}
+
+// MARK: 饭点小组件
+
+struct CookerMealsView: View {
+    let e: CookerEntry
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let skin = Skin(e, scheme: scheme)
+        let meals = e.status?.meals ?? []
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "fork.knife").font(.system(size: 12, weight: .bold)).foregroundStyle(skin.key)
+                Text("今天的饭").font(.system(size: 13, weight: .bold))
+                Spacer()
+                Text(cookedCount(meals)).font(.system(size: 12, weight: .semibold, design: .rounded)).opacity(skin.dim + 0.1)
+            }
+            Spacer(minLength: 8)
+            if meals.isEmpty {
+                keyLine(e, size: 14).foregroundStyle(skin.key)
+                Spacer()
+            } else if family == .systemMedium {
+                HStack(spacing: 8) { ForEach(meals, id: \.self) { m in MealCard(m: m, skin: skin) } }
+                Spacer(minLength: 6)
+                HStack(spacing: 5) {
+                    IconChip(skin: skin, size: 18)
+                    Text(headline(e)).font(.system(size: 12, weight: .bold))
+                    keyLine(e, size: 12).foregroundStyle(skin.key).lineLimit(1)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(meals, id: \.self) { m in
+                        HStack(spacing: 8) {
+                            MealNode(m: m, skin: skin, size: 16)
+                            Text(m.name).font(.system(size: 15, weight: .bold))
+                            Spacer(minLength: 2)
+                            Text(mealStatus(m)).font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .foregroundStyle(skin.fg)
+        .padding(16)
+        .tapToRefresh()
+        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+    }
+
+    private func cookedCount(_ meals: [CookerMeal]) -> String {
+        guard !meals.isEmpty else { return "" }
+        return "\(meals.filter(\.cooked).count)/\(meals.count)"
+    }
+}
+
+// MARK: - 注册
+
 struct CookerWidget: Widget {
     static let kind = "CookerWidget"
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: CookerProvider()) { e in
-            CookerWidgetView(e: e)
-        }
-        .configurationDisplayName("电饭锅")
-        .description("看电饭锅在煮饭、保温还是空闲，今天每顿煮了没。点一下刷新。")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
-        .contentMarginsDisabled()
+        StaticConfiguration(kind: Self.kind, provider: CookerProvider()) { e in CookerWidgetView(e: e) }
+            .configurationDisplayName("电饭锅")
+            .description("煮饭、保温、预约还是空闲，今天每顿煮了没。点一下刷新。")
+            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge,
+                                .accessoryRectangular, .accessoryCircular, .accessoryInline])
+            .contentMarginsDisabled()
+    }
+}
+
+struct CookerRingWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "CookerRing", provider: CookerProvider()) { e in CookerRingView(e: e) }
+            .configurationDisplayName("电饭锅 · 圆环")
+            .description("圆环三段是早餐、午饭、晚饭，中间是现在的状态。")
+            .supportedFamilies([.systemSmall])
+            .contentMarginsDisabled()
+    }
+}
+
+struct CookerMealsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "CookerMeals", provider: CookerProvider()) { e in CookerMealsView(e: e) }
+            .configurationDisplayName("今天的饭")
+            .description("早餐、午饭、晚饭各煮了没。")
+            .supportedFamilies([.systemSmall, .systemMedium])
+            .contentMarginsDisabled()
     }
 }
 
 @main
 struct RouterKeeperWidgets: WidgetBundle {
-    var body: some Widget { CookerWidget() }
+    var body: some Widget {
+        CookerWidget()
+        CookerRingWidget()
+        CookerMealsWidget()
+    }
 }
 
 extension View {

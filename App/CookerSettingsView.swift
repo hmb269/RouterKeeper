@@ -147,10 +147,25 @@ struct CookerSettingsView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        Picker("背景", selection: Binding(get: { prefs.style }, set: { prefs.style = $0; savePrefs() })) {
-                            ForEach(WidgetStyle.allCases) { st in Text(st.name).tag(st.rawValue) }
+                        Text("背景").font(.subheadline).padding(.top, 6)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 10)], spacing: 10) {
+                            ForEach(WidgetBG.all) { bg in
+                                Button {
+                                    prefs.style = bg.id
+                                    savePrefs()
+                                } label: {
+                                    VStack(spacing: 5) {
+                                        bgSwatch(bg)
+                                            .frame(width: 44, height: 30)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(.white.opacity(prefs.style == bg.id ? 0.9 : 0.15), lineWidth: prefs.style == bg.id ? 2 : 1))
+                                        Text(bg.name).font(.caption2).foregroundStyle(prefs.style == bg.id ? .primary : .secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .pickerStyle(.segmented)
                     }
                     .padding(.vertical, 4)
                     Picker("煮饭、预约时多久刷新", selection: Binding(get: { prefs.busyMin }, set: { prefs.busyMin = $0; savePrefs() })) {
@@ -174,7 +189,7 @@ struct CookerSettingsView: View {
                 } header: {
                     Text("小组件")
                 } footer: {
-                    Text("小组件读不到 App 里的设置时，点「开启小组件」：会建一个名字是乱码的空相簿用来传设置（加密过，别删）。点小组件随时手动刷新。iOS 会限制每天自动刷新的次数，实际可能比设的晚一点。上面灰色那行是小组件最近一次取数据的结果，小组件不对劲时截图发给 Claude。")
+                    Text("桌面添加小组件时搜「路由管家」，有「电饭锅」「电饭锅 · 圆环」「今天的饭」三种，还有锁屏的。背景选「跟随系统」就跟 iOS 自带小组件一样，浅色模式白底、深色模式深灰底。小组件读不到 App 里的设置时，点「开启小组件」：会建一个名字是乱码的空相簿用来传设置（加密过，别删）。点小组件随时手动刷新。iOS 会限制每天自动刷新的次数，实际可能比设的晚一点。上面灰色那行是小组件最近一次取数据的结果，小组件不对劲时截图发给 Claude。")
                 }
 
                 if let message {
@@ -267,6 +282,23 @@ struct CookerSettingsView: View {
         } catch {
             ok = false
             message = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder private func bgSwatch(_ bg: WidgetBG) -> some View {
+        let accent = WidgetAccent.resolve(prefs.accent, code: 5, online: true).color
+        switch bg.kind {
+        case .system:
+            HStack(spacing: 0) { Color.white; Color(white: 0.11) }
+        case .flat:
+            LinearGradient(colors: [WidgetBG.hex(bg.top), WidgetBG.hex(bg.bottom)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .glow:
+            ZStack {
+                Color(white: 0.06)
+                RadialGradient(colors: [accent.opacity(0.6), .clear], center: .topLeading, startRadius: 0, endRadius: 40)
+            }
+        case .vivid:
+            LinearGradient(colors: [accent, accent.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)
         }
     }
 

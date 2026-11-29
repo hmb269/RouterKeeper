@@ -184,7 +184,7 @@ struct WidgetPrefs: Codable, Equatable {
     var busyMin = 5
     var idleMin = 30
     var accent = "auto"     // WidgetAccent.id
-    var style = "dark"      // WidgetStyle
+    var style = "system"    // WidgetBG.id
     static let options = [5, 10, 15, 30, 60]
 
     init() {}
@@ -195,7 +195,7 @@ struct WidgetPrefs: Codable, Equatable {
         busyMin = try c.decodeIfPresent(Int.self, forKey: .busyMin) ?? 5
         idleMin = try c.decodeIfPresent(Int.self, forKey: .idleMin) ?? 30
         accent = try c.decodeIfPresent(String.self, forKey: .accent) ?? "auto"
-        style = try c.decodeIfPresent(String.self, forKey: .style) ?? "dark"
+        style = try c.decodeIfPresent(String.self, forKey: .style) ?? "system"
     }
 
     static func load() -> WidgetPrefs {
