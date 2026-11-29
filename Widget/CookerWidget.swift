@@ -669,7 +669,6 @@ struct CookerMediumView: View {
                 pic
                     .background(artGlow(skin).frame(width: 220, height: 220))
                     .padding(.leading, -6)
-                divider(skin)
                 StatusGlass(e: e, skin: skin)
             } else {
             VStack(alignment: .leading, spacing: 0) {
@@ -703,7 +702,6 @@ struct CookerLargeView: View {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     pic.background(artGlow(skin).frame(width: 240, height: 240)).padding(.leading, -6)
-                    divider(skin)
                     StatusGlass(e: e, skin: skin, title: 34)
                 }
                 .frame(height: 150)
