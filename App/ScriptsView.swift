@@ -788,12 +788,14 @@ struct ParamEditSheet: View {
                             }
                         }
                         Section {
-                            ForEach(items.filter { !(param.options ?? []).contains($0) }, id: \.self) { it in
+                            // 每一项点进去就能直接改
+                            ForEach(customIndices, id: \.self) { i in
                                 HStack {
-                                    Text(it)
-                                    Spacer()
+                                    TextField("", text: itemBinding(i), axis: .vertical)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
                                     Button {
-                                        withAnimation { items.removeAll { $0 == it } }
+                                        withAnimation { if i < items.count { items.remove(at: i) } }
                                     } label: {
                                         Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
                                     }
@@ -812,7 +814,7 @@ struct ParamEditSheet: View {
                         } header: {
                             Text((param.options ?? []).isEmpty ? param.label : "自己填")
                         } footer: {
-                            Text("一次也可以填多个，用逗号或顿号隔开。")
+                            Text("点某一项可以直接改。一次也可以添加多个，用逗号或顿号隔开。")
                         }
                     } else {
                         Section {
@@ -866,6 +868,19 @@ struct ParamEditSheet: View {
             }
         }
         .presentationDetents((param.options ?? []).isEmpty ? [.medium, .large] : [.large])
+    }
+
+    /// 不在点选按钮里的那些项（自己填的），按在 items 里的位置
+    private var customIndices: [Int] {
+        let opts = param.options ?? []
+        return items.indices.filter { !opts.contains(items[$0]) }
+    }
+
+    private func itemBinding(_ i: Int) -> Binding<String> {
+        Binding(
+            get: { i < items.count ? items[i] : "" },
+            set: { if i < items.count { items[i] = $0.replacingOccurrences(of: "\n", with: " ") } }
+        )
     }
 
     private func add() {
