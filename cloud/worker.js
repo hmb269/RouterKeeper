@@ -127,22 +127,25 @@ async function check(env, now) {
 
   for (const r of cfg.rules || []) {
     if (!r.cloud || !r.enabled) continue;
+    const times = Array.isArray(r.times) && r.times.length ? r.times : [r.time];
+    for (const tm of times) {
     for (const back of [0, 1]) {                    // 今天和昨天（23:58 的规则可能到第二天才到检查时间）
       const day = local(now - back * 86400000);
       if (!(r.days || []).includes(day.weekday)) continue;
-      const [hh, mm] = String(r.time || "").split(":").map(Number);
+      const [hh, mm] = String(tm || "").split(":").map(Number);
       if (Number.isNaN(hh) || Number.isNaN(mm)) continue;
       const delay = Math.min(Math.max(Number(r.cloud_delay) || 5, 2), 60);
       const scheduled = Date.UTC(day.y, day.m - 1, day.d, hh, mm) - TZ_MS;
       const due = scheduled + delay * 60000;
       if (now < due || now > due + WINDOW_MS) continue;
 
-      const doneKey = `fb:${day.date}:${r.id}`;
+      const slot = `${r.id}@${tm}`;                 // 一条规则可以有好几个时间点，各打各的卡
+      const doneKey = `fb:${day.date}:${slot}`;
       if (await env.RK.get(doneKey)) continue;
       // 先占位，防止下一分钟重复处理
       await env.RK.put(doneKey, "working", { expirationTtl: TTL });
 
-      const acked = (await env.RK.get(`ack:${day.date}:${r.id}`, "json")) || [];
+      const acked = (await env.RK.get(`ack:${day.date}:${slot}`, "json")) || [];
       let results = [];
       let summary;
       if (r.action === "task") {
@@ -151,7 +154,7 @@ async function check(env, now) {
         } else {
           const to = r.channels && r.channels.length ? r.channels : (cfg.offline?.channels || []);
           results = await sendMany(cfg, to, `⚠️ 路由器没有按时执行「${r.name}」`,
-            `计划时间 ${r.time}，可能断电或断网了`, "");
+            `计划时间 ${tm}，可能断电或断网了`, "");
           summary = "已发送未执行告警";
         }
       } else {
@@ -167,7 +170,8 @@ async function check(env, now) {
         }
       }
       await env.RK.put(doneKey, JSON.stringify({ at: fmt(now).full, summary, results }), { expirationTtl: TTL });
-      if (results.length) await addLog(env, r.name, summary, results);
+      if (results.length) await addLog(env, `${r.name} ${tm}`, summary, results);
+    }
     }
   }
 

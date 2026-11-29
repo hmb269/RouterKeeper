@@ -79,7 +79,7 @@ struct TaskDetailView: View {
                     Button {
                         editingRule = r
                     } label: {
-                        scheduleRow(time: r.time, title: Weekday.describe(r.days) + " · " + r.name,
+                        scheduleRow(time: r.times.joined(separator: "\n"), title: Weekday.describe(r.days) + " · " + r.name,
                                     tag: r.cloud ? "规则 ☁️" : "规则", on: r.enabled)
                     }
                 }

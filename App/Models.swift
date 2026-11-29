@@ -71,6 +71,7 @@ struct Rule: Codable, Identifiable, Hashable {
     var name: String = ""
     var enabled: Bool = true
     var time: String = "06:30"
+    var times: [String] = ["06:30"]   // 一天可以有好几个时间点
     var days: [Int] = [1, 2, 3, 4, 5, 6, 7]
     var action: String = "message"   // message / task
     var title: String = ""
@@ -85,7 +86,7 @@ struct Rule: Codable, Identifiable, Hashable {
     var lastMsg: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, lastRun, lastOk, lastMsg
+        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, lastRun, lastOk, lastMsg
     }
 }
 
@@ -97,6 +98,8 @@ extension Rule {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         time = try c.decodeIfPresent(String.self, forKey: .time) ?? "06:30"
+        let ts = try c.decodeIfPresent([String].self, forKey: .times) ?? []
+        times = ts.isEmpty ? [time] : ts
         days = try c.decodeIfPresent([Int].self, forKey: .days) ?? []
         action = try c.decodeIfPresent(String.self, forKey: .action) ?? "message"
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""

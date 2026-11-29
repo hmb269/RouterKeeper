@@ -195,7 +195,8 @@ struct NextRun {
         let cal = Calendar.current
         var best: NextRun?
         for r in rules where r.enabled {
-            let hm = r.time.split(separator: ":").compactMap { Int($0) }
+          for t in r.times {
+            let hm = t.split(separator: ":").compactMap { Int($0) }
             guard hm.count == 2 else { continue }
             for offset in 0..<8 {
                 guard let day = cal.date(byAdding: .day, value: offset, to: now),
@@ -207,8 +208,15 @@ struct NextRun {
                     break
                 }
             }
+          }
         }
         return best
+    }
+
+    var timeText: String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
     }
 
     var dayText: String {
@@ -247,7 +255,7 @@ struct NextRunCard: View {
                     .foregroundStyle(.white)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(next.rule.time)
+                Text(next.timeText)
                     .font(.system(size: 44, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                 Text(next.dayText)
@@ -325,9 +333,11 @@ struct RuleCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(rule.time)
-                        .font(.system(size: 42, weight: .bold, design: .rounded))
+                    Text(rule.times.joined(separator: "  "))
+                        .font(.system(size: rule.times.count == 1 ? 42 : (rule.times.count == 2 ? 34 : 26), weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
                         .foregroundStyle(rule.enabled ? Color.primary : Color.secondary)
                     WeekDots(days: rule.days, on: rule.enabled)
                 }
@@ -470,7 +480,7 @@ struct RuleEditor: View {
     let tasks: [TaskItem]
     let onSaved: (Rule) -> Void
 
-    @State private var time = Date()
+    @State private var times: [Date] = []
     @State private var saving = false
     @State private var error: String?
 
@@ -484,9 +494,32 @@ struct RuleEditor: View {
                     TextField("名字，比如「早安提醒」", text: $rule.name)
                 }
 
-                Section("什么时候") {
-                    DatePicker("时间", selection: $time, displayedComponents: .hourAndMinute)
-                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                Section {
+                    ForEach(times.indices, id: \.self) { i in
+                        HStack {
+                            DatePicker(times.count > 1 ? "时间 \(i + 1)" : "时间",
+                                       selection: Binding(get: { i < times.count ? times[i] : Date() },
+                                                          set: { if i < times.count { times[i] = $0 } }),
+                                       displayedComponents: .hourAndMinute)
+                                .environment(\.locale, Locale(identifier: "zh_CN"))
+                            if times.count > 1 {
+                                Button {
+                                    withAnimation { if i < times.count { times.remove(at: i) } }
+                                } label: {
+                                    Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    if times.count < 12 {
+                        Button {
+                            let last = times.last ?? Date()
+                            withAnimation { times.append(Calendar.current.date(byAdding: .hour, value: 1, to: last) ?? last) }
+                        } label: {
+                            Label("再加一个时间", systemImage: "plus.circle.fill")
+                        }
+                    }
                     Picker("重复", selection: Binding(get: { preset }, set: { applyPreset($0) })) {
                         Text("每天").tag("all")
                         Text("工作日").tag("work")
@@ -495,6 +528,12 @@ struct RuleEditor: View {
                     }
                     .pickerStyle(.segmented)
                     WeekdayChips(days: $rule.days)
+                } header: {
+                    Text("什么时候")
+                } footer: {
+                    if times.count > 1 {
+                        Text("每个时间点都会执行一次。")
+                    }
                 }
 
                 Section {
@@ -623,7 +662,7 @@ struct RuleEditor: View {
                     }
                 }
             }
-            .onAppear { time = dateFrom(rule.time) }
+            .onAppear { if times.isEmpty { times = rule.times.map(dateFrom) } }
         }
     }
 
@@ -644,8 +683,12 @@ struct RuleEditor: View {
     }
 
     private func save() async {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-        rule.time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        let hms = times.map { t -> String in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: t)
+            return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        }
+        rule.times = Array(Set(hms)).sorted()
+        rule.time = rule.times.first ?? "06:30"
         saving = true
         defer { saving = false }
         do {

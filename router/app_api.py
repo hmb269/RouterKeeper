@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.1"
+VERSION = "2.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -438,11 +438,16 @@ def _clean_rule(r):
     name = str(r.get("name") or "").strip()[:30]
     if not name:
         raise ApiError("名字不能为空")
-    t = str(r.get("time") or "")
-    m = re.match(r"^(\d{1,2}):(\d{2})$", t)
-    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        raise ApiError("时间格式要像 06:30")
-    t = f"{int(m.group(1)):02d}:{m.group(2)}"
+    raw_times = r.get("times") or [r.get("time")]
+    times = set()
+    for t in raw_times:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(t or ""))
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            raise ApiError("时间格式要像 06:30")
+        times.add(f"{int(m.group(1)):02d}:{m.group(2)}")
+    times = sorted(times)[:12]
+    if not times:
+        raise ApiError("至少设一个时间")
     days = sorted({int(d) for d in (r.get("days") or []) if str(d).isdigit() and 1 <= int(d) <= 7})
     if not days:
         raise ApiError("至少选一天")
@@ -462,7 +467,8 @@ def _clean_rule(r):
         "id": str(r.get("id") or "") or _new_id("rule"),
         "name": name,
         "enabled": bool(r.get("enabled", True)),
-        "time": t,
+        "time": times[0],          # 老版本 App 只认这一个
+        "times": times,
         "days": days,
         "action": action,
         "title": str(r.get("title") or "")[:60],
@@ -507,7 +513,7 @@ def rules_save(data):
         doc["rules"] = rules
         _write_json(RULES_FILE, doc)
     cloud_dirty()
-    log(f"保存规则「{new['name']}」{new['time']}")
+    log(f"保存规则「{new['name']}」{'、'.join(new['times'])}")
     return {"rule": new}
 
 
@@ -558,7 +564,7 @@ def fire_rule(rule, how="定时"):
             if how == "定时":
                 done = [r["id"] for r in res if r["ok"]]
                 if done:
-                    cloud_ack(rule["id"], f"{now:%Y-%m-%d}", done)
+                    cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", done)
         else:
             ok, msg = _run_task_and_wait(rule, how, now)
     except Exception as e:
@@ -567,13 +573,19 @@ def fire_rule(rule, how="定时"):
     _update_rule(rule["id"], last_run=f"{now:%Y-%m-%d %H:%M:%S}", last_ok=ok, last_msg=msg)
 
 
+def _slot_id(rule, now):
+    """云端打卡用的 id:规则 id@时间点"""
+    return f"{rule['id']}@{rule.get('_slot') or f'{now:%H:%M}'}"
+
+
 def _run_task_and_wait(rule, how="定时", now=None):
     name = rule["task"]
     tasks, trigger = _g["TASKS"], _g["trigger"]
     desc = tasks[name]["desc"]
     res = trigger(name, source="路由管家")
     if how == "定时" and (res.get("ok") or "正在跑" in str(res.get("msg", ""))):
-        cloud_ack(rule["id"], f"{(now or datetime.now()):%Y-%m-%d}", ["__run__"])
+        now = now or datetime.now()
+        cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", ["__run__"])
     if not res.get("ok"):
         if rule.get("notify_result") and rule.get("channels"):
             send_to(rule["channels"], f"⚠️ {desc} 没有执行", res.get("msg", ""))
@@ -597,18 +609,23 @@ def _run_task_and_wait(rule, how="定时", now=None):
     return ok, msg
 
 
+def rule_times(r):
+    return r.get("times") or ([r["time"]] if r.get("time") else [])
+
+
 def _due_rules(now):
     """现在这一分钟该跑、还没跑过的规则。"""
     hm, key = f"{now:%H:%M}", f"{now:%Y-%m-%d %H:%M}"
     due = []
     for r in _rules():
-        if not r.get("enabled", True) or r.get("time") != hm:
+        if not r.get("enabled", True) or hm not in rule_times(r):
             continue
         if now.isoweekday() not in r.get("days", []):
             continue
         if _fired.get(r.get("id")) == key or str(r.get("last_run", "")).startswith(key):
             continue                      # 这一分钟已经跑过(服务重启也不会重复)
         _fired[r["id"]] = key
+        r["_slot"] = hm                   # 这次是哪个时间点触发的(云端按时间点打卡)
         due.append(r)
     return due
 
@@ -1083,8 +1100,10 @@ def _cloud_payload(c):
                        "agentid": a.get("agentid"), "touser": a.get("touser", "@all")}
     rules = []
     for r in _rules():
-        rules.append({k: r.get(k) for k in ("id", "name", "enabled", "time", "days", "action", "title",
-                                             "content", "task", "channels", "cloud", "cloud_delay")})
+        x = {k: r.get(k) for k in ("id", "name", "enabled", "time", "days", "action", "title",
+                                   "content", "task", "channels", "cloud", "cloud_delay")}
+        x["times"] = rule_times(r)
+        rules.append(x)
     return {
         "rules": rules,
         "webhooks": hooks,
