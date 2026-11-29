@@ -529,8 +529,16 @@ private struct StatusGlass: View {
     let e: CookerEntry
     let skin: Skin
     var title: CGFloat = 30
+    var glass = false
     var body: some View {
-        GlassCard(skin: skin) {
+        if glass {
+            GlassCard(skin: skin) { inner }
+        } else {
+            inner.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private var inner: some View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     Circle().fill(skin.key).frame(width: 6, height: 6)
@@ -555,8 +563,12 @@ private struct StatusGlass: View {
                     MealBars(meals: meals, skin: skin)
                 }
             }
-        }
     }
+}
+
+/// 中间那根竖线（跟「今日菜单」一样）
+private func divider(_ skin: Skin) -> some View {
+    Rectangle().fill(skin.fg.opacity(skin.isDark ? 0.16 : 0.12)).frame(width: 1).padding(.vertical, 6)
 }
 
 /// 电饭锅后面一团主色光
@@ -657,6 +669,7 @@ struct CookerMediumView: View {
                 pic
                     .background(artGlow(skin).frame(width: 220, height: 220))
                     .padding(.leading, -6)
+                divider(skin)
                 StatusGlass(e: e, skin: skin)
             } else {
             VStack(alignment: .leading, spacing: 0) {
@@ -690,14 +703,13 @@ struct CookerLargeView: View {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     pic.background(artGlow(skin).frame(width: 240, height: 240)).padding(.leading, -6)
+                    divider(skin)
                     StatusGlass(e: e, skin: skin, title: 34)
                 }
                 .frame(height: 150)
                 if let meals = e.status?.meals, !meals.isEmpty {
                     HStack(spacing: 8) {
-                        ForEach(meals, id: \.self) { m in
-                            GlassCard(skin: skin) { MealCardBody(m: m, skin: skin) }
-                        }
+                        ForEach(meals, id: \.self) { m in MealCard(m: m, skin: skin) }
                     }
                 }
                 HStack(spacing: 6) {
