@@ -48,7 +48,7 @@ jobs:
             grep -q "build system has crashed" build.log || break
             echo "构建系统崩溃，第 $attempt 次重试"
           done
-          if [ ! -f "build/Release-iphoneos/RouterKeeper.app/RouterKeeper" ]; then
+          if [ ! -f "build/Release-iphoneos/RouterKeeper.app/RouterKeeper" ] || [ ! -d "build/Release-iphoneos/RouterKeeper.app/PlugIns/RouterKeeperWidget.appex" ]; then
             grep -E "error:" build.log | sort -u | head -n 30 | while read -r line; do echo "::error::$line"; done
             tail -n 40 build.log
             exit 1
@@ -59,7 +59,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Release-iphoneos/RouterKeeper.app Payload/
-          codesign --force --sign - Payload/RouterKeeper.app
+          # 临时签名，把 App Group 权限写进包里（签名工具保留权限时小组件走 App Group，否则走加密的命名剪贴板）
+          codesign --force --sign - --entitlements Widget/RouterKeeperWidget.entitlements \
+            Payload/RouterKeeper.app/PlugIns/RouterKeeperWidget.appex
+          codesign --force --sign - --entitlements App/RouterKeeper.entitlements Payload/RouterKeeper.app
           zip -qry RouterKeeper.ipa Payload
 
       - name: Release

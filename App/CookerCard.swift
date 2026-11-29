@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 /// 任务页的电饭锅卡片：只读，看状态和今天每顿煮了没
 struct CookerCard: View {
@@ -160,7 +161,9 @@ struct CookerCard: View {
         defer { loading = false }
         do {
             let d: [String: Any] = refresh ? ["refresh": true] : [:]
+            let old = st?.code
             st = try await api.get("cooker.status", d, as: CookerStatus.self)
+            if old != st?.code { WidgetCenter.shared.reloadTimelines(ofKind: "CookerWidget") }   // 状态变了让小组件也刷新
             if refresh { message = nil }
         } catch {
             let m = error.localizedDescription

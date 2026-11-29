@@ -146,27 +146,6 @@ struct ChannelsResp: Decodable { var channels: [Channel]; var kinds: [String: St
 struct ChannelResp: Decodable { var channel: Channel }
 struct RulesResp: Decodable { var rules: [Rule] }
 
-// MARK: - 电饭锅（只读）
-
-struct CookerMeal: Decodable, Hashable {
-    var name: String
-    var from: String
-    var to: String
-    var cooked: Bool
-    var stage: String      // past / now / later
-}
-
-struct CookerStatus: Decodable {
-    var name: String
-    var online: Bool
-    var error: String?
-    var state: String
-    var code: Int?
-    var sinceSec: Int?
-    var precook: String?
-    var meals: [CookerMeal]
-    var today: [String]
-}
 struct RuleResp: Decodable { var rule: Rule }
 struct MsgResp: Decodable { var msg: String }
 struct TestResp: Decodable { var results: [SendResult] }

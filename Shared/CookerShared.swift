@@ -1,0 +1,98 @@
+import Foundation
+
+// MARK: - 电饭锅（只读）
+
+struct CookerMeal: Codable, Hashable {
+    var name: String
+    var from: String
+    var to: String
+    var cooked: Bool
+    var stage: String      // past / now / later
+}
+
+struct CookerStatus: Codable {
+    var name: String
+    var online: Bool
+    var error: String?
+    var state: String
+    var code: Int?
+    var sinceSec: Int?
+    var precook: String?
+    var meals: [CookerMeal]
+    var today: [String]
+}
+
+/// 小组件用：不常驻连接，发一个请求、等回复、断开。
+enum RouterOneShot {
+    static let requestTopic = "home/app/req"
+
+    static func get<T: Decodable>(_ action: String, _ data: [String: Any] = [:], as type: T.Type,
+                                  settings s: ConnSettings, timeout: Double = 12) async throws -> T {
+        let raw = try await call(action, data, settings: s, timeout: timeout)
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        return try dec.decode(T.self, from: raw)
+    }
+
+    static func call(_ action: String, _ data: [String: Any], settings s: ConnSettings, timeout: Double) async throws -> Data {
+        let clientID = "rk-widget-" + UUID().uuidString.prefix(8).lowercased()
+        let reply = "home/app/resp/\(clientID)"
+        let reqID = String(UUID().uuidString.prefix(8)).lowercased()
+        let c = MQTTClient(host: s.host.trimmingCharacters(in: .whitespaces),
+                           port: UInt16(s.port.trimmingCharacters(in: .whitespaces)) ?? 8883,
+                           clientID: clientID, username: s.username, password: s.password)
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "id": reqID, "token": s.token, "action": action, "data": data, "reply": reply,
+        ] as [String: Any])
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            let box = OnceBox(cont)
+            c.onEvent = { ev in
+                switch ev {
+                case .connected:
+                    c.subscribe(reply)
+                    // 订阅生效稍等一下再发请求
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { c.publish(requestTopic, payload) }
+                case .disconnected(let m):
+                    box.fail(m ?? "连接断开")
+                case .message(let topic, let body):
+                    guard topic == reply,
+                          let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                          (obj["id"] as? String) == reqID else { return }
+                    if (obj["ok"] as? Bool) == true {
+                        let d = (try? JSONSerialization.data(withJSONObject: obj["data"] ?? [String: Any]())) ?? Data("{}".utf8)
+                        box.succeed(d)
+                    } else {
+                        box.fail(obj["msg"] as? String ?? "路由器返回失败")
+                    }
+                    c.onEvent = nil
+                    c.disconnect()
+                }
+            }
+            c.connect()
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                box.fail("路由器没有回应")
+                c.onEvent = nil
+                c.disconnect()
+            }
+        }
+    }
+
+    struct Failure: LocalizedError {
+        let msg: String
+        var errorDescription: String? { msg }
+    }
+
+    /// 回调可能来好几次（成功后又断开、又超时），只认第一次
+    private final class OnceBox: @unchecked Sendable {
+        private var cont: CheckedContinuation<Data, Error>?
+        private let lock = NSLock()
+        init(_ c: CheckedContinuation<Data, Error>) { cont = c }
+        func succeed(_ d: Data) { take()?.resume(returning: d) }
+        func fail(_ m: String) { take()?.resume(throwing: Failure(msg: m)) }
+        private func take() -> CheckedContinuation<Data, Error>? {
+            lock.lock(); defer { lock.unlock() }
+            let c = cont; cont = nil; return c
+        }
+    }
+}

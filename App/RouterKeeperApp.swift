@@ -27,6 +27,8 @@ struct RootView: View {
     @EnvironmentObject var api: RouterAPI
     @ObservedObject private var theme = ThemeStore.shared
     @State private var tab = 0
+    @State private var autoMsg: String?
+    @State private var autoTried: String?
     @Namespace private var tabSpace
 
     private var themeKey: String {
@@ -59,6 +61,23 @@ struct RootView: View {
         .onAppear {
             if !api.isConfigured { tab = 4 }
             KeyboardDismisser.shared.install()
+        }
+        .task(id: api.connectGeneration) { await autoUpdateRouter() }
+        .toast($autoMsg)
+    }
+
+    /// 一连上就看路由器端是不是旧版，旧就自动更新（要在家里 Wi-Fi 下；不在家就下次再试）
+    private func autoUpdateRouter() async {
+        guard api.isConnected, let bundled = BundledRouter.version, let code = BundledRouter.code,
+              autoTried != bundled,
+              let info = try? await api.get("ping", as: PingInfo.self),
+              BundledRouter.newer(bundled, than: info.version) else { return }
+        do {
+            _ = try await api.lan("system.update", ["code": code], as: MsgResp.self)
+            autoTried = bundled
+            autoMsg = "路由器端已自动更新：v\(info.version) → v\(bundled)"
+        } catch {
+            // 不在家（内网连不上）就安静地跳过，下次打开 App 再试
         }
     }
 

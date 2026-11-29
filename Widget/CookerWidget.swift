@@ -1,0 +1,295 @@
+import SwiftUI
+import WidgetKit
+
+// MARK: - 数据
+
+struct CookerEntry: TimelineEntry {
+    let date: Date
+    let status: CookerStatus?
+    let since: Date?          // 开始煮 / 开始保温的时间（用来让计时自己走）
+    let stale: Bool           // 这次没连上，显示的是上次的
+    let note: String?         // 没法显示状态时的提示
+
+    static let placeholder = CookerEntry(
+        date: Date(),
+        status: CookerStatus(name: "电饭锅", online: true, error: nil, state: "煮饭中", code: 2, sinceSec: 1380,
+                             precook: nil,
+                             meals: [CookerMeal(name: "早餐", from: "05:00", to: "09:30", cooked: true, stage: "past"),
+                                     CookerMeal(name: "午饭", from: "10:00", to: "13:30", cooked: true, stage: "now"),
+                                     CookerMeal(name: "晚饭", from: "16:00", to: "20:30", cooked: false, stage: "later")],
+                             today: ["07:10", "11:20"]),
+        since: Date().addingTimeInterval(-1380), stale: false, note: nil)
+}
+
+struct CookerProvider: TimelineProvider {
+    private let cacheKey = "cookerWidgetCache"
+
+    func placeholder(in context: Context) -> CookerEntry { .placeholder }
+
+    func getSnapshot(in context: Context, completion: @escaping (CookerEntry) -> Void) {
+        if context.isPreview { completion(.placeholder); return }
+        Task { completion(await fetch()) }
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<CookerEntry>) -> Void) {
+        Task {
+            let e = await fetch()
+            // 煮饭中 / 预约中刷新勤一点；其它时候半小时（系统会按电量再调）
+            let busy = e.status?.code == 2 || e.status?.code == 5
+            let mins: Double = e.note != nil ? 30 : (e.stale ? 10 : (busy ? 5 : 30))
+            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60))))
+        }
+    }
+
+    private func fetch() async -> CookerEntry {
+        guard let s = SharedConn.load(), !s.host.isEmpty, !s.token.isEmpty else {
+            return CookerEntry(date: Date(), status: nil, since: nil, stale: false, note: "打开一次路由管家")
+        }
+        do {
+            let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s)
+            let since = st.sinceSec.map { Date().addingTimeInterval(-Double($0)) }
+            if let d = try? JSONEncoder().encode(CachedStatus(status: st, since: since, at: Date())) {
+                UserDefaults.standard.set(d, forKey: cacheKey)
+            }
+            return CookerEntry(date: Date(), status: st, since: since, stale: false, note: nil)
+        } catch {
+            if let d = UserDefaults.standard.data(forKey: cacheKey),
+               let c = try? JSONDecoder().decode(CachedStatus.self, from: d) {
+                return CookerEntry(date: c.at, status: c.status, since: c.since, stale: true, note: nil)
+            }
+            let msg = error.localizedDescription
+            return CookerEntry(date: Date(), status: nil, since: nil, stale: false,
+                               note: msg.contains("没加载") ? "路由器上没有电饭锅模块" : "暂时连不上路由器")
+        }
+    }
+
+    private struct CachedStatus: Codable {
+        let status: CookerStatus
+        let since: Date?
+        let at: Date
+    }
+}
+
+// MARK: - 外观
+
+private struct Look {
+    let colors: [Color]
+    let icon: String
+    let deco: String
+
+    init(_ e: CookerEntry) {
+        guard let st = e.status, st.online else {
+            colors = [Color(red: 0.36, green: 0.37, blue: 0.42), Color(red: 0.17, green: 0.18, blue: 0.22)]
+            icon = "wifi.slash"; deco = "fork.knife"; return
+        }
+        switch st.code {
+        case 2:
+            colors = [Color(red: 1.00, green: 0.62, blue: 0.22), Color(red: 0.93, green: 0.27, blue: 0.33)]
+            icon = "flame.fill"; deco = "flame.fill"
+        case 3:
+            colors = [Color(red: 0.22, green: 0.80, blue: 0.58), Color(red: 0.07, green: 0.48, blue: 0.58)]
+            icon = "checkmark"; deco = "thermometer.medium"
+        case 5:
+            colors = [Color(red: 0.42, green: 0.62, blue: 1.00), Color(red: 0.44, green: 0.32, blue: 0.92)]
+            icon = "clock.fill"; deco = "clock.fill"
+        default:
+            colors = [Color(red: 0.28, green: 0.30, blue: 0.40), Color(red: 0.12, green: 0.13, blue: 0.20)]
+            icon = "fork.knife"; deco = "fork.knife"
+        }
+    }
+}
+
+private func headline(_ e: CookerEntry) -> String {
+    guard let st = e.status else { return "电饭锅" }
+    if !st.online { return "连不上" }
+    if st.code == 3 { return "饭好了" }
+    return st.state
+}
+
+/// 状态下面那一行：计时 / 预约 / 今天煮过
+@ViewBuilder private func detailLine(_ e: CookerEntry) -> some View {
+    if let st = e.status {
+        if st.online, let since = e.since, st.code == 2 || st.code == 3 {
+            HStack(spacing: 3) {
+                Text(st.code == 2 ? "已煮" : "保温")
+                Text(since, style: .timer).monospacedDigit()
+            }
+        } else if st.online, st.code == 5, let p = st.precook, !p.isEmpty {
+            Text(p).lineLimit(2)
+        } else if !st.online {
+            Text("可能断电或断网")
+        } else {
+            Text(st.today.isEmpty ? "今天还没煮" : "今天煮过 " + st.today.suffix(2).joined(separator: "、"))
+        }
+    } else {
+        Text(e.note ?? "")
+    }
+}
+
+/// 左边那块：图标、状态、计时（小号和中号共用）
+struct CookerMainBlock: View {
+    let e: CookerEntry
+    var body: some View {
+        let look = Look(e)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Image(systemName: look.icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .background(.white.opacity(0.22), in: Circle())
+                Spacer()
+                if e.stale { Image(systemName: "exclamationmark.icloud").font(.caption2).opacity(0.8) }
+                Text(e.date, style: .time).font(.caption2.weight(.medium)).opacity(0.75)
+            }
+            Spacer(minLength: 4)
+            Text(e.status?.name ?? "电饭锅").font(.caption.weight(.semibold)).opacity(0.8)
+            Text(headline(e))
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+            detailLine(e)
+                .font(.caption.weight(.semibold))
+                .opacity(0.9)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.top, 1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .foregroundStyle(.white)
+    }
+}
+
+struct CookerSmallView: View {
+    let e: CookerEntry
+    var body: some View {
+        CookerMainBlock(e: e)
+            .padding(15)
+            .containerBackground(for: .widget) { CookerBackground(look: Look(e)) }
+    }
+}
+
+struct CookerMediumView: View {
+    let e: CookerEntry
+    var body: some View {
+        HStack(spacing: 14) {
+            CookerMainBlock(e: e)
+            VStack(alignment: .leading, spacing: 7) {
+                if let meals = e.status?.meals, !meals.isEmpty {
+                    ForEach(meals, id: \.self) { m in mealRow(m) }
+                } else {
+                    Text(e.note ?? "").font(.caption).opacity(0.85)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .foregroundStyle(.white)
+        }
+        .padding(15)
+        .containerBackground(for: .widget) { CookerBackground(look: Look(e)) }
+    }
+
+    private func mealRow(_ m: CookerMeal) -> some View {
+        let (sym, text): (String, String) = {
+            if m.cooked { return ("checkmark.circle.fill", "煮过了") }
+            switch m.stage {
+            case "now": return ("exclamationmark.circle.fill", "还没煮")
+            case "past": return ("minus.circle", "没煮")
+            default: return ("circle", m.from)
+            }
+        }()
+        return HStack(spacing: 6) {
+            Image(systemName: sym).font(.system(size: 13, weight: .bold))
+                .opacity(m.cooked || m.stage == "now" ? 1 : 0.6)
+            Text(m.name).font(.subheadline.weight(.bold))
+            Spacer(minLength: 2)
+            Text(text).font(.caption.weight(.semibold)).opacity(0.85)
+        }
+        .padding(.horizontal, 2)
+    }
+}
+
+struct CookerBackground: View {
+    fileprivate let look: Look
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: look.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [.white.opacity(0.25), .clear], center: .topLeading, startRadius: 0, endRadius: 140)
+            Image(systemName: look.deco)
+                .font(.system(size: 96, weight: .bold))
+                .foregroundStyle(.white.opacity(0.10))
+                .rotationEffect(.degrees(-12))
+                .offset(x: 52, y: 38)
+        }
+    }
+}
+
+struct CookerAccessoryView: View {
+    @Environment(\.widgetFamily) private var family
+    let e: CookerEntry
+    var body: some View {
+        let look = Look(e)
+        switch family {
+        case .accessoryCircular:
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: 1) {
+                    Image(systemName: look.icon).font(.system(size: 15, weight: .bold))
+                    Text(short).font(.system(size: 11, weight: .bold)).minimumScaleFactor(0.7)
+                }
+            }
+            .containerBackground(for: .widget) { Color.clear }
+        default:
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: look.icon)
+                    Text((e.status?.name ?? "电饭锅") + " · " + headline(e)).fontWeight(.bold)
+                }
+                .font(.headline)
+                detailLine(e).font(.subheadline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .containerBackground(for: .widget) { Color.clear }
+        }
+    }
+
+    private var short: String {
+        guard let st = e.status, st.online else { return "离线" }
+        switch st.code {
+        case 2: return "煮饭"
+        case 3: return "好了"
+        case 5: return "预约"
+        default: return "空闲"
+        }
+    }
+}
+
+struct CookerWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let e: CookerEntry
+    var body: some View {
+        switch family {
+        case .systemMedium: CookerMediumView(e: e)
+        case .accessoryCircular, .accessoryRectangular: CookerAccessoryView(e: e)
+        default: CookerSmallView(e: e)
+        }
+    }
+}
+
+struct CookerWidget: Widget {
+    static let kind = "CookerWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: Self.kind, provider: CookerProvider()) { e in
+            CookerWidgetView(e: e)
+        }
+        .configurationDisplayName("电饭锅")
+        .description("看电饭锅在煮饭、保温还是空闲，今天每顿煮了没。")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
+        .contentMarginsDisabled()
+    }
+}
+
+@main
+struct RouterKeeperWidgets: WidgetBundle {
+    var body: some Widget { CookerWidget() }
+}

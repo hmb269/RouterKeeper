@@ -1,42 +1,6 @@
 import Foundation
 import SwiftUI
 
-struct ConnSettings: Codable, Equatable {
-    var host = ""
-    var port = "8883"
-    var username = ""
-    var password = ""
-    var token = ""
-    var lanHost = "192.168.31.2"     // 路由器内网地址（改脚本走内网）
-
-    init() {}
-
-    // 老版本存的设置没有新字段，缺的用默认值，不能整个丢掉
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
-        port = try c.decodeIfPresent(String.self, forKey: .port) ?? "8883"
-        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
-        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
-        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
-        lanHost = try c.decodeIfPresent(String.self, forKey: .lanHost) ?? "192.168.31.2"
-    }
-
-    static let key = "connSettings"
-
-    static func load() -> ConnSettings {
-        guard let d = UserDefaults.standard.data(forKey: key),
-              let s = try? JSONDecoder().decode(ConnSettings.self, from: d) else { return ConnSettings() }
-        return s
-    }
-
-    func save() {
-        if let d = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(d, forKey: Self.key)
-        }
-    }
-}
-
 enum APIError: LocalizedError {
     case msg(String)
     var errorDescription: String? {
@@ -66,6 +30,7 @@ final class RouterAPI: ObservableObject {
 
     init() {
         settings = ConnSettings.load()
+        SharedConn.publish(settings)       // 让小组件也能连路由器
         if let id = UserDefaults.standard.string(forKey: "clientID") {
             clientID = id
         } else {
