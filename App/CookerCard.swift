@@ -23,6 +23,16 @@ struct CookerCard: View {
                             .foregroundStyle(st == nil ? Color.secondary : stateColor)
                     }
                     Spacer()
+                    NavigationLink {
+                        CookerSettingsView()
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .glassCapsule()
+                    }
+                    .buttonStyle(.plain)
                     Menu {
                         Button {
                             Task { await load(refresh: true) }
@@ -30,6 +40,7 @@ struct CookerCard: View {
                         Button {
                             confirmCheck = true
                         } label: { Label("检查这顿煮了没", systemImage: "checklist") }
+
                     } label: {
                         Group {
                             if loading { ProgressView() } else { Image(systemName: "ellipsis") }

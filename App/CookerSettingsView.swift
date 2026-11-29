@@ -1,0 +1,209 @@
+import SwiftUI
+
+struct CookerPeriod: Codable, Hashable {
+    var name: String
+    var from: String
+    var to: String
+}
+
+struct CookerSettings: Decodable {
+    var params: [ScriptParam]
+    var periods: [CookerPeriod]
+}
+
+/// 电饭锅设置：饭点时段 + cooker.py 里的提醒开关（改完马上生效）
+struct CookerSettingsView: View {
+    @EnvironmentObject var api: RouterAPI
+
+    @State private var settings: CookerSettings?
+    @State private var periods: [EditablePeriod] = []
+    @State private var dirty = false
+    @State private var saving = false
+    @State private var editing: ScriptParam?
+    @State private var message: String?
+    @State private var ok = true
+
+    struct EditablePeriod: Identifiable, Hashable {
+        let id = UUID()
+        var name: String
+        var from: Date
+        var to: Date
+    }
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    ForEach($periods) { $p in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                TextField("名字", text: $p.name)
+                                    .font(.headline)
+                                    .onChange(of: p.name) { _, _ in dirty = true }
+                                Spacer()
+                                Button {
+                                    withAnimation { periods.removeAll { $0.id == p.id }; dirty = true }
+                                } label: {
+                                    Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(periods.count <= 1)
+                            }
+                            HStack(spacing: 8) {
+                                DatePicker("", selection: $p.from, displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                    .onChange(of: p.from) { _, _ in dirty = true }
+                                Text("到").foregroundStyle(.secondary)
+                                DatePicker("", selection: $p.to, displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                    .onChange(of: p.to) { _, _ in dirty = true }
+                                Spacer()
+                            }
+                            .environment(\.locale, Locale(identifier: "zh_CN"))
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    if periods.count < 6 {
+                        Button {
+                            let last = periods.last?.to ?? hm("18:00")
+                            withAnimation {
+                                periods.append(EditablePeriod(name: "夜宵", from: last.addingTimeInterval(3600),
+                                                              to: last.addingTimeInterval(3 * 3600)))
+                                dirty = true
+                            }
+                        } label: {
+                            Label("加一顿", systemImage: "plus.circle.fill")
+                        }
+                    }
+                    if dirty {
+                        Button {
+                            Task { await savePeriods() }
+                        } label: {
+                            HStack {
+                                Text("保存饭点时段").fontWeight(.semibold)
+                                Spacer()
+                                if saving { ProgressView() }
+                            }
+                        }
+                        .disabled(saving)
+                    }
+                } header: {
+                    Text("饭点时段")
+                } footer: {
+                    Text("「这顿煮了没」按这些时段判断：比如午饭 10:00–13:30，这段时间里煮过就算煮了。自动化里检查午饭的时间要设在这段里面。")
+                }
+
+                if let params = settings?.params, !params.isEmpty {
+                    Section {
+                        ForEach(params) { p in row(p) }
+                    } header: {
+                        Text("提醒")
+                    } footer: {
+                        Text("改的是路由器上 cooker.py 的设置，马上生效，每次改之前都会备份。")
+                    }
+                }
+
+                if let message {
+                    Section {
+                        Text(message).font(.callout).foregroundStyle(ok ? Theme.up : Theme.down)
+                    }
+                }
+            }
+            .listRowBackground(GlassRow())
+        }
+        .glassList()
+        .navigationTitle("电饭锅设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(item: $editing) { p in
+            ParamEditSheet(param: p) { value in await saveParam(p, value) }
+        }
+    }
+
+    @ViewBuilder private func row(_ p: ScriptParam) -> some View {
+        if p.type == "bool" {
+            Toggle(isOn: Binding(
+                get: { p.on == true },
+                set: { v in
+                    if let i = settings?.params.firstIndex(where: { $0.name == p.name }) { settings?.params[i].on = v }
+                    Task { await saveParam(p, v) }
+                }
+            )) {
+                Text(p.label).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Button {
+                editing = p
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(p.label).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                        Text(p.display).font(.subheadline).foregroundStyle(Theme.accent)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    // MARK: - 请求
+
+    private func apply(_ s: CookerSettings) {
+        settings = s
+        periods = s.periods.map { EditablePeriod(name: $0.name, from: hm($0.from), to: hm($0.to)) }
+        dirty = false
+    }
+
+    private func load() async {
+        do {
+            apply(try await api.get("cooker.settings", as: CookerSettings.self))
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    private func saveParam(_ p: ScriptParam, _ value: Any) async -> String? {
+        do {
+            let s = try await api.get("cooker.param_save", ["var": p.name, "value": value], as: CookerSettings.self)
+            let keep = periods, wasDirty = dirty
+            apply(s)
+            if wasDirty { periods = keep; dirty = true }      // 时段改了还没保存，别冲掉
+            ok = true
+            message = "已保存，马上生效"
+            return nil
+        } catch {
+            ok = false
+            message = error.localizedDescription
+            await load()
+            return error.localizedDescription
+        }
+    }
+
+    private func savePeriods() async {
+        saving = true
+        defer { saving = false }
+        let list: [[String: Any]] = periods.map { ["name": $0.name, "from": fmt($0.from), "to": fmt($0.to)] }
+        do {
+            apply(try await api.get("cooker.periods_save", ["periods": list], as: CookerSettings.self))
+            ok = true
+            message = "饭点时段已保存，马上生效"
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func hm(_ s: String) -> Date {
+        let parts = s.split(separator: ":").compactMap { Int($0) }
+        return Calendar.current.date(bySettingHour: parts.first ?? 0, minute: parts.count > 1 ? parts[1] : 0,
+                                     second: 0, of: Date()) ?? Date()
+    }
+
+    private func fmt(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+}

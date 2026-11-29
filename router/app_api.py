@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.3"
+VERSION = "2.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1572,14 +1572,14 @@ def _param_block(lines):
     return start, end
 
 
-def _script_params(src):
+def _script_params(src, use_block=True):
     try:
         tree = ast.parse(src)
     except SyntaxError:
         return []
     lines = src.splitlines()
     blines = [ln.encode("utf-8") for ln in lines]
-    start, end = _param_block(lines)
+    start, end = _param_block(lines) if use_block else (None, None)
     names = {}
     for node in tree.body:
         if isinstance(node, ast.Assign):
@@ -1685,6 +1685,17 @@ def _param_literal(t, raw):
     return json.dumps(v, ensure_ascii=False), v
 
 
+def _replace_value(src, node, literal):
+    """把赋值语句右边那段(按 ast 的位置,列号是 UTF-8 字节)换成新的字面量。"""
+    b = src.encode("utf-8")
+    starts = [0]
+    for ln in b.splitlines(True):
+        starts.append(starts[-1] + len(ln))
+    i0 = starts[node.lineno - 1] + node.col_offset
+    i1 = starts[node.end_lineno - 1] + node.end_col_offset
+    return (b[:i0] + literal.encode("utf-8") + b[i1:]).decode("utf-8")
+
+
 def scripts_param_save(data):
     s = _get_script(str(data.get("id") or ""))
     var = str(data.get("var") or "")
@@ -1700,14 +1711,7 @@ def scripts_param_save(data):
         literal, val = _param_literal(t, data.get("value"))
         if ast.literal_eval(literal) != val:          # 写进去的一定是纯字面量
             raise ApiError("这个值没法安全写入")
-        node = p["node"].value
-        b = src.encode("utf-8")
-        starts = [0]
-        for ln in src.encode("utf-8").splitlines(True):
-            starts.append(starts[-1] + len(ln))
-        i0 = starts[node.lineno - 1] + node.col_offset
-        i1 = starts[node.end_lineno - 1] + node.end_col_offset
-        new = (b[:i0] + literal.encode("utf-8") + b[i1:]).decode("utf-8")
+        new = _replace_value(src, p["node"].value, literal)
         _write_script(path, new)
         doc = _read_json(SCRIPTS_FILE, {"scripts": []})
         for x in doc.get("scripts", []):
@@ -2347,6 +2351,112 @@ def cooker_check(data):
     return {"msg": msg}
 
 
+# ---------- 电饭锅设置:改 cooker.py 里的配置,同时让正在运行的模块立刻用上新值 ----------
+
+COOKER_PARAMS = ["NOTIFY_START", "NOTIFY_PRECOOK", "KEEP_WARM_REMIND_H", "MIN_COOK_MIN", "SPEAK_TOO",
+                 "OFFLINE_NOTIFY", "OFFLINE_AFTER_FAILS", "NOTIFY_TO", "REPLY_TO", "COOKER_NAME", "POLL_SEC"]
+
+
+COOKER_LABELS = {"COOKER_NAME": "名字（推送里显示）", "POLL_SEC": "多少秒查一次状态",
+                 "KEEP_WARM_REMIND_H": "保温超过几小时提醒一次", "NOTIFY_TO": "煮好等通知推给谁",
+                 "REPLY_TO": "「这顿煮了没」提醒默认推给谁"}
+
+
+def _cooker_file():
+    ck = _cooker_mod()
+    path = getattr(ck, "__file__", "") or "/root/speaker/cooker.py"
+    if not os.path.exists(path):
+        raise ApiError(f"找不到 {path}")
+    return ck, path
+
+
+def _cooker_periods_node(src):
+    for n in ast.parse(src).body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and getattr(n.targets[0], "id", "") == "PERIODS":
+            return n
+    raise ApiError("cooker.py 里没有 PERIODS")
+
+
+def _cooker_settings_out(ck, src):
+    names = ["全部"] + list(_wecom_apps().keys())
+    params = []
+    found = {p["var"]: p for p in _script_params(src, use_block=False)}
+    for var in COOKER_PARAMS:
+        p = found.get(var)
+        if not p:
+            continue
+        if var in ("NOTIFY_TO", "REPLY_TO"):
+            p = dict(p, options=names)
+        if var in COOKER_LABELS:
+            p = dict(p, label=COOKER_LABELS[var])
+        params.append(_param_out(p))
+    periods = []
+    try:
+        for x in ast.literal_eval(_cooker_periods_node(src).value):
+            periods.append({"name": str(x[0]), "from": str(x[1]), "to": str(x[2])})
+    except Exception:
+        pass
+    return {"params": params, "periods": periods}
+
+
+def cooker_settings(data):
+    ck, path = _cooker_file()
+    return _cooker_settings_out(ck, _read(path))
+
+
+def cooker_param_save(data):
+    var = str(data.get("var") or "")
+    if var not in COOKER_PARAMS:
+        raise ApiError("这个参数不能在 App 里改")
+    ck, path = _cooker_file()
+    with _file_lock:
+        src = _read(path)
+        p = next((x for x in _script_params(src, use_block=False) if x["var"] == var), None)
+        if not p:
+            raise ApiError(f"cooker.py 里找不到 {var}")
+        literal, val = _param_literal(p["type"], data.get("value"))
+        if ast.literal_eval(literal) != val:
+            raise ApiError("这个值没法安全写入")
+        new = _replace_value(src, p["node"].value, literal)
+        _write_script(path, new)
+    setattr(ck, var, val)                 # 正在运行的电饭锅监控马上用新值
+    log(f"改电饭锅设置 {var}")
+    return _cooker_settings_out(ck, new)
+
+
+def cooker_periods_save(data):
+    raw = data.get("periods") or []
+    if not isinstance(raw, list) or not raw:
+        raise ApiError("至少留一个饭点")
+    items = []
+    for x in raw[:6]:
+        name = str((x or {}).get("name") or "").strip()[:8]
+        a, b = str(x.get("from") or ""), str(x.get("to") or "")
+        if not name:
+            raise ApiError("饭点名字不能为空")
+        for t in (a, b):
+            if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+                raise ApiError(f"「{name}」的时间格式不对")
+        if a >= b:
+            raise ApiError(f"「{name}」结束时间要晚于开始时间")
+        items.append((name, a, b))
+    srt = sorted(items, key=lambda t: t[1])
+    for p, q in zip(srt, srt[1:]):
+        if q[1] < p[2]:
+            raise ApiError(f"「{p[0]}」和「{q[0]}」的时间重叠了")
+    literal = "[\n" + "".join(f"    ({json.dumps(n, ensure_ascii=False)}, \"{a}\", \"{b}\"),\n" for n, a, b in srt) + "]"
+    if ast.literal_eval(literal) != srt:
+        raise ApiError("没法安全写入")
+    ck, path = _cooker_file()
+    with _file_lock:
+        src = _read(path)
+        new = _replace_value(src, _cooker_periods_node(src).value, literal)
+        _write_script(path, new)
+    ck.PERIODS = list(srt)
+    log("改电饭锅饭点时段: " + "、".join(f"{n} {a}-{b}" for n, a, b in srt))
+    return _cooker_settings_out(ck, new)
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -2382,6 +2492,9 @@ ACTIONS = {
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
     "cooker.check": cooker_check,
+    "cooker.settings": cooker_settings,
+    "cooker.param_save": cooker_param_save,
+    "cooker.periods_save": cooker_periods_save,
     "proxy.test": proxy_test,
     "proxy.restart": proxy_restart,
     "proxy.update_sub": proxy_update_sub,

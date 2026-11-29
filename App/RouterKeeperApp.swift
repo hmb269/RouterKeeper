@@ -58,6 +58,7 @@ struct RootView: View {
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
             if !api.isConfigured { tab = 4 }
+            KeyboardDismisser.shared.install()
         }
     }
 
