@@ -476,9 +476,10 @@ struct RuleEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     @State var rule: Rule
-    let channels: [Channel]
-    let tasks: [TaskItem]
+    @State var channels: [Channel]
+    @State var tasks: [TaskItem]
     let onSaved: (Rule) -> Void
+    @State private var loadingLists = false
 
     @State private var times: [Date] = []
     @State private var saving = false
@@ -591,7 +592,11 @@ struct RuleEditor: View {
                 if rule.action == "message" || rule.notifyResult || rule.cloud {
                 Section {
                     if channels.isEmpty {
-                        Text("还没有推送渠道").foregroundStyle(.secondary)
+                        HStack {
+                            Text(loadingLists ? "正在读取推送渠道…" : "没读到推送渠道，关掉重新打开试试")
+                                .foregroundStyle(.secondary)
+                            if loadingLists { Spacer(); ProgressView() }
+                        }
                     }
                     ForEach(channels) { c in
                         Button {
@@ -663,6 +668,18 @@ struct RuleEditor: View {
                 }
             }
             .onAppear { if times.isEmpty { times = rule.times.map(dateFrom) } }
+            .task {
+                // 打开时渠道 / 任务还没读到（比如路由器刚重启），自己再读一次
+                guard channels.isEmpty || tasks.isEmpty else { return }
+                loadingLists = true
+                defer { loadingLists = false }
+                for _ in 0..<3 {
+                    if channels.isEmpty, let c = try? await api.get("channels.list", as: ChannelsResp.self).channels { channels = c }
+                    if tasks.isEmpty, let t = try? await api.get("tasks.list", as: TasksResp.self).tasks { tasks = t }
+                    if !channels.isEmpty && !tasks.isEmpty { break }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
         }
     }
 
