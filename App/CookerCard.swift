@@ -133,6 +133,7 @@ struct CookerCard: View {
     private func mealChip(_ m: CookerMeal) -> some View {
         let (sym, color): (String, Color) = {
             if m.cooked { return ("checkmark.circle.fill", Theme.up) }
+            if m.isReserved { return ("clock.fill", Theme.up) }
             switch m.stage {
             case "now": return ("exclamationmark.circle.fill", .orange)
             case "past": return ("minus.circle", Color(white: 0.55))
@@ -144,7 +145,7 @@ struct CookerCard: View {
                 Image(systemName: sym).foregroundStyle(color)
                 Text(m.name).font(.subheadline.weight(.semibold))
             }
-            Text(m.cooked ? "煮过了" : (m.stage == "now" ? "还没煮" : (m.stage == "past" ? "没煮" : m.from + " 起")))
+            Text(m.cooked ? "煮过了" : m.isReserved ? "已预约" : (m.stage == "now" ? "还没煮" : (m.stage == "past" ? "没煮" : m.from + " 起")))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -162,7 +163,7 @@ struct CookerCard: View {
         do {
             let d: [String: Any] = refresh ? ["refresh": true] : [:]
             let old = st?.code
-            st = try await api.get("cooker.status", d, as: CookerStatus.self)
+            st = try await api.get("cooker.status", d, as: CookerStatus.self).withReservation()
             if old != st?.code { WidgetCenter.shared.reloadAllTimelines() }   // 状态变了让小组件也刷新
             if refresh { message = nil }
         } catch {

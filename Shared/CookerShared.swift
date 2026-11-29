@@ -8,6 +8,11 @@ struct CookerMeal: Codable, Hashable {
     var to: String
     var cooked: Bool
     var stage: String      // past / now / later
+    var reserved: Bool? = nil   // 预约煮好的时间落在这一顿（App 端根据 doneAt 算）
+
+    /// 这一顿要不要高亮：煮过、正到饭点、或者已经预约
+    var lit: Bool { cooked || stage == "now" || reserved == true }
+    var isReserved: Bool { reserved == true && !cooked }
 }
 
 struct CookerStatus: Codable {
@@ -21,6 +26,34 @@ struct CookerStatus: Codable {
     var doneAt: Double?     // 预约煮好的时间（时间戳）
     var meals: [CookerMeal]
     var today: [String]
+
+    /// 预约中时，把「预约煮好的时间」落在哪一顿标成已预约。
+    /// 落在某顿的时间段内就是那顿；落在两顿之间就算下一顿；只看今天。
+    func withReservation(now: Date = Date()) -> CookerStatus {
+        var s = self
+        for i in s.meals.indices { s.meals[i].reserved = nil }
+        guard code == 5, let ts = doneAt else { return s }
+        let done = Date(timeIntervalSince1970: ts)
+        let cal = Calendar.current
+        guard cal.isDate(done, inSameDayAs: now) else { return s }
+        let dm = cal.component(.hour, from: done) * 60 + cal.component(.minute, from: done)
+        func mins(_ t: String) -> Int? {
+            let p = t.split(separator: ":").compactMap { Int($0) }
+            return p.count == 2 ? p[0] * 60 + p[1] : nil
+        }
+        var hit: Int?
+        for (i, m) in s.meals.enumerated() {
+            if let a = mins(m.from), let b = mins(m.to), a <= dm, dm < b { hit = i; break }
+        }
+        if hit == nil {
+            hit = s.meals.enumerated()
+                .compactMap { i, m in mins(m.from).map { (i, $0) } }
+                .filter { $0.1 > dm }
+                .min { $0.1 < $1.1 }?.0
+        }
+        if let i = hit, !s.meals[i].cooked, s.meals[i].stage != "past" { s.meals[i].reserved = true }
+        return s
+    }
 }
 
 /// 小组件用：不常驻连接，发一个请求、等回复、断开。

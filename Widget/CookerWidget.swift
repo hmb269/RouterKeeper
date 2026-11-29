@@ -97,7 +97,7 @@ struct CookerProvider: TimelineProvider {
                                    : "打开路由管家 → 电饭锅设置 → 开启小组件")
         }
         do {
-            let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s, timeout: 9)
+            let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s, timeout: 9).withReservation()
             let since = st.sinceSec.map { Date().addingTimeInterval(-Double($0)) }
             if let d = try? JSONEncoder().encode(CachedStatus(status: st, since: since, at: Date())) {
                 UserDefaults.standard.set(d, forKey: cacheKey)
@@ -307,6 +307,7 @@ private struct HeaderRow: View {
 
 private func mealStatus(_ m: CookerMeal) -> String {
     if m.cooked { return "已煮" }
+    if m.isReserved { return "已预约" }
     switch m.stage {
     case "now": return "还没煮"
     case "past": return "没煮"
@@ -325,6 +326,11 @@ private struct MealNode: View {
                 Circle().fill(skin.key)
                 Image(systemName: "checkmark").font(.system(size: size * 0.55, weight: .heavy))
                     .foregroundStyle(skin.isDark ? Color.black.opacity(0.7) : .white)
+                    .opacity(size >= 12 ? 1 : 0)
+            } else if m.isReserved {
+                Circle().stroke(skin.key, style: StrokeStyle(lineWidth: max(1.5, size * 0.14), dash: [2, 2]))
+                Image(systemName: "clock.fill").font(.system(size: size * 0.5, weight: .bold))
+                    .foregroundStyle(skin.key)
                     .opacity(size >= 12 ? 1 : 0)
             } else if m.stage == "now" {
                 Circle().stroke(skin.key, lineWidth: max(1.5, size * 0.16))
@@ -347,7 +353,7 @@ private struct MealDots: View {
                     MealNode(m: m, skin: skin, size: 8)
                     Text(String(m.name.prefix(1)))
                         .font(.system(size: 11, weight: .bold))
-                        .opacity(m.cooked || m.stage == "now" ? 0.95 : skin.dim)
+                        .opacity(m.lit ? 0.95 : skin.dim)
                 }
             }
         }
@@ -373,7 +379,7 @@ private struct MealTimeline: View {
                     Spacer(minLength: 2)
                     Text(mealStatus(m))
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                        .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
                 }
                 if i < meals.count - 1 {
                     Rectangle().fill(skin.fg.opacity(0.16)).frame(width: 1.2, height: 9).padding(.leading, 6.4)
@@ -400,7 +406,7 @@ private struct MealCard: View {
                 .opacity(skin.dim)
             Text(mealStatus(m))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -424,7 +430,7 @@ private struct MealCardBody: View {
                 .opacity(skin.dim)
             Text(mealStatus(m))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
         }
     }
 }
@@ -442,7 +448,7 @@ private struct MealRing: View {
                 let a = Double(i) / Double(n) + gap / 2, b = Double(i + 1) / Double(n) - gap / 2
                 Circle().trim(from: a, to: b)
                     .stroke(skin.track, style: StrokeStyle(lineWidth: line, lineCap: .round))
-                if m.cooked || m.stage == "now" {
+                if m.lit {
                     Circle().trim(from: a, to: b)
                         .stroke(m.cooked ? skin.key : skin.key.opacity(0.4),
                                 style: StrokeStyle(lineWidth: line, lineCap: .round, dash: m.cooked ? [] : [2, 5]))
@@ -495,9 +501,9 @@ private struct MealBars: View {
                     HStack(spacing: 3) {
                         Text(m.name == "早餐" ? "早饭" : m.name).font(.system(size: 10.5, weight: .bold))
                             .lineLimit(1)
-                            .opacity(m.cooked || m.stage == "now" ? 0.92 : skin.dim)
+                            .opacity(m.lit ? 0.92 : skin.dim)
                         Text(word(m)).font(.system(size: 10.5, weight: .bold)).lineLimit(1)
-                            .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                            .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -508,6 +514,9 @@ private struct MealBars: View {
     @ViewBuilder private func bar(_ m: CookerMeal) -> some View {
         if m.cooked {
             Capsule().fill(LinearGradient(colors: [skin.key.opacity(0.6), skin.key], startPoint: .leading, endPoint: .trailing))
+        } else if m.isReserved {
+            Capsule().fill(LinearGradient(colors: [skin.key.opacity(0.15), skin.key.opacity(0.45)], startPoint: .leading, endPoint: .trailing))
+                .overlay(Capsule().strokeBorder(skin.key.opacity(0.9), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
         } else if m.stage == "now" {
             Capsule().fill(skin.key.opacity(0.2)).overlay(Capsule().strokeBorder(skin.key.opacity(0.8), lineWidth: 1))
         } else {
@@ -517,6 +526,7 @@ private struct MealBars: View {
 
     private func word(_ m: CookerMeal) -> String {
         if m.cooked { return "已煮" }
+        if m.isReserved { return "已预约" }
         switch m.stage {
         case "now": return "待煮"
         case "past": return "没煮"
@@ -899,7 +909,7 @@ struct CookerMealsView: View {
                             Text(m.name).font(.system(size: 15, weight: .bold))
                             Spacer(minLength: 2)
                             Text(mealStatus(m)).font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                                .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
                         }
                     }
                 }
