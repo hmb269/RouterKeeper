@@ -493,9 +493,10 @@ private struct MealBars: View {
                 VStack(alignment: .leading, spacing: 5) {
                     bar(m).frame(height: 5)
                     HStack(spacing: 3) {
-                        Text(String(m.name.prefix(1))).font(.system(size: 10.5, weight: .bold))
+                        Text(m.name == "早餐" ? "早饭" : m.name).font(.system(size: 10.5, weight: .bold))
+                            .lineLimit(1)
                             .opacity(m.cooked || m.stage == "now" ? 0.92 : skin.dim)
-                        Text(word(m)).font(.system(size: 10.5, weight: .bold))
+                        Text(word(m)).font(.system(size: 10.5, weight: .bold)).lineLimit(1)
                             .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
                     }
                 }
