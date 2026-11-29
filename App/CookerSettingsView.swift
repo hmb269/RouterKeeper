@@ -94,7 +94,7 @@ struct CookerSettingsView: View {
                 } header: {
                     Text("饭点时段")
                 } footer: {
-                    Text("「这顿煮了没」按这些时段判断：比如午饭 10:00–13:30，这段时间里煮过就算煮了。自动化里检查午饭的时间要设在这段里面。")
+                    Text("「这顿煮了没」按这些时段判断：比如午饭 10:00–13:30，这段时间里煮过就算煮了。可以跨零点，比如早餐 20:00 到 09:00：晚上预约明早的饭，就算早餐已预约。")
                 }
 
                 if let params = settings?.params, !params.isEmpty {

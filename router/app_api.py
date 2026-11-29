@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.6"
+VERSION = "2.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2282,7 +2282,54 @@ def _cooker_mod():
     m = _g.get("_cooker") or sys.modules.get("cooker")
     if not m or not hasattr(m, "command"):
         raise ApiError("电饭锅模块没加载(task_trigger 里没启动 cooker.py)")
+    _cooker_patch(m)
     return m
+
+
+def _meal_window(ck, t1, t2, now=None):
+    """一顿饭现在对应的时间窗 → (开始时间戳, 结束时间戳, stage)。
+    支持跨零点的时段,比如早餐 20:00–09:00(晚上预约、第二天早上吃)。"""
+    now = now or datetime.now()
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    a, b = ck._minutes(t1), ck._minutes(t2)
+    m = now.hour * 60 + now.minute
+    ts = now.timestamp()
+    if a < b:
+        wa, wb = day0 + a * 60, day0 + b * 60
+    elif m >= a:                       # 今晚开始,到明天结束
+        wa, wb = day0 + a * 60, day0 + 86400 + b * 60
+    else:                              # 昨晚开始,到今天结束(过了结束时间就算已过)
+        wa, wb = day0 - 86400 + a * 60, day0 + b * 60
+    stage = "past" if ts >= wb else ("now" if ts >= wa else "later")
+    return wa, wb, stage
+
+
+def _cooker_patch(ck):
+    """cooker.py 自带的 _period_of 不认跨零点的时段(早餐 20:00–09:00 永远匹配不上),
+    这里换成认跨零点的版本。只改判断用的函数,不碰电饭锅本身。"""
+    if getattr(ck, "_rk_wrap_patched", False) or not hasattr(ck, "_period_of"):
+        return
+
+    def _period_of(dt):
+        mins = dt.hour * 60 + dt.minute
+        day0 = dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        for name, t1, t2 in getattr(ck, "PERIODS", []):
+            a, b = ck._minutes(t1), ck._minutes(t2)
+            if a < b:
+                if a <= mins < b:
+                    return name, day0 + a * 60, day0 + b * 60
+            elif a > b:
+                if mins >= a:
+                    return name, day0 + a * 60, day0 + 86400 + b * 60
+                if mins < b:
+                    return name, day0 - 86400 + a * 60, day0 + b * 60
+        return None, 0, 0
+
+    try:
+        ck._period_of = _period_of
+        ck._rk_wrap_patched = True
+    except Exception:
+        pass
 
 
 def _cooker_check(to=""):
@@ -2335,15 +2382,17 @@ def cooker_status(data):
     meals = []
     now = datetime.now()
     day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    done_at = out.get("done_at")
     for p in getattr(ck, "PERIODS", []):
         try:
             name, t1, t2 = p[0], p[1], p[2]
-            a, b = day0 + ck._minutes(t1) * 60, day0 + ck._minutes(t2) * 60
+            a, b, stage = _meal_window(ck, t1, t2, now)
             cooked = bool(ck._cooked_between(a, b))
-            if a <= now.timestamp() < b and st in (running, warm):
+            if stage == "now" and st in (running, warm):
                 cooked = True
-            stage = "past" if now.timestamp() >= b else ("now" if now.timestamp() >= a else "later")
-            meals.append({"name": str(name), "from": str(t1), "to": str(t2), "cooked": cooked, "stage": stage})
+            reserved = bool(st == pre and done_at and a <= done_at < b and not cooked)
+            meals.append({"name": str(name), "from": str(t1), "to": str(t2), "cooked": cooked,
+                          "stage": stage, "reserved": reserved})
         except Exception:
             continue
     out["meals"] = meals
@@ -2447,13 +2496,19 @@ def cooker_periods_save(data):
         for t in (a, b):
             if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
                 raise ApiError(f"「{name}」的时间格式不对")
-        if a >= b:
-            raise ApiError(f"「{name}」结束时间要晚于开始时间")
+        if a == b:
+            raise ApiError(f"「{name}」开始和结束不能一样")
         items.append((name, a, b))
-    srt = sorted(items, key=lambda t: t[1])
-    for p, q in zip(srt, srt[1:]):
-        if q[1] < p[2]:
-            raise ApiError(f"「{p[0]}」和「{q[0]}」的时间重叠了")
+    # 允许跨零点(比如早餐 20:00–09:00);按分钟检查有没有重叠
+    used = {}
+    for name, a, b in items:
+        ma, mb = int(a[:2]) * 60 + int(a[3:]), int(b[:2]) * 60 + int(b[3:])
+        mins = range(ma, mb) if ma < mb else list(range(ma, 1440)) + list(range(0, mb))
+        for x in mins:
+            if x in used:
+                raise ApiError(f"「{used[x]}」和「{name}」的时间重叠了")
+            used[x] = name
+    srt = items
     literal = "[\n" + "".join(f"    ({json.dumps(n, ensure_ascii=False)}, \"{a}\", \"{b}\"),\n" for n, a, b in srt) + "]"
     if ast.literal_eval(literal) != srt:
         raise ApiError("没法安全写入")
@@ -2726,6 +2781,17 @@ def _attach_loop():
 _started = False
 
 
+def _cooker_patch_loop():
+    """cooker.py 可能比本模块晚加载:等一会儿,加载了就把跨零点时段的判断补上。"""
+    import sys
+    for _ in range(120):
+        m = _g.get("_cooker") or sys.modules.get("cooker")
+        if m is not None and hasattr(m, "command"):
+            _cooker_patch(m)
+            return
+        time.sleep(1)
+
+
 def start(g):
     """由 task_trigger.py 的 main() 调用,传入它的 globals()。"""
     global _g, _started
@@ -2736,6 +2802,7 @@ def start(g):
     threading.Thread(target=_attach_loop, daemon=True).start()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_cloud_loop, daemon=True).start()
+    threading.Thread(target=_cooker_patch_loop, daemon=True).start()
     try:
         _ensure_script_files()
         _register_scripts()
