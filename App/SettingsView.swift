@@ -464,6 +464,33 @@ struct BackupCard: View {
             .buttonStyle(.plain)
             .disabled(current.host.isEmpty)
 
+            if let p = pending {
+                // 直接在卡片里确认（文件选择器刚关上时弹确认框会被系统吞掉，看起来像没反应）
+                RowDivider()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("读到备份").font(.subheadline.weight(.semibold))
+                    Text(pendingInfo).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Button {
+                            pending = nil
+                            Task { await restore(p) }
+                        } label: {
+                            Text("恢复（覆盖现在的）")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .foregroundStyle(Color.black.opacity(0.85))
+                                .background(Theme.accent.gradient, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button("取消") { pending = nil }
+                            .font(.subheadline)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 10)
+            }
+
             if busy || message != nil {
                 RowDivider()
                 HStack(spacing: 8) {
@@ -482,16 +509,6 @@ struct BackupCard: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText]) { r in
             guard case .success(let url) = r else { return }
             readBackup(url)
-        }
-        .confirmationDialog("用这份备份恢复？", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), titleVisibility: .visible) {
-            Button("恢复（会覆盖现在的）", role: .destructive) {
-                if let p = pending { Task { await restore(p) } }
-                pending = nil
-            }
-        } message: {
-            Text(pendingInfo)
         }
     }
 
@@ -542,7 +559,19 @@ struct BackupCard: View {
     private func readBackup(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url),
+        // iCloud 里的文件可能还没下载到手机，用文件协调器读会先下载
+        var data: Data?
+        var coordErr: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordErr) { u in
+            data = try? Data(contentsOf: u)
+        }
+        if data == nil { data = try? Data(contentsOf: url) }
+        guard let data else {
+            ok = false
+            message = "读不了这个文件" + (coordErr.map { "：\($0.localizedDescription)" } ?? "")
+            return
+        }
+        guard
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj["kind"] as? String == "routerkeeper-full" else {
             ok = false
@@ -553,6 +582,7 @@ struct BackupCard: View {
         let rules = ((r["rules"] as? [String: Any])?["rules"] as? [Any])?.count ?? 0
         let scripts = (r["scripts"] as? [Any])?.count ?? 0
         let hooks = ((r["channels"] as? [String: Any])?["webhooks"] as? [Any])?.count ?? 0
+        message = nil
         pendingInfo = "备份时间：\(r["created"] as? String ?? "?")\n\(rules) 条规则 · \(hooks) 个 Webhook · \(scripts) 个脚本"
         pending = obj
     }
@@ -577,13 +607,23 @@ struct BackupCard: View {
         // 2. 路由器这边：走内网
         guard let router = obj["router"] else { return }
         message = "正在恢复路由器上的内容…"
-        do {
-            let r = try await api.lan("backup.import", ["backup": router], as: MsgResp.self, timeout: 60)
-            ok = true
-            message = r.msg
-        } catch {
-            ok = false
-            message = "连接设置已恢复，路由器上的内容没恢复：\(error.localizedDescription)。回家连上 Wi-Fi 再恢复一次。"
+        // 刚重装时第一次连内网会弹「本地网络」权限，点允许之前那次会失败，所以多试几次
+        var lastErr = ""
+        for attempt in 0..<4 {
+            do {
+                let r = try await api.lan("backup.import", ["backup": router], as: MsgResp.self, timeout: 60)
+                ok = true
+                message = r.msg
+                return
+            } catch {
+                lastErr = error.localizedDescription
+                if attempt < 3 {
+                    message = "连路由器内网…（如果弹出「本地网络」权限，点允许）"
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                }
+            }
         }
+        ok = false
+        message = "连接设置已恢复，路由器上的内容没恢复：\(lastErr)。回家连上 Wi-Fi 再恢复一次。"
     }
 }
