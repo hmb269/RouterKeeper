@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var api: RouterAPI
@@ -403,81 +404,186 @@ struct SettingsBackup: Codable {
     }
 }
 
+struct BackupFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+
+/// 全部备份：App 的连接设置 + 主题，路由器上的规则、渠道、脚本、云端兜底、脚本参数、电饭锅设置
 struct BackupCard: View {
+    @EnvironmentObject var api: RouterAPI
     let current: ConnSettings
     let onRestore: (ConnSettings) -> Void
 
     @State private var message: String?
     @State private var ok = true
-    @State private var pending: SettingsBackup?
+    @State private var busy = false
+    @State private var exportDoc: BackupFile?
+    @State private var exporting = false
+    @State private var importing = false
+    @State private var pending: [String: Any]?
+    @State private var pendingInfo = ""
 
     var body: some View {
-        CardSection(title: "备份连接设置",
-                    footer: "导出的内容包含 MQTT 密码和令牌，只存在自己的备忘录里，别发给别人。重装 App 后先复制它，再点「从剪贴板恢复」。") {
+        CardSection(title: "备份",
+                    footer: "备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，存到「文件」里自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
             Button {
-                let theme = ThemeStore.shared
-                let b = SettingsBackup(conn: current, themePreset: theme.preset, themeCustom: theme.custom)
-                UIPasteboard.general.string = b.encoded()
-                ok = true
-                message = "已复制到剪贴板，去备忘录里粘贴保存"
+                Task { await exportAll() }
             } label: {
-                row("导出到剪贴板", symbol: "square.and.arrow.up", color: Theme.accent)
+                row("导出全部备份", sub: "连接设置、自动化、推送渠道、脚本、参数、电饭锅设置",
+                    symbol: "square.and.arrow.up", color: Theme.accent)
             }
             .buttonStyle(.plain)
-            .disabled(current.host.isEmpty)
+            .disabled(busy || !api.isConnected)
 
             RowDivider()
 
             Button {
-                if let b = SettingsBackup.decode(UIPasteboard.general.string ?? "") {
-                    pending = b
-                } else {
-                    ok = false
-                    message = "剪贴板里没有路由管家的备份，先去备忘录复制那一整串"
-                }
+                importing = true
             } label: {
-                row("从剪贴板恢复", symbol: "square.and.arrow.down", color: Color(red: 0.45, green: 0.75, blue: 1.0))
+                row("从备份文件恢复", sub: "重装 App 或换手机后用", symbol: "square.and.arrow.down",
+                    color: Color(red: 0.45, green: 0.75, blue: 1.0))
             }
             .buttonStyle(.plain)
+            .disabled(busy)
 
-            if let message {
+            RowDivider()
+
+            Button {
+                let theme = ThemeStore.shared
+                UIPasteboard.general.string = SettingsBackup(conn: current, themePreset: theme.preset,
+                                                             themeCustom: theme.custom).encoded()
+                ok = true
+                message = "连接设置已复制到剪贴板"
+            } label: {
+                row("只复制连接设置", sub: nil, symbol: "doc.on.doc", color: .secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(current.host.isEmpty)
+
+            if busy || message != nil {
                 RowDivider()
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(ok ? Theme.up : Theme.down)
-                    .padding(.vertical, 10)
+                HStack(spacing: 8) {
+                    if busy { ProgressView() }
+                    Text(message ?? "处理中…")
+                        .font(.caption)
+                        .foregroundStyle(ok ? Theme.up : Theme.down)
+                }
+                .padding(.vertical, 10)
             }
         }
-        .confirmationDialog(confirmTitle, isPresented: Binding(
+        .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .json,
+                      defaultFilename: "路由管家备份-" + Self.stamp()) { r in
+            if case .success = r { ok = true; message = "备份已保存" }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText]) { r in
+            guard case .success(let url) = r else { return }
+            readBackup(url)
+        }
+        .confirmationDialog("用这份备份恢复？", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible) {
-            Button("恢复并连接") {
-                guard let b = pending else { return }
-                if let p = b.themeCustom { ThemeStore.shared.custom = p }
-                if let t = b.themePreset { ThemeStore.shared.preset = t }
-                onRestore(b.conn)
-                ok = true
-                message = "已恢复，正在连接路由器"
+            Button("恢复（会覆盖现在的）", role: .destructive) {
+                if let p = pending { Task { await restore(p) } }
                 pending = nil
             }
+        } message: {
+            Text(pendingInfo)
         }
     }
 
-    private var confirmTitle: String {
-        guard let b = pending else { return "" }
-        return "用备份里的设置覆盖现在的？\n服务器：\(b.conn.host)"
-    }
-
-    private func row(_ title: String, symbol: String, color: Color) -> some View {
+    private func row(_ title: String, sub: String?, symbol: String, color: Color) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 26)
-            Text(title).font(.subheadline.weight(.semibold))
+            Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(color).frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                if let sub { Text(sub).font(.caption).foregroundStyle(.secondary) }
+            }
             Spacer()
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
+    }
+
+    private static func stamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmm"
+        return f.string(from: Date())
+    }
+
+    // MARK: - 导出
+
+    private func exportAll() async {
+        busy = true
+        message = "正在从路由器读取…"
+        defer { busy = false }
+        do {
+            let raw = try await api.call("backup.export", [:], timeout: 40)
+            let router = try JSONSerialization.jsonObject(with: raw)
+            let theme = ThemeStore.shared
+            let appPart = SettingsBackup(conn: current, themePreset: theme.preset, themeCustom: theme.custom)
+            let appObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(appPart))
+            let all: [String: Any] = ["kind": "routerkeeper-full", "version": 1, "app": appObj, "router": router]
+            let data = try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys])
+            exportDoc = BackupFile(data: data)
+            message = nil
+            exporting = true
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
+
+    // MARK: - 恢复
+
+    private func readBackup(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["kind"] as? String == "routerkeeper-full" else {
+            ok = false
+            message = "这不是路由管家的备份文件"
+            return
+        }
+        let r = obj["router"] as? [String: Any] ?? [:]
+        let rules = ((r["rules"] as? [String: Any])?["rules"] as? [Any])?.count ?? 0
+        let scripts = (r["scripts"] as? [Any])?.count ?? 0
+        let hooks = ((r["channels"] as? [String: Any])?["webhooks"] as? [Any])?.count ?? 0
+        pendingInfo = "备份时间：\(r["created"] as? String ?? "?")\n\(rules) 条规则 · \(hooks) 个 Webhook · \(scripts) 个脚本"
+        pending = obj
+    }
+
+    private func restore(_ obj: [String: Any]) async {
+        busy = true
+        defer { busy = false }
+        // 1. App 这边：连接设置和主题
+        if let appObj = obj["app"],
+           let d = try? JSONSerialization.data(withJSONObject: appObj),
+           let b = try? JSONDecoder().decode(SettingsBackup.self, from: d) {
+            if let p = b.themeCustom { ThemeStore.shared.custom = p }
+            if let t = b.themePreset { ThemeStore.shared.preset = t }
+            if b.conn != api.settings {
+                message = "已恢复连接设置，正在连接路由器…"
+                onRestore(b.conn)
+                for _ in 0..<40 where !api.isConnected {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+        }
+        // 2. 路由器这边：走内网
+        guard let router = obj["router"] else { return }
+        message = "正在恢复路由器上的内容…"
+        do {
+            let r = try await api.lan("backup.import", ["backup": router], as: MsgResp.self, timeout: 60)
+            ok = true
+            message = r.msg
+        } catch {
+            ok = false
+            message = "连接设置已恢复，路由器上的内容没恢复：\(error.localizedDescription)。回家连上 Wi-Fi 再恢复一次。"
+        }
     }
 }

@@ -1,5 +1,46 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
+
+// MARK: - 点一下刷新、刷新间隔设置
+
+/// 点小组件就刷新：执行完系统会马上重新取一次数据
+struct RefreshCookerIntent: AppIntent {
+    static var title: LocalizedStringResource = "刷新电饭锅"
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult { .result() }
+}
+
+enum RefreshEvery: String, AppEnum {
+    case m5, m10, m15, m30, m60
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "刷新间隔"
+    static var caseDisplayRepresentations: [RefreshEvery: DisplayRepresentation] = [
+        .m5: "5 分钟", .m10: "10 分钟", .m15: "15 分钟", .m30: "30 分钟", .m60: "1 小时",
+    ]
+
+    var minutes: Double {
+        switch self {
+        case .m5: return 5
+        case .m10: return 10
+        case .m15: return 15
+        case .m30: return 30
+        case .m60: return 60
+        }
+    }
+}
+
+/// 长按小组件 →「编辑小组件」里能改
+struct CookerConfigIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "电饭锅"
+    static var description = IntentDescription("设置自动刷新的间隔。点小组件随时手动刷新。")
+
+    @Parameter(title: "煮饭、预约时多久刷新", default: .m5)
+    var busyEvery: RefreshEvery
+
+    @Parameter(title: "其它时候多久刷新", default: .m30)
+    var idleEvery: RefreshEvery
+}
 
 // MARK: - 数据
 
@@ -21,24 +62,23 @@ struct CookerEntry: TimelineEntry {
         since: Date().addingTimeInterval(-1380), stale: false, note: nil)
 }
 
-struct CookerProvider: TimelineProvider {
+struct CookerProvider: AppIntentTimelineProvider {
     private let cacheKey = "cookerWidgetCache"
 
     func placeholder(in context: Context) -> CookerEntry { .placeholder }
 
-    func getSnapshot(in context: Context, completion: @escaping (CookerEntry) -> Void) {
-        if context.isPreview { completion(.placeholder); return }
-        Task { completion(await fetch()) }
+    func snapshot(for configuration: CookerConfigIntent, in context: Context) async -> CookerEntry {
+        if context.isPreview { return .placeholder }
+        return await fetch()
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<CookerEntry>) -> Void) {
-        Task {
-            let e = await fetch()
-            // 煮饭中 / 预约中刷新勤一点；其它时候半小时（系统会按电量再调）
-            let busy = e.status?.code == 2 || e.status?.code == 5
-            let mins: Double = e.note != nil ? 30 : (e.stale ? 10 : (busy ? 5 : 30))
-            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60))))
-        }
+    func timeline(for configuration: CookerConfigIntent, in context: Context) async -> Timeline<CookerEntry> {
+        let e = await fetch()
+        // 煮饭中 / 预约中用「煮饭时」的间隔，其它时候用「其它时候」的间隔（系统按电量可能再往后推）
+        let busy = e.status?.code == 2 || e.status?.code == 5
+        var mins = busy ? configuration.busyEvery.minutes : configuration.idleEvery.minutes
+        if e.stale { mins = min(mins, 10) }
+        return Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60)))
     }
 
     private func fetch() async -> CookerEntry {
@@ -164,6 +204,7 @@ struct CookerSmallView: View {
     var body: some View {
         CookerMainBlock(e: e)
             .padding(15)
+            .tapToRefresh()
             .containerBackground(for: .widget) { CookerBackground(look: Look(e)) }
     }
 }
@@ -186,6 +227,7 @@ struct CookerMediumView: View {
             .foregroundStyle(.white)
         }
         .padding(15)
+        .tapToRefresh()
         .containerBackground(for: .widget) { CookerBackground(look: Look(e)) }
     }
 
@@ -238,6 +280,7 @@ struct CookerAccessoryView: View {
                     Text(short).font(.system(size: 11, weight: .bold)).minimumScaleFactor(0.7)
                 }
             }
+            .tapToRefresh()
             .containerBackground(for: .widget) { Color.clear }
         default:
             VStack(alignment: .leading, spacing: 1) {
@@ -249,6 +292,7 @@ struct CookerAccessoryView: View {
                 detailLine(e).font(.subheadline)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .tapToRefresh()
             .containerBackground(for: .widget) { Color.clear }
         }
     }
@@ -279,11 +323,11 @@ struct CookerWidgetView: View {
 struct CookerWidget: Widget {
     static let kind = "CookerWidget"
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: CookerProvider()) { e in
+        AppIntentConfiguration(kind: Self.kind, intent: CookerConfigIntent.self, provider: CookerProvider()) { e in
             CookerWidgetView(e: e)
         }
         .configurationDisplayName("电饭锅")
-        .description("看电饭锅在煮饭、保温还是空闲，今天每顿煮了没。")
+        .description("看电饭锅在煮饭、保温还是空闲，今天每顿煮了没。点一下刷新。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
         .contentMarginsDisabled()
     }
@@ -292,4 +336,14 @@ struct CookerWidget: Widget {
 @main
 struct RouterKeeperWidgets: WidgetBundle {
     var body: some Widget { CookerWidget() }
+}
+
+extension View {
+    /// 整块都是按钮：点一下就刷新（不打开 App）
+    func tapToRefresh() -> some View {
+        Button(intent: RefreshCookerIntent()) {
+            self.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 }

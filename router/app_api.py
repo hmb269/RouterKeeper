@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.4"
+VERSION = "2.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1295,7 +1295,7 @@ LAN_PORT = 8089
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
-LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub"}
+LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -2457,6 +2457,128 @@ def cooker_periods_save(data):
     return _cooker_settings_out(ck, new)
 
 
+# ============================================================
+# 全部备份 / 恢复:自动化规则、推送渠道、脚本(含代码)、云端兜底、脚本参数、电饭锅设置
+# ============================================================
+
+def backup_export(data):
+    scripts = []
+    for m in _scripts():
+        code = _read(os.path.join(SCRIPTS_DIR, m["id"] + ".py"))
+        scripts.append({"meta": m, "code": code})
+    settings = {}
+    for g in SCRIPT_SETTINGS:
+        src = _read(g["file"]) if os.path.exists(g["file"]) else ""
+        vals = {}
+        for it in g["items"]:
+            m = _assign_re(it["var"]).search(src)
+            v = _parse_rhs(m.group(2))[0] if m else None
+            if v is not None:
+                vals[it["var"]] = v
+        if vals:
+            settings[g["file"]] = vals
+    cooker = None
+    try:
+        ck, path = _cooker_file()
+        src = _read(path)
+        vals = {p["var"]: p["value"] for p in _script_params(src, use_block=False) if p["var"] in COOKER_PARAMS}
+        cooker = {"params": vals, "periods": _cooker_settings_out(ck, src)["periods"]}
+    except Exception:
+        pass
+    return {
+        "kind": "routerkeeper-backup",
+        "version": 1,
+        "router_version": VERSION,
+        "created": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+        "rules": _read_json(RULES_FILE, {"rules": []}),
+        "channels": _read_json(CHANNELS_FILE, {}),
+        "cloud": _read_json(CLOUD_FILE, {}),
+        "scripts": scripts,
+        "script_settings": settings,
+        "cooker": cooker,
+    }
+
+
+def backup_import(data):
+    b = data.get("backup") or {}
+    if b.get("kind") != "routerkeeper-backup":
+        raise ApiError("这不是路由管家的备份文件")
+    rules = b.get("rules") or {"rules": []}
+    channels = b.get("channels") or {}
+    cloud = b.get("cloud") or {}
+    if not isinstance(rules.get("rules", []), list) or not isinstance(channels, dict) or not isinstance(cloud, dict):
+        raise ApiError("备份文件内容不对")
+    scripts = []
+    for x in b.get("scripts") or []:
+        meta, code = dict(x.get("meta") or {}), str(x.get("code") or "")
+        sid = str(meta.get("id") or "")
+        if not re.match(r"^sc_[0-9a-f]{8}$", sid):
+            raise ApiError(f"脚本编号不对:{sid[:20]}")
+        try:
+            _check_code(code)
+        except ApiError as e:
+            raise ApiError(f"脚本「{meta.get('name', sid)}」{e}")
+        scripts.append((meta, code))
+
+    # 先把现在的全部存一份,恢复错了还能找回来
+    snap = os.path.join(BACKUP_DIR, f"before-restore-{datetime.now():%Y%m%d%H%M%S}")
+    os.makedirs(snap, exist_ok=True)
+    for f in (RULES_FILE, CHANNELS_FILE, CLOUD_FILE, SCRIPTS_FILE):
+        if os.path.exists(f):
+            shutil.copy2(f, snap)
+    if os.path.isdir(SCRIPTS_DIR):
+        for f in os.listdir(SCRIPTS_DIR):
+            if f.startswith("sc_") and f.endswith(".py"):
+                shutil.copy2(os.path.join(SCRIPTS_DIR, f), snap)
+
+    with _file_lock:
+        _write_json(RULES_FILE, rules)
+        _write_json(CHANNELS_FILE, channels)
+        _write_json(CLOUD_FILE, cloud)
+        os.makedirs(SCRIPTS_DIR, exist_ok=True)
+        keep = {m["id"] for m, _ in scripts}
+        for f in os.listdir(SCRIPTS_DIR):
+            if f.startswith("sc_") and f.endswith(".py") and f[:-3] not in keep:
+                os.remove(os.path.join(SCRIPTS_DIR, f))          # 已经备份在 snap 里
+        for meta, code in scripts:
+            with open(os.path.join(SCRIPTS_DIR, meta["id"] + ".py"), "w", encoding="utf-8") as f:
+                f.write(code)
+        _write_json(SCRIPTS_FILE, {"scripts": [m for m, _ in scripts]})
+    _ensure_script_files()
+    _register_scripts()
+    cloud_dirty()
+
+    notes = []
+    for path, vals in (b.get("script_settings") or {}).items():
+        cur_src = _read(path) if os.path.exists(path) else ""
+        for var, v in (vals or {}).items():
+            m = _assign_re(var).search(cur_src)
+            if m and _parse_rhs(m.group(2))[0] == v:
+                continue                                  # 没变就不动文件
+            try:
+                settings_save({"file": path, "var": var, "value": v})
+            except Exception as e:
+                notes.append(f"{os.path.basename(path)} {var}: {e}")
+    ck = b.get("cooker") or {}
+    if ck:
+        try:
+            ck_mod, cpath = _cooker_file()
+            if ck.get("periods") and ck["periods"] != _cooker_settings_out(ck_mod, _read(cpath))["periods"]:
+                cooker_periods_save({"periods": ck["periods"]})
+            _, cpath = _cooker_file()
+            cur = {p["var"]: p["value"] for p in _script_params(_read(cpath), use_block=False)}
+            for var, v in (ck.get("params") or {}).items():
+                if cur.get(var) != v:
+                    cooker_param_save({"var": var, "value": v})
+        except Exception as e:
+            notes.append(f"电饭锅设置: {e}")
+    msg = f"已恢复 {len(rules.get('rules', []))} 条规则、{len(channels.get('webhooks', []))} 个 Webhook、{len(scripts)} 个脚本"
+    if notes:
+        msg += "。部分没恢复:" + ";".join(notes)[:300]
+    log(f"从备份恢复({b.get('created', '?')}),恢复前的文件在 {snap}")
+    return {"msg": msg}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -2491,6 +2613,8 @@ ACTIONS = {
     "system.update": system_update,
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
+    "backup.export": backup_export,
+    "backup.import": backup_import,
     "cooker.check": cooker_check,
     "cooker.settings": cooker_settings,
     "cooker.param_save": cooker_param_save,
