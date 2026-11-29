@@ -25,6 +25,7 @@ struct CookerSettingsView: View {
     @State private var ok = true
     @State private var widgetDiag: String? = WidgetDiag.load()
     @State private var prefs = WidgetPrefs.load()
+    @State private var albumOK = AlbumShare.exists
 
     struct EditablePeriod: Identifiable, Hashable {
         let id = UUID()
@@ -107,6 +108,15 @@ struct CookerSettingsView: View {
                 }
 
                 Section {
+                    Button {
+                        Task { await enableWidget() }
+                    } label: {
+                        HStack {
+                            Label(albumOK ? "小组件已开启" : "开启小组件（需要相册权限）",
+                                  systemImage: albumOK ? "checkmark.circle.fill" : "rectangle.stack.badge.plus")
+                            Spacer()
+                        }
+                    }
                     Picker("煮饭、预约时多久刷新", selection: Binding(get: { prefs.busyMin }, set: { prefs.busyMin = $0; savePrefs() })) {
                         ForEach(WidgetPrefs.options, id: \.self) { m in Text(m == 60 ? "1 小时" : "\(m) 分钟").tag(m) }
                     }
@@ -128,7 +138,7 @@ struct CookerSettingsView: View {
                 } header: {
                     Text("小组件")
                 } footer: {
-                    Text("点小组件随时手动刷新。iOS 会限制每天自动刷新的次数，实际可能比设的晚一点。上面灰色那行是小组件最近一次取数据的结果，小组件不对劲时截图发给 Claude。")
+                    Text("小组件读不到 App 里的设置时，点「开启小组件」：会建一个名字是乱码的空相簿用来传设置（加密过，别删）。点小组件随时手动刷新。iOS 会限制每天自动刷新的次数，实际可能比设的晚一点。上面灰色那行是小组件最近一次取数据的结果，小组件不对劲时截图发给 Claude。")
                 }
 
                 if let message {
@@ -226,7 +236,24 @@ struct CookerSettingsView: View {
 
     private func savePrefs() {
         prefs.save()
-        WidgetCenter.shared.reloadAllTimelines()
+        let conn = api.settings, p = prefs
+        Task {
+            try? await AlbumShare.write(conn: conn, prefs: p, ask: false)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func enableWidget() async {
+        do {
+            try await AlbumShare.write(conn: api.settings, prefs: prefs, ask: true)
+            albumOK = AlbumShare.exists
+            WidgetCenter.shared.reloadAllTimelines()
+            ok = true
+            message = "小组件已经能读到设置了，过几秒就会显示电饭锅状态"
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
     }
 
     private func hm(_ s: String) -> Date {

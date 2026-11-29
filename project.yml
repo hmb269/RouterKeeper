@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "4.1"
+    MARKETING_VERSION: "4.2"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -30,6 +30,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocalNetworkUsageDescription: 在家里 Wi-Fi 下直接连路由器，用来新建和修改脚本
+        NSPhotoLibraryUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件
+        NSPhotoLibraryAddUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
@@ -55,6 +57,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSPhotoLibraryUsageDescription: 读取路由管家建的相簿里的设置
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hmb269.routerkeeper.widget

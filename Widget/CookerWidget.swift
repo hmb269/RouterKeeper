@@ -87,7 +87,8 @@ struct CookerProvider: TimelineProvider {
         guard let s = SharedConn.load(), !s.host.isEmpty, !s.token.isEmpty else {
             WidgetDiag.save(ok: false, msg: "读不到连接设置（\(SharedStore.channels)）")
             return CookerEntry(date: Date(), status: nil, since: nil, stale: false,
-                               note: "读不到 App 的设置\n\(SharedStore.channels)")
+                               note: AlbumShare.authorized ? "读不到 App 的设置，打开路由管家一次"
+                                   : "打开路由管家 → 电饭锅设置 → 开启小组件")
         }
         do {
             let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s, timeout: 9)

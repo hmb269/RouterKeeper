@@ -44,7 +44,7 @@ struct ConnSettings: Codable, Equatable {
 /// App Group → 共享钥匙串 → 命名剪贴板（加密，同一签名下的 App 和小组件共用）
 enum SharedStore {
     static let groupID = "group.com.hmb269.routerkeeper"
-    private static let secret = SymmetricKey(data: SHA256.hash(data: Data("路由管家·小组件·共享连接设置·v1".utf8)))
+    static let secret = SymmetricKey(data: SHA256.hash(data: Data("路由管家·小组件·共享连接设置·v1".utf8)))
 
     private static var groupDefaults: UserDefaults? {
         guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) != nil else { return nil }
@@ -157,16 +157,25 @@ enum SharedConn {
     static var lastSource = "无"
 
     static func publish(_ s: ConnSettings) {
+        publish(s, prefs: WidgetPrefs.load())
+    }
+
+    static func publish(_ s: ConnSettings, prefs: WidgetPrefs) {
         if let d = try? JSONEncoder().encode(s) { SharedStore.put(d, key: "conn") }
+        Task { try? await AlbumShare.write(conn: s, prefs: prefs, ask: false) }
     }
 
     static func load() -> ConnSettings? {
-        guard let (d, src) = SharedStore.get("conn"), let s = try? JSONDecoder().decode(ConnSettings.self, from: d) else {
-            lastSource = "无"
-            return nil
+        if let (d, src) = SharedStore.get("conn"), let s = try? JSONDecoder().decode(ConnSettings.self, from: d) {
+            lastSource = src
+            return s
         }
-        lastSource = src
-        return s
+        if let (s, _) = AlbumShare.read() {
+            lastSource = "相簿"
+            return s
+        }
+        lastSource = "无"
+        return nil
     }
 }
 
@@ -178,11 +187,16 @@ struct WidgetPrefs: Codable, Equatable {
 
     static func load() -> WidgetPrefs {
         if let (d, _) = SharedStore.get("widgetPrefs"), let p = try? JSONDecoder().decode(WidgetPrefs.self, from: d) { return p }
+        if let d = UserDefaults.standard.data(forKey: "widgetPrefs"), let p = try? JSONDecoder().decode(WidgetPrefs.self, from: d) { return p }
+        if let (_, p) = AlbumShare.read() { return p }
         return WidgetPrefs()
     }
 
     func save() {
-        if let d = try? JSONEncoder().encode(self) { SharedStore.put(d, key: "widgetPrefs") }
+        if let d = try? JSONEncoder().encode(self) {
+            SharedStore.put(d, key: "widgetPrefs")
+            UserDefaults.standard.set(d, forKey: "widgetPrefs")
+        }
     }
 }
 
