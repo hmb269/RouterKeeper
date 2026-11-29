@@ -59,8 +59,8 @@ struct WidgetBG: Identifiable, Hashable {
     }
 
     static let all: [WidgetBG] = [
-        WidgetBG(id: "system", name: "跟随系统", kind: .system, dark: true, top: 0x1C1C1E, bottom: 0x1C1C1E),
-        WidgetBG(id: "dark", name: "深色", kind: .flat, dark: true, top: 0x1C1C1E, bottom: 0x1C1C1E),
+        WidgetBG(id: "system", name: "跟随系统", kind: .system, dark: true, top: 0x1C1C1C, bottom: 0x1C1C1C),
+        WidgetBG(id: "dark", name: "深色", kind: .flat, dark: true, top: 0x1C1C1C, bottom: 0x1C1C1C),
         WidgetBG(id: "white", name: "白色", kind: .flat, dark: false, top: 0xFFFFFF, bottom: 0xFFFFFF),
         WidgetBG(id: "glow", name: "光晕", kind: .glow, dark: true, top: 0x1A1B21, bottom: 0x06070B),
         WidgetBG(id: "vivid", name: "亮彩", kind: .vivid, dark: true, top: 0, bottom: 0),

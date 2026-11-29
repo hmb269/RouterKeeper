@@ -156,7 +156,7 @@ private struct Skin {
 }
 
 private let systemBG = Color(UIColor { t in
-    t.userInterfaceStyle == .dark ? UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 1) : .white
+    t.userInterfaceStyle == .dark ? UIColor(red: 28 / 255, green: 28 / 255, blue: 28 / 255, alpha: 1) : .white
 })
 
 struct CookerBackground: View {
@@ -190,6 +190,16 @@ struct CookerBackground: View {
             .foregroundStyle(tint.opacity(opacity))
             .rotationEffect(.degrees(-14))
             .offset(x: 58, y: 44)
+    }
+}
+
+extension View {
+    /// 和「阿波」的小组件一样：内容自己画一层底色，再交给系统当容器底色。
+    /// 只设 containerBackground 的话，iOS 会把深色底提亮成灰色，跟阿波的纯黑对不上
+    fileprivate func cookerBackground(_ skin: Skin) -> some View {
+        self
+            .background(CookerBackground(skin: skin))
+            .containerBackground(for: .widget) { CookerBackground(skin: skin) }
     }
 }
 
@@ -262,11 +272,12 @@ private struct HeaderRow: View {
     let e: CookerEntry
     let skin: Skin
     var body: some View {
-        HStack(spacing: 7) {
-            IconChip(skin: skin)
+        HStack(spacing: 6) {
+            Image(systemName: skin.icon)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(skin.bg.kind == .vivid ? .white : skin.key)
             Text(e.status?.name ?? "电饭锅")
-                .font(.system(size: 12, weight: .semibold))
-                .opacity(skin.dim + 0.2)
+                .font(.system(size: 13, weight: .bold))
             Spacer(minLength: 2)
             if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 10)).opacity(0.7) }
             Text(e.date, style: .time)
@@ -427,9 +438,9 @@ struct CookerSmallView: View {
             }
         }
         .foregroundStyle(skin.fg)
-        .padding(16)
+        .padding(14)
         .tapToRefresh()
-        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+        .cookerBackground(skin)
     }
 }
 
@@ -478,9 +489,9 @@ struct CookerMediumView: View {
             }
         }
         .foregroundStyle(skin.fg)
-        .padding(16)
+        .padding(14)
         .tapToRefresh()
-        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+        .cookerBackground(skin)
     }
 }
 
@@ -519,9 +530,9 @@ struct CookerLargeView: View {
             .opacity(skin.dim + 0.1)
         }
         .foregroundStyle(skin.fg)
-        .padding(18)
+        .padding(14)
         .tapToRefresh()
-        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+        .cookerBackground(skin)
     }
 
     private func todayText(_ e: CookerEntry) -> String {
@@ -611,9 +622,9 @@ struct CookerRingView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(skin.fg)
-        .padding(16)
+        .padding(14)
         .tapToRefresh()
-        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+        .cookerBackground(skin)
     }
 }
 
@@ -661,9 +672,9 @@ struct CookerMealsView: View {
             }
         }
         .foregroundStyle(skin.fg)
-        .padding(16)
+        .padding(14)
         .tapToRefresh()
-        .containerBackground(for: .widget) { CookerBackground(skin: skin) }
+        .cookerBackground(skin)
     }
 
     private func cookedCount(_ meals: [CookerMeal]) -> String {
