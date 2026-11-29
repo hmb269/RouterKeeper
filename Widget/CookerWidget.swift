@@ -209,16 +209,14 @@ private func art(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> CookerArt? {
     let st = e.status
     let online = st?.online ?? false
     let mood: CookerArt.Mood = !online ? .idle : (st?.code == 2 ? .cook : st?.code == 3 ? .warm : st?.code == 5 ? .pre : .idle)
-    var screen = "--:--"
-    if !online { screen = st == nil ? "--:--" : "离线" }
-    else if st?.code == 3 { screen = "保温" }
-    else if st?.code == 5 {
-        if let d = st?.doneAt {
-            let f = DateFormatter(); f.dateFormat = "HH:mm"
-            screen = f.string(from: Date(timeIntervalSince1970: d))
-        } else { screen = "预约" }
-    }
-    return CookerArt(style: style, mood: mood, accent: skin.accent.color, since: e.since, screen: screen,
+    // 锅上的小屏幕显示状态（计时、时间放在右边的文字里）
+    var screen = "空闲"
+    if st == nil { screen = "--" }
+    else if !online { screen = "离线" }
+    else if st?.code == 2 { screen = "煮饭中" }
+    else if st?.code == 3 { screen = "保温中" }
+    else if st?.code == 5 { screen = "预约中" }
+    return CookerArt(style: style, mood: mood, accent: skin.accent.color, since: nil, screen: screen,
                      size: size, steam: skin.isDark ? .white : Color(white: 0.55))
 }
 
@@ -410,6 +408,27 @@ private struct MealCard: View {
     }
 }
 
+private struct MealCardBody: View {
+    let m: CookerMeal
+    let skin: Skin
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(m.name).font(.system(size: 15, weight: .bold))
+                Spacer()
+                MealNode(m: m, skin: skin, size: 16)
+            }
+            Text(m.from + "–" + m.to)
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .opacity(skin.dim)
+            Text(mealStatus(m))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+        }
+    }
+}
+
 /// 圆环：三段弧分别是早 / 午 / 晚
 private struct MealRing: View {
     let meals: [CookerMeal]
@@ -434,6 +453,118 @@ private struct MealRing: View {
     }
 }
 
+// MARK: 玻璃卡片（中号、大号右边那块）
+
+private struct GlassCard<Content: View>: View {
+    let skin: Skin
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        content()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(shape.fill(LinearGradient(
+                colors: skin.isDark ? [.white.opacity(0.13), .white.opacity(0.03)] : [.white.opacity(0.75), .white.opacity(0.35)],
+                startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(LinearGradient(
+                colors: skin.isDark ? [.white.opacity(0.35), .white.opacity(0.06), .white.opacity(0.15)]
+                                    : [.white.opacity(0.9), .black.opacity(0.04), .black.opacity(0.08)],
+                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.9))
+    }
+}
+
+/// 状态大字：上亮下暗的渐变
+private func gradientTitle(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> some View {
+    Text(headline(e))
+        .font(.system(size: size, weight: .heavy, design: .rounded))
+        .foregroundStyle(LinearGradient(colors: [skin.fg, skin.fg.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        .minimumScaleFactor(0.7)
+        .lineLimit(1)
+}
+
+/// 早 / 午 / 晚三根细条
+private struct MealBars: View {
+    let meals: [CookerMeal]
+    let skin: Skin
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(meals, id: \.self) { m in
+                VStack(alignment: .leading, spacing: 5) {
+                    bar(m).frame(height: 5)
+                    HStack(spacing: 3) {
+                        Text(String(m.name.prefix(1))).font(.system(size: 10.5, weight: .bold))
+                            .opacity(m.cooked || m.stage == "now" ? 0.92 : skin.dim)
+                        Text(word(m)).font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(m.cooked || m.stage == "now" ? skin.key : skin.fg.opacity(skin.dim))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder private func bar(_ m: CookerMeal) -> some View {
+        if m.cooked {
+            Capsule().fill(LinearGradient(colors: [skin.key.opacity(0.6), skin.key], startPoint: .leading, endPoint: .trailing))
+        } else if m.stage == "now" {
+            Capsule().fill(skin.key.opacity(0.2)).overlay(Capsule().strokeBorder(skin.key.opacity(0.8), lineWidth: 1))
+        } else {
+            Capsule().fill(skin.fg.opacity(0.12))
+        }
+    }
+
+    private func word(_ m: CookerMeal) -> String {
+        if m.cooked { return "已煮" }
+        switch m.stage {
+        case "now": return "待煮"
+        case "past": return "没煮"
+        default: return "未到"
+        }
+    }
+}
+
+/// 中号、大号右边的玻璃卡片内容
+private struct StatusGlass: View {
+    let e: CookerEntry
+    let skin: Skin
+    var title: CGFloat = 30
+    var body: some View {
+        GlassCard(skin: skin) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Circle().fill(skin.key).frame(width: 6, height: 6)
+                    Text(e.status?.name ?? "电饭锅").font(.system(size: 11.5, weight: .bold)).opacity(0.8)
+                    Spacer(minLength: 2)
+                    if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 9)).opacity(0.6) }
+                    Text(e.date, style: .time).font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .monospacedDigit().opacity(skin.dim)
+                }
+                Spacer(minLength: 2)
+                gradientTitle(e, skin, size: title)
+                keyLine(e, size: 13)
+                    .foregroundStyle(skin.key)
+                    .lineLimit(e.status == nil ? 3 : 1).minimumScaleFactor(0.7)
+                    .padding(.top, 1)
+                if let st = e.status, st.code == 5, let d = precookDetail(st) {
+                    Text(d).font(.system(size: 10, weight: .medium)).opacity(skin.dim + 0.1)
+                        .lineLimit(1).minimumScaleFactor(0.8).padding(.top, 2)
+                }
+                Spacer(minLength: 6)
+                if let meals = e.status?.meals, !meals.isEmpty {
+                    MealBars(meals: meals, skin: skin)
+                }
+            }
+        }
+    }
+}
+
+/// 电饭锅后面一团主色光
+private func artGlow(_ skin: Skin) -> some View {
+    RadialGradient(colors: [skin.accent.color.opacity(skin.isDark ? 0.32 : 0.22), .clear],
+                   center: .center, startRadius: 0, endRadius: 95)
+}
+
 // MARK: 状态小组件
 
 struct CookerSmallView: View {
@@ -452,14 +583,14 @@ struct CookerSmallView: View {
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 0)
-                Text(headline(e))
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .minimumScaleFactor(0.7).lineLimit(1)
+                gradientTitle(e, skin, size: 25)
                 keyLine(e, size: 13)
                     .foregroundStyle(skin.key)
                     .lineLimit(e.status == nil ? 3 : 1).minimumScaleFactor(0.7)
             }
-            .overlay(alignment: .topTrailing) { pic.offset(x: 8, y: -4) }
+            .overlay(alignment: .topTrailing) {
+                pic.background(artGlow(skin).frame(width: 170, height: 170)).offset(x: 8, y: -4)
+            }
             .foregroundStyle(skin.fg)
             .padding(14)
             .tapToRefresh()
@@ -522,18 +653,11 @@ struct CookerMediumView: View {
     var body: some View {
         let skin = Skin(e, scheme: scheme)
         HStack(spacing: 12) {
-            if let pic = art(e, skin, size: 128) {
-                pic.padding(.leading, -4)
-                VStack(alignment: .leading, spacing: 0) {
-                    HeaderRow(e: e, skin: skin)
-                    Spacer(minLength: 4)
-                    StateBlock(e: e, skin: skin, big: 30)
-                    if let meals = e.status?.meals, !meals.isEmpty {
-                        Spacer(minLength: 6)
-                        MealDots(meals: meals, skin: skin)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let pic = art(e, skin, size: 132) {
+                pic
+                    .background(artGlow(skin).frame(width: 220, height: 220))
+                    .padding(.leading, -6)
+                StatusGlass(e: e, skin: skin)
             } else {
             VStack(alignment: .leading, spacing: 0) {
                 HeaderRow(e: e, skin: skin)
@@ -562,6 +686,38 @@ struct CookerLargeView: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let skin = Skin(e, scheme: scheme)
+        if let pic = art(e, skin, size: 150) {
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    pic.background(artGlow(skin).frame(width: 240, height: 240)).padding(.leading, -6)
+                    StatusGlass(e: e, skin: skin, title: 34)
+                }
+                .frame(height: 150)
+                if let meals = e.status?.meals, !meals.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(meals, id: \.self) { m in
+                            GlassCard(skin: skin) { MealCardBody(m: m, skin: skin) }
+                        }
+                    }
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 11, weight: .semibold))
+                    Text(todayText(e)).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Spacer()
+                    Text("点一下刷新").font(.system(size: 10, weight: .medium))
+                }
+                .opacity(skin.dim + 0.1)
+            }
+            .foregroundStyle(skin.fg)
+            .padding(14)
+            .tapToRefresh()
+            .cookerBackground(skin)
+        } else {
+            plainLarge(skin)
+        }
+    }
+
+    private func plainLarge(_ skin: Skin) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HeaderRow(e: e, skin: skin)
             Spacer(minLength: 10)
