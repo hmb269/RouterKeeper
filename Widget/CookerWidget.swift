@@ -180,7 +180,10 @@ private func precookDetail(_ st: CookerStatus) -> String? {
                 Text("煮好").font(.system(size: size - 3, weight: .semibold))
             }
         } else if st.code == 5 {
-            Text("已预约").font(.system(size: size, weight: .semibold))
+            // 路由器端没给出时间戳时，用预约说明括号前那段：「今天 17:40 煮好」
+            let head = (st.precook ?? "").split(whereSeparator: { $0 == "(" || $0 == "（" }).first.map(String.init) ?? ""
+            Text(head.isEmpty ? "已预约" : head.replacingOccurrences(of: "今天 ", with: ""))
+                .font(.system(size: size, weight: .semibold))
         } else {
             Text(st.today.isEmpty ? "今天还没煮" : "今天煮过 " + st.today.suffix(2).joined(separator: " · "))
                 .font(.system(size: size - 2, weight: .semibold))
