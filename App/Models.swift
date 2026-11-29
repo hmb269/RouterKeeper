@@ -81,12 +81,13 @@ struct Rule: Codable, Identifiable, Hashable {
     var notifyResult: Bool = true
     var cloud: Bool = false
     var cloudDelay: Int = 5
+    var cookerTo: String = ""        // 电饭锅检查：提醒推给谁（空 = 电饭锅自己的默认）
     var lastRun: String?
     var lastOk: Bool?
     var lastMsg: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, lastRun, lastOk, lastMsg
+        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, lastRun, lastOk, lastMsg
     }
 }
 
@@ -107,6 +108,7 @@ extension Rule {
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
         channels = try c.decodeIfPresent([String].self, forKey: .channels) ?? []
         notifyResult = try c.decodeIfPresent(Bool.self, forKey: .notifyResult) ?? true
+        cookerTo = try c.decodeIfPresent(String.self, forKey: .cookerTo) ?? ""
         cloud = try c.decodeIfPresent(Bool.self, forKey: .cloud) ?? false
         cloudDelay = try c.decodeIfPresent(Int.self, forKey: .cloudDelay) ?? 5
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
@@ -143,6 +145,28 @@ struct TasksResp: Decodable { var tasks: [TaskItem] }
 struct ChannelsResp: Decodable { var channels: [Channel]; var kinds: [String: String] }
 struct ChannelResp: Decodable { var channel: Channel }
 struct RulesResp: Decodable { var rules: [Rule] }
+
+// MARK: - 电饭锅（只读）
+
+struct CookerMeal: Decodable, Hashable {
+    var name: String
+    var from: String
+    var to: String
+    var cooked: Bool
+    var stage: String      // past / now / later
+}
+
+struct CookerStatus: Decodable {
+    var name: String
+    var online: Bool
+    var error: String?
+    var state: String
+    var code: Int?
+    var sinceSec: Int?
+    var precook: String?
+    var meals: [CookerMeal]
+    var today: [String]
+}
 struct RuleResp: Decodable { var rule: Rule }
 struct MsgResp: Decodable { var msg: String }
 struct TestResp: Decodable { var results: [SendResult] }

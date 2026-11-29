@@ -89,6 +89,10 @@ struct RulesView: View {
 
     /// 规则到点做什么：(图标, 颜色, 文字)
     private func actionInfo(_ r: Rule) -> RuleAction {
+        if r.action == "cooker" {
+            return RuleAction(symbol: "fork.knife", color: .orange,
+                              text: "检查这顿煮了没" + (r.cookerTo.isEmpty ? "" : "，提醒 " + r.cookerTo))
+        }
         if r.action == "task" {
             let t = tasks.first(where: { $0.name == r.task })
             let name = t?.displayName ?? r.task
@@ -541,6 +545,7 @@ struct RuleEditor: View {
                     Picker("动作", selection: $rule.action) {
                         Text("发送消息").tag("message")
                         Text("运行任务").tag("task")
+                        Text("电饭锅").tag("cooker")
                     }
                     .pickerStyle(.segmented)
 
@@ -560,6 +565,12 @@ struct RuleEditor: View {
                                     .buttonStyle(.bordered)
                             }
                         }
+                    } else if rule.action == "cooker" {
+                        Picker("提醒发给", selection: $rule.cookerTo) {
+                            Text("电饭锅默认").tag("")
+                            Text("全部").tag("全部")
+                            ForEach(wecomNames, id: \.self) { n in Text(n).tag(n) }
+                        }
                     } else {
                         Picker("任务", selection: $rule.task) {
                             Text("请选择").tag("")
@@ -570,7 +581,9 @@ struct RuleEditor: View {
                 } header: {
                     Text("做什么")
                 } footer: {
-                    if rule.action == "task" {
+                    if rule.action == "cooker" {
+                        Text("到点检查这一顿（早餐 / 午饭 / 晚饭）有没有煮：没煮就推送提醒，煮了或正在煮就不打扰。只读，不会控制电饭锅。时间要设在某一顿的时段里，比如午饭设 11:00。")
+                    } else if rule.action == "task" {
                         Text("任务自己会推送的内容（比如脚本里的 push、Emby 保活的企业微信通知）照常发到它自己设置的渠道，这里不用管。")
                     }
                 }
@@ -589,7 +602,7 @@ struct RuleEditor: View {
                     }
                 }
 
-                if rule.action == "message" || rule.notifyResult || rule.cloud {
+                if rule.action == "message" || (rule.action == "task" && (rule.notifyResult || rule.cloud)) {
                 Section {
                     if channels.isEmpty {
                         HStack {
@@ -685,6 +698,11 @@ struct RuleEditor: View {
 
     private var preset: String {
         WeekdayChips.preset(rule.days)
+    }
+
+    /// 企业微信应用的名字（电饭锅只能推企业微信应用）
+    private var wecomNames: [String] {
+        channels.filter { $0.id.hasPrefix("wecom:") }.map { String($0.id.dropFirst(6)) }
     }
 
     private func applyPreset(_ p: String) {

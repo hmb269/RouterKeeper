@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.2"
+VERSION = "2.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -452,8 +452,8 @@ def _clean_rule(r):
     if not days:
         raise ApiError("至少选一天")
     action = str(r.get("action") or "message")
-    if action not in ("message", "task"):
-        raise ApiError("动作只能是发送消息或运行任务")
+    if action not in ("message", "task", "cooker"):
+        raise ApiError("动作只能是发送消息、运行任务或检查电饭锅")
     task = str(r.get("task") or "")
     if action == "task" and task not in tasks:
         raise ApiError(f"没有叫「{task}」的任务")
@@ -476,7 +476,8 @@ def _clean_rule(r):
         "task": task if action == "task" else "",
         "channels": channels,
         "notify_result": bool(r.get("notify_result", True)),
-        "cloud": bool(r.get("cloud", False)),
+        "cloud": bool(r.get("cloud", False)) and action != "cooker",   # 电饭锅检查云端替不了
+        "cooker_to": str(r.get("cooker_to") or "")[:40] if action == "cooker" else "",
         "cloud_delay": min(max(int(r.get("cloud_delay") or 5), 2), 60),
     }
 
@@ -565,6 +566,8 @@ def fire_rule(rule, how="定时"):
                 done = [r["id"] for r in res if r["ok"]]
                 if done:
                     cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", done)
+        elif rule["action"] == "cooker":
+            ok, msg = _cooker_check(rule.get("cooker_to") or "")
         else:
             ok, msg = _run_task_and_wait(rule, how, now)
     except Exception as e:
@@ -2266,6 +2269,84 @@ def proxy_set_sub(data):
     return {"msg": f"订阅已更换,共 {_count_nodes(f) or '?'} 个节点"}
 
 
+# ============================================================
+# 电饭锅(task_trigger 加载的 /root/speaker/cooker.py,只读)
+# ============================================================
+
+def _cooker_mod():
+    import sys
+    m = _g.get("_cooker") or sys.modules.get("cooker")
+    if not m or not hasattr(m, "command"):
+        raise ApiError("电饭锅模块没加载(task_trigger 里没启动 cooker.py)")
+    return m
+
+
+def _cooker_check(to=""):
+    """这顿煮了没:没煮就由 cooker.py 自己推送提醒。"""
+    r = _cooker_mod().command("check", "", to or "")
+    return bool(r.get("ok")), str(r.get("msg", ""))[:300]
+
+
+def cooker_status(data):
+    """只读查状态,不推送。默认用后台监控缓存的状态;refresh=true 时现读一次。"""
+    ck = _cooker_mod()
+    c = ck._get()
+    st = getattr(c, "state", None)
+    online, err = True, ""
+    if data.get("refresh") or st is None:
+        try:
+            st = c.read()
+        except Exception as e:
+            online, err = False, str(e)[:120]
+            st = getattr(c, "state", None)
+    names = getattr(ck, "STATE_CN", {})
+    out = {
+        "name": getattr(ck, "COOKER_NAME", "电饭锅"),
+        "online": online,
+        "error": err,
+        "state": names.get(st, str(st)) if st is not None else "未知",
+        "code": st if isinstance(st, int) else None,
+        "since_sec": None,
+        "precook": "",
+    }
+    running, warm, pre = getattr(ck, "RUNNING", 2), getattr(ck, "KEEP_WARM", 3), getattr(ck, "PRECOOK", 5)
+    if st in (running, warm) and getattr(c, "state", None) == st and getattr(c, "since", None):
+        out["since_sec"] = int(time.time() - c.since)
+    if st == pre:
+        try:
+            out["precook"] = c.precook_info() or ""
+        except Exception:
+            pass
+    # 今天每一顿煮了没
+    meals = []
+    now = datetime.now()
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    for p in getattr(ck, "PERIODS", []):
+        try:
+            name, t1, t2 = p[0], p[1], p[2]
+            a, b = day0 + ck._minutes(t1) * 60, day0 + ck._minutes(t2) * 60
+            cooked = bool(ck._cooked_between(a, b))
+            if a <= now.timestamp() < b and st in (running, warm):
+                cooked = True
+            stage = "past" if now.timestamp() >= b else ("now" if now.timestamp() >= a else "later")
+            meals.append({"name": str(name), "from": str(t1), "to": str(t2), "cooked": cooked, "stage": stage})
+        except Exception:
+            continue
+    out["meals"] = meals
+    # 今天煮过的时间
+    hist = _read_json(getattr(ck, "HISTORY_FILE", "/root/speaker/.cooker_history.json"), [])
+    out["today"] = [datetime.fromtimestamp(t).strftime("%H:%M") for t in hist
+                    if isinstance(t, (int, float)) and t >= day0][-10:]
+    return out
+
+
+def cooker_check(data):
+    ok, msg = _cooker_check(str(data.get("to") or ""))
+    if not ok:
+        raise ApiError(msg)
+    return {"msg": msg}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -2299,6 +2380,8 @@ ACTIONS = {
     "scripts.stop": scripts_stop,
     "system.update": system_update,
     "proxy.status": proxy_status,
+    "cooker.status": cooker_status,
+    "cooker.check": cooker_check,
     "proxy.test": proxy_test,
     "proxy.restart": proxy_restart,
     "proxy.update_sub": proxy_update_sub,
