@@ -449,6 +449,15 @@ struct BackupCard: View {
             }
             .buttonStyle(.plain)
             .disabled(busy)
+            // 用系统原生的文件选择器，并且「拷一份」进 App：
+            // SwiftUI 的 fileImporter 跟 fileExporter 放在一起时点文件会没反应
+            .sheet(isPresented: $importing) {
+                BackupPicker { url in
+                    importing = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { readBackup(url) }
+                }
+                .ignoresSafeArea()
+            }
 
             RowDivider()
 
@@ -505,10 +514,6 @@ struct BackupCard: View {
         .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .json,
                       defaultFilename: "路由管家备份-" + Self.stamp()) { r in
             if case .success = r { ok = true; message = "备份已保存" }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText]) { r in
-            guard case .success(let url) = r else { return }
-            readBackup(url)
         }
     }
 
@@ -625,5 +630,30 @@ struct BackupCard: View {
         }
         ok = false
         message = "连接设置已恢复，路由器上的内容没恢复：\(lastErr)。回家连上 Wi-Fi 再恢复一次。"
+    }
+}
+
+
+/// 选备份文件（原生 UIDocumentPicker，选中后拷一份到 App 里，iCloud 文件也会先下载）
+struct BackupPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data, .item], asCopy: true)
+        vc.allowsMultipleSelection = false
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        init(_ f: @escaping (URL) -> Void) { onPick = f }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let u = urls.first { onPick(u) }
+        }
     }
 }
