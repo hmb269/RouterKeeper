@@ -63,6 +63,11 @@ struct SettingsView: View {
                     PrimaryButton(title: "保存并重新连接", symbol: "arrow.triangle.2.circlepath") { saveAndConnect() }
                 }
 
+                BackupCard(current: api.settings) { restored in
+                    draft = restored
+                    saveAndConnect()
+                }
+
                 RouterUpdateCard(routerVersion: info?.version) { v in
                     Task {
                         // 等路由器重启完，再读一次版本
@@ -370,5 +375,109 @@ struct RouterUpdateCard: View {
             ok = false
             message = error.localizedDescription
         }
+    }
+}
+
+
+// MARK: - 备份 / 恢复连接设置（重装 App 后一键填回）
+
+struct SettingsBackup: Codable {
+    var v = 1
+    var conn: ConnSettings
+    var themePreset: String?
+    var themeCustom: Palette?
+
+    static let prefix = "路由管家设置:"
+
+    func encoded() -> String {
+        let d = (try? JSONEncoder().encode(self)) ?? Data()
+        return Self.prefix + d.base64EncodedString()
+    }
+
+    static func decode(_ text: String) -> SettingsBackup? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = t.range(of: prefix) { t = String(t[r.upperBound...]) }
+        t = t.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard let d = Data(base64Encoded: t) else { return nil }
+        return try? JSONDecoder().decode(SettingsBackup.self, from: d)
+    }
+}
+
+struct BackupCard: View {
+    let current: ConnSettings
+    let onRestore: (ConnSettings) -> Void
+
+    @State private var message: String?
+    @State private var ok = true
+    @State private var pending: SettingsBackup?
+
+    var body: some View {
+        CardSection(title: "备份连接设置",
+                    footer: "导出的内容包含 MQTT 密码和令牌，只存在自己的备忘录里，别发给别人。重装 App 后先复制它，再点「从剪贴板恢复」。") {
+            Button {
+                let theme = ThemeStore.shared
+                let b = SettingsBackup(conn: current, themePreset: theme.preset, themeCustom: theme.custom)
+                UIPasteboard.general.string = b.encoded()
+                ok = true
+                message = "已复制到剪贴板，去备忘录里粘贴保存"
+            } label: {
+                row("导出到剪贴板", symbol: "square.and.arrow.up", color: Theme.accent)
+            }
+            .buttonStyle(.plain)
+            .disabled(current.host.isEmpty)
+
+            RowDivider()
+
+            Button {
+                if let b = SettingsBackup.decode(UIPasteboard.general.string ?? "") {
+                    pending = b
+                } else {
+                    ok = false
+                    message = "剪贴板里没有路由管家的备份，先去备忘录复制那一整串"
+                }
+            } label: {
+                row("从剪贴板恢复", symbol: "square.and.arrow.down", color: Color(red: 0.45, green: 0.75, blue: 1.0))
+            }
+            .buttonStyle(.plain)
+
+            if let message {
+                RowDivider()
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(ok ? Theme.up : Theme.down)
+                    .padding(.vertical, 10)
+            }
+        }
+        .confirmationDialog(confirmTitle, isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), titleVisibility: .visible) {
+            Button("恢复并连接") {
+                guard let b = pending else { return }
+                if let p = b.themeCustom { ThemeStore.shared.custom = p }
+                if let t = b.themePreset { ThemeStore.shared.preset = t }
+                onRestore(b.conn)
+                ok = true
+                message = "已恢复，正在连接路由器"
+                pending = nil
+            }
+        }
+    }
+
+    private var confirmTitle: String {
+        guard let b = pending else { return "" }
+        return "用备份里的设置覆盖现在的？\n服务器：\(b.conn.host)"
+    }
+
+    private func row(_ title: String, symbol: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(color)
+                .frame(width: 26)
+            Text(title).font(.subheadline.weight(.semibold))
+            Spacer()
+        }
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 }
