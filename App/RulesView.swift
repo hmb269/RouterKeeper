@@ -711,6 +711,13 @@ struct RuleEditor: View {
         do {
             let saved = try await api.get("rules.save", ["rule": RouterAPI.object(rule)], as: RuleResp.self).rule
             onSaved(saved)
+            if saved.times.count < rule.times.count {
+                // 老版本路由器端只认一个时间
+                rule = saved
+                times = saved.times.map(dateFrom)
+                self.error = "只保存了 \(saved.times.first ?? "") 这一个时间：路由器端版本太旧，不支持多个时间。先去「设置 → 路由器端」点更新，再回来加时间。"
+                return
+            }
             dismiss()
         } catch {
             self.error = error.localizedDescription
