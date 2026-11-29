@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 struct CookerPeriod: Codable, Hashable {
     var name: String
@@ -22,6 +23,7 @@ struct CookerSettingsView: View {
     @State private var editing: ScriptParam?
     @State private var message: String?
     @State private var ok = true
+    @State private var widgetDiag: String? = WidgetDiag.load()
 
     struct EditablePeriod: Identifiable, Hashable {
         let id = UUID()
@@ -101,6 +103,25 @@ struct CookerSettingsView: View {
                     } footer: {
                         Text("改的是路由器上 cooker.py 的设置，马上生效，每次改之前都会备份。")
                     }
+                }
+
+                Section {
+                    Text(widgetDiag ?? "小组件还没刷新过")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Button {
+                        WidgetCenter.shared.reloadAllTimelines()
+                        Task {
+                            try? await Task.sleep(nanoseconds: 12_000_000_000)
+                            widgetDiag = WidgetDiag.load()
+                        }
+                    } label: {
+                        Label("让小组件马上刷新", systemImage: "arrow.clockwise")
+                    }
+                } header: {
+                    Text("小组件")
+                } footer: {
+                    Text("这里显示小组件最近一次取数据的结果。小组件一直空白或显示连不上时，把这一行截图发给 Claude。")
                 }
 
                 if let message {

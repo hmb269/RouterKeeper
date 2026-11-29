@@ -83,23 +83,26 @@ struct CookerProvider: AppIntentTimelineProvider {
 
     private func fetch() async -> CookerEntry {
         guard let s = SharedConn.load(), !s.host.isEmpty, !s.token.isEmpty else {
+            WidgetDiag.save(ok: false, msg: "读不到连接设置（App Group 和共享剪贴板都没拿到）")
             return CookerEntry(date: Date(), status: nil, since: nil, stale: false, note: "打开一次路由管家")
         }
         do {
-            let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s)
+            let st = try await RouterOneShot.get("cooker.status", as: CookerStatus.self, settings: s, timeout: 9)
             let since = st.sinceSec.map { Date().addingTimeInterval(-Double($0)) }
             if let d = try? JSONEncoder().encode(CachedStatus(status: st, since: since, at: Date())) {
                 UserDefaults.standard.set(d, forKey: cacheKey)
             }
+            WidgetDiag.save(ok: true, msg: "电饭锅\(st.state)（设置来自\(SharedConn.lastSource)）")
             return CookerEntry(date: Date(), status: st, since: since, stale: false, note: nil)
         } catch {
+            let msg = error.localizedDescription
+            WidgetDiag.save(ok: false, msg: msg + "（设置来自\(SharedConn.lastSource)）")
             if let d = UserDefaults.standard.data(forKey: cacheKey),
                let c = try? JSONDecoder().decode(CachedStatus.self, from: d) {
                 return CookerEntry(date: c.at, status: c.status, since: c.since, stale: true, note: nil)
             }
-            let msg = error.localizedDescription
             return CookerEntry(date: Date(), status: nil, since: nil, stale: false,
-                               note: msg.contains("没加载") ? "路由器上没有电饭锅模块" : "暂时连不上路由器")
+                               note: msg.contains("没加载") ? "路由器上没有电饭锅模块" : "连不上：" + String(msg.prefix(20)))
         }
     }
 

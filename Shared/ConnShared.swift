@@ -63,16 +63,46 @@ enum SharedConn {
         }
     }
 
+    /// 上次 load() 是从哪读到的（给小组件诊断用）
+    static var lastSource = "无"
+
     static func load() -> ConnSettings? {
         if let d = groupDefaults?.data(forKey: key), let s = try? JSONDecoder().decode(ConnSettings.self, from: d) {
+            lastSource = "App Group"
             return s
         }
         if let sealed = UIPasteboard(name: boardName, create: false)?.data(forPasteboardType: type),
            let box = try? AES.GCM.SealedBox(combined: sealed),
            let plain = try? AES.GCM.open(box, using: secret),
            let s = try? JSONDecoder().decode(ConnSettings.self, from: plain) {
+            lastSource = "共享剪贴板"
             return s
         }
+        lastSource = "无"
         return nil
+    }
+}
+
+/// 小组件每次刷新的结果，App 里能看到（排查小组件不显示用）
+enum WidgetDiag {
+    private static let boardName = UIPasteboard.Name("com.hmb269.routerkeeper.widgetdiag")
+    private static let key = "widgetDiag"
+
+    static func save(ok: Bool, msg: String) {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        let line = "\(f.string(from: Date())) \(ok ? "✅" : "❌") \(msg)"
+        UIPasteboard(name: boardName, create: true)?.string = line
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedConn.groupID) != nil {
+            UserDefaults(suiteName: SharedConn.groupID)?.set(line, forKey: key)
+        }
+    }
+
+    static func load() -> String? {
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedConn.groupID) != nil,
+           let s = UserDefaults(suiteName: SharedConn.groupID)?.string(forKey: key) {
+            return s
+        }
+        return UIPasteboard(name: boardName, create: false)?.string
     }
 }
