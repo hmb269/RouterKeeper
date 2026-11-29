@@ -30,7 +30,6 @@ final class RouterAPI: ObservableObject {
 
     init() {
         settings = ConnSettings.load()
-        SharedConn.publish(settings)       // 让小组件也能连路由器
         if let id = UserDefaults.standard.string(forKey: "clientID") {
             clientID = id
         } else {
@@ -38,6 +37,7 @@ final class RouterAPI: ObservableObject {
             UserDefaults.standard.set(id, forKey: "clientID")
             clientID = id
         }
+        SharedConn.publish(settings)       // 让小组件也能连路由器
     }
 
     var isConfigured: Bool {
