@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.5"
+VERSION = "2.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2319,6 +2319,16 @@ def cooker_status(data):
     if st == pre:
         try:
             out["precook"] = c.precook_info() or ""
+        except Exception:
+            pass
+        try:
+            v = c.precook_done()          # 预约煮好的时间:时间戳 / datetime / (时间戳, …)
+            if isinstance(v, (list, tuple)) and v:
+                v = v[0]
+            if hasattr(v, "timestamp"):
+                v = v.timestamp()
+            if isinstance(v, (int, float)) and v > time.time() - 86400:
+                out["done_at"] = int(v)
         except Exception:
             pass
     # 今天每一顿煮了没

@@ -117,6 +117,42 @@ struct CookerSettingsView: View {
                             Spacer()
                         }
                     }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("颜色").font(.subheadline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 10)], spacing: 10) {
+                            ForEach(WidgetAccent.all) { a in
+                                Button {
+                                    prefs.accent = a.id
+                                    savePrefs()
+                                } label: {
+                                    VStack(spacing: 5) {
+                                        ZStack {
+                                            if a.id == "auto" {
+                                                Circle().fill(AngularGradient(colors: [
+                                                    Color(red: 1.0, green: 0.64, blue: 0.28), Color(red: 0.33, green: 0.86, blue: 0.62),
+                                                    Color(red: 0.58, green: 0.62, blue: 1.0), Color(red: 1.0, green: 0.64, blue: 0.28),
+                                                ], center: .center))
+                                            } else {
+                                                Circle().fill(a.color.gradient)
+                                            }
+                                            if prefs.accent == a.id {
+                                                Image(systemName: "checkmark").font(.system(size: 13, weight: .heavy)).foregroundStyle(.black.opacity(0.7))
+                                            }
+                                        }
+                                        .frame(width: 30, height: 30)
+                                        .overlay(Circle().stroke(.white.opacity(prefs.accent == a.id ? 0.9 : 0.15), lineWidth: prefs.accent == a.id ? 2 : 1))
+                                        Text(a.name).font(.caption2).foregroundStyle(prefs.accent == a.id ? .primary : .secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Picker("背景", selection: Binding(get: { prefs.style }, set: { prefs.style = $0; savePrefs() })) {
+                            ForEach(WidgetStyle.allCases) { st in Text(st.name).tag(st.rawValue) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 4)
                     Picker("煮饭、预约时多久刷新", selection: Binding(get: { prefs.busyMin }, set: { prefs.busyMin = $0; savePrefs() })) {
                         ForEach(WidgetPrefs.options, id: \.self) { m in Text(m == 60 ? "1 小时" : "\(m) 分钟").tag(m) }
                     }

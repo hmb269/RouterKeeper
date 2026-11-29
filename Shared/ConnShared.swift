@@ -183,7 +183,20 @@ enum SharedConn {
 struct WidgetPrefs: Codable, Equatable {
     var busyMin = 5
     var idleMin = 30
+    var accent = "auto"     // WidgetAccent.id
+    var style = "dark"      // WidgetStyle
     static let options = [5, 10, 15, 30, 60]
+
+    init() {}
+
+    // 老版本存的没有颜色字段，缺的用默认值
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        busyMin = try c.decodeIfPresent(Int.self, forKey: .busyMin) ?? 5
+        idleMin = try c.decodeIfPresent(Int.self, forKey: .idleMin) ?? 30
+        accent = try c.decodeIfPresent(String.self, forKey: .accent) ?? "auto"
+        style = try c.decodeIfPresent(String.self, forKey: .style) ?? "dark"
+    }
 
     static func load() -> WidgetPrefs {
         if let (d, _) = SharedStore.get("widgetPrefs"), let p = try? JSONDecoder().decode(WidgetPrefs.self, from: d) { return p }

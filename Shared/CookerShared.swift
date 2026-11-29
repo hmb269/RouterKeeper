@@ -18,6 +18,7 @@ struct CookerStatus: Codable {
     var code: Int?
     var sinceSec: Int?
     var precook: String?
+    var doneAt: Double?     // 预约煮好的时间（时间戳）
     var meals: [CookerMeal]
     var today: [String]
 }
