@@ -36,11 +36,13 @@ enum RouterOneShot {
 
     static func call(_ action: String, _ data: [String: Any], settings s: ConnSettings, timeout: Double) async throws -> Data {
         let clientID = "rk-widget-" + UUID().uuidString.prefix(8).lowercased()
+        let cbQueue = DispatchQueue(label: "routerkeeper.oneshot")
         let reply = "home/app/resp/\(clientID)"
         let reqID = String(UUID().uuidString.prefix(8)).lowercased()
         let c = MQTTClient(host: s.host.trimmingCharacters(in: .whitespaces),
                            port: UInt16(s.port.trimmingCharacters(in: .whitespaces)) ?? 8883,
-                           clientID: clientID, username: s.username, password: s.password)
+                           clientID: clientID, username: s.username, password: s.password,
+                           callbackQueue: cbQueue)
         let payload = try JSONSerialization.data(withJSONObject: [
             "id": reqID, "token": s.token, "action": action, "data": data, "reply": reply,
         ] as [String: Any])
@@ -52,7 +54,7 @@ enum RouterOneShot {
                 case .connected:
                     c.subscribe(reply)
                     // 订阅生效稍等一下再发请求
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { c.publish(requestTopic, payload) }
+                    cbQueue.asyncAfter(deadline: .now() + 0.4) { c.publish(requestTopic, payload) }
                 case .disconnected(let m):
                     box.fail(m ?? "连接断开")
                 case .message(let topic, let body):
@@ -70,7 +72,7 @@ enum RouterOneShot {
                 }
             }
             c.connect()
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            cbQueue.asyncAfter(deadline: .now() + timeout) {
                 box.fail("路由器没有回应")
                 c.onEvent = nil
                 c.disconnect()

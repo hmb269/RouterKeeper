@@ -27,7 +27,12 @@ final class MQTTClient: @unchecked Sendable {
     private var connected = false
     private var closed = false
 
-    init(host: String, port: UInt16, clientID: String, username: String, password: String, useTLS: Bool = true) {
+    /// 回调在哪个队列上发（App 里用主线程；小组件里不依赖主线程，用自己的队列）
+    private let callbackQueue: DispatchQueue
+
+    init(host: String, port: UInt16, clientID: String, username: String, password: String, useTLS: Bool = true,
+         callbackQueue: DispatchQueue = .main) {
+        self.callbackQueue = callbackQueue
         self.host = host
         self.port = port
         self.clientID = clientID
@@ -121,7 +126,7 @@ final class MQTTClient: @unchecked Sendable {
 
     private func emit(_ e: Event) {
         let cb = onEvent
-        DispatchQueue.main.async { cb?(e) }
+        callbackQueue.async { cb?(e) }
     }
 
     // MARK: - 编码

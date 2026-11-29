@@ -69,11 +69,41 @@ struct CookerProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: CookerConfigIntent, in context: Context) async -> CookerEntry {
         if context.isPreview { return .placeholder }
-        return await fetch()
+        return await fetchWithDeadline(12)
+    }
+
+    /// 无论如何都在限定时间内交出结果，不让小组件一直卡在占位图
+    private func fetchWithDeadline(_ secs: Double) async -> CookerEntry {
+        await withCheckedContinuation { (cont: CheckedContinuation<CookerEntry, Never>) in
+            let once = OnceEntry(cont)
+            Task { once.resume(await fetch()) }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+                if once.resume(CookerEntry(date: Date(), status: nil, since: nil, stale: false, note: "连路由器超时")) {
+                    WidgetDiag.save(ok: false, msg: "超过 \(Int(secs)) 秒没取到（设置来自\(SharedConn.lastSource)）")
+                }
+            }
+        }
+    }
+
+    private final class OnceEntry: @unchecked Sendable {
+        private var cont: CheckedContinuation<CookerEntry, Never>?
+        private let lock = NSLock()
+        init(_ c: CheckedContinuation<CookerEntry, Never>) { cont = c }
+        @discardableResult
+        func resume(_ e: CookerEntry) -> Bool {
+            lock.lock()
+            let c = cont
+            cont = nil
+            lock.unlock()
+            c?.resume(returning: e)
+            return c != nil
+        }
     }
 
     func timeline(for configuration: CookerConfigIntent, in context: Context) async -> Timeline<CookerEntry> {
-        let e = await fetch()
+        WidgetDiag.save(ok: true, msg: "开始取数据…")
+        let e = await fetchWithDeadline(15)
         // 煮饭中 / 预约中用「煮饭时」的间隔，其它时候用「其它时候」的间隔（系统按电量可能再往后推）
         let busy = e.status?.code == 2 || e.status?.code == 5
         var mins = busy ? configuration.busyEvery.minutes : configuration.idleEvery.minutes
