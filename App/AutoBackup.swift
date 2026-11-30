@@ -37,70 +37,45 @@ enum FullBackup {
     }
 }
 
-/// 打开 App 自动备份到用户选的文件夹（建议选 iCloud 云盘里的，删了 App 也还在）。
-/// 内容没变就不存新文件；最多留 20 份自动备份。
+/// 打开 App 自动备份。存在 App 自己的文件夹里：「文件」App →「我的 iPhone」→「路由管家」→「自动备份」。
+/// （选外部文件夹要系统发访问凭证，用全能签这类重签名装的 App 拿不到，所以不用）
+/// 内容没变就不存新文件；最多留 20 份。
 @MainActor
 final class AutoBackup: ObservableObject {
     static let shared = AutoBackup()
 
     static let prefix = "路由管家自动备份-"
     static let keep = 20
+    static let place = "文件 › 我的 iPhone › 路由管家 › 自动备份"
 
-    @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "autoBackupOn") } }
-    @Published private(set) var folderName: String?
+    @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "autoBackupOn2") } }
     @Published private(set) var lastSaved: String?       // 上次真的存了新文件
-    @Published private(set) var lastChecked: String?     // 上次检查（内容没变就只更新这个）
     @Published private(set) var lastError: String?
     @Published private(set) var running = false
 
     private let ud = UserDefaults.standard
 
     private init() {
-        enabled = ud.bool(forKey: "autoBackupOn")
-        folderName = ud.string(forKey: "autoBackupFolderName")
+        enabled = ud.object(forKey: "autoBackupOn2") as? Bool ?? true      // 默认开
         lastSaved = ud.string(forKey: "autoBackupLastSaved")
-        lastChecked = ud.string(forKey: "autoBackupLastChecked")
     }
 
-    var hasFolder: Bool { ud.data(forKey: "autoBackupBookmark") != nil }
+    var count: Int { files().count }
 
-    /// 用户选了文件夹：存成书签，以后不用再选
-    func setFolder(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let bm = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            ud.set(bm, forKey: "autoBackupBookmark")
-            ud.set(url.lastPathComponent, forKey: "autoBackupFolderName")
-            ud.removeObject(forKey: "autoBackupHash")          // 换了地方，下次一定存一份
-            folderName = url.lastPathComponent
-            lastError = nil
-            enabled = true
-        } catch {
-            lastError = "记不住这个文件夹：\(error.localizedDescription)"
-        }
+    private var folder: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("自动备份", isDirectory: true)
     }
 
-    private func folderURL() -> URL? {
-        guard let bm = ud.data(forKey: "autoBackupBookmark") else { return nil }
-        var stale = false
-        guard let url = try? URL(resolvingBookmarkData: bm, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
-            return nil
-        }
-        if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-            ud.set(fresh, forKey: "autoBackupBookmark")
-        }
-        return url
+    private func files() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasPrefix(Self.prefix) && $0.hasSuffix(".json") }.sorted(by: >)
     }
 
     /// 连上路由器时调用。返回提示文字（存了新备份才有）
     @discardableResult
     func run(api: RouterAPI, force: Bool = false) async -> String? {
-        guard enabled, api.isConnected, !running else { return nil }
-        guard let folder = folderURL() else {
-            if hasFolder { lastError = "找不到备份文件夹了，重新选一个" }
-            return nil
-        }
+        guard enabled || force, api.isConnected, !running else { return nil }
         running = true
         defer { running = false }
 
@@ -115,50 +90,27 @@ final class AutoBackup: ObservableObject {
         }
         guard let obj else { lastError = "读路由器失败：\(err)"; return nil }
 
-        let now = Self.stamp("yyyy-MM-dd HH:mm")
         let fp = FullBackup.fingerprint(obj)
-        if !force, fp == ud.string(forKey: "autoBackupHash") {
-            lastChecked = now
-            ud.set(now, forKey: "autoBackupLastChecked")
+        if !force, fp == ud.string(forKey: "autoBackupHash"), !files().isEmpty {
             lastError = nil
             return nil
         }
-
-        let scoped = folder.startAccessingSecurityScopedResource()
-        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try FullBackup.data(obj)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent(Self.prefix + Self.stamp("yyyyMMdd-HHmmss") + ".json")
-            var coordErr: NSError?
-            var writeErr: Error?
-            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordErr) { u in
-                do { try data.write(to: u, options: .atomic) } catch { writeErr = error }
+            try FullBackup.data(obj).write(to: file, options: .atomic)
+            for n in files().dropFirst(Self.keep) {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
             }
-            if let e = writeErr ?? coordErr { throw e }
-            prune(folder)
+            let now = Self.stamp("yyyy-MM-dd HH:mm")
             ud.set(fp, forKey: "autoBackupHash")
             ud.set(now, forKey: "autoBackupLastSaved")
-            ud.set(now, forKey: "autoBackupLastChecked")
             lastSaved = now
-            lastChecked = now
             lastError = nil
-            return "已自动备份到「\(folderName ?? folder.lastPathComponent)」"
+            return "已自动备份"
         } catch {
             lastError = "写入失败：\(error.localizedDescription)"
             return nil
-        }
-    }
-
-    /// 只删自动备份（手动导出的不动），留最新的 keep 份
-    private func prune(_ folder: URL) {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
-        let autos = names.filter { $0.hasPrefix(Self.prefix) && $0.hasSuffix(".json") }.sorted(by: >)
-        for n in autos.dropFirst(Self.keep) {
-            let u = folder.appendingPathComponent(n)
-            NSFileCoordinator().coordinate(writingItemAt: u, options: .forDeleting, error: nil) { x in
-                try? fm.removeItem(at: x)
-            }
         }
     }
 
@@ -174,11 +126,6 @@ final class AutoBackup: ObservableObject {
 @MainActor
 enum DocPicker {
     private static var holder: Delegate?
-
-    static func pickFolder(_ done: @escaping (URL) -> Void) {
-        let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
-        present(vc, done)
-    }
 
     static func pickFile(_ done: @escaping (URL) -> Void) {
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data, .item], asCopy: true)

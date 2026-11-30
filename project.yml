@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "5.7"
+    MARKETING_VERSION: "5.8"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -29,6 +29,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: 在家里 Wi-Fi 下直接连路由器，用来新建和修改脚本
         NSPhotoLibraryUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件
         NSPhotoLibraryAddUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件

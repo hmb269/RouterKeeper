@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Photos
 
 struct SettingsView: View {
     @EnvironmentObject var api: RouterAPI
@@ -429,7 +430,7 @@ struct BackupCard: View {
 
     var body: some View {
         CardSection(title: "备份",
-                    footer: "自动备份建议选「iCloud 云盘」里的文件夹，删了 App 或换手机都还在，最多留最近 20 份。备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
+                    footer: "自动备份存在手机的「文件」App 里（我的 iPhone › 路由管家 › 自动备份），最多留 20 份；删 App 会一起删掉，要长期留的话从那里拷一份到 iCloud 云盘。重装后先点「从相簿找回连接设置」，路由器上的东西都还在。备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
             Button {
                 Task { await exportAll() }
             } label: {
@@ -453,6 +454,10 @@ struct BackupCard: View {
             }
             .buttonStyle(.plain)
             .disabled(busy)
+
+            RowDivider()
+
+            albumRow
 
             RowDivider()
 
@@ -516,9 +521,9 @@ struct BackupCard: View {
 
     private var autoSub: String {
         if let e = auto.lastError { return e }
-        guard auto.enabled, let f = auto.folderName else { return "打开 App 时自动存一份，内容没变就不重复存" }
-        var t = "存到「\(f)」"
-        if let s = auto.lastSaved { t += " · 上次 \(shortTime(s + ":00"))" }
+        guard auto.enabled else { return "打开 App 时自动存一份，内容没变就不重复存" }
+        var t = AutoBackup.place
+        if let s = auto.lastSaved { t += "\n上次 \(shortTime(s)) · 共 \(auto.count) 份" }
         return t
     }
 
@@ -531,25 +536,20 @@ struct BackupCard: View {
                     Text("打开 App 自动备份").font(.subheadline.weight(.semibold))
                     Text(autoSub).font(.caption)
                         .foregroundStyle(auto.lastError == nil ? Color.secondary : Color.orange)
-                        .lineLimit(2)
+                        .lineLimit(3)
                 }
                 Spacer()
                 if auto.running { ProgressView().padding(.trailing, 4) }
-                Toggle("", isOn: Binding(get: { auto.enabled }, set: { on in
-                    if on && !auto.hasFolder { pickFolder() } else { auto.enabled = on }
-                }))
-                .labelsHidden()
+                Toggle("", isOn: $auto.enabled).labelsHidden()
             }
-            if auto.enabled && auto.hasFolder {
-                HStack(spacing: 16) {
-                    Button("换文件夹") { pickFolder() }
-                    Button("现在备份一次") {
-                        Task {
-                            if let m = await auto.run(api: api, force: true) { ok = true; message = m }
-                        }
+            if auto.enabled {
+                Button("现在备份一次") {
+                    Task {
+                        if let m = await auto.run(api: api, force: true) { ok = true; message = m }
+                        else if let e = auto.lastError { ok = false; message = e }
                     }
-                    .disabled(!api.isConnected || auto.running)
                 }
+                .disabled(!api.isConnected || auto.running)
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.accent)
@@ -559,20 +559,37 @@ struct BackupCard: View {
         .padding(.vertical, 11)
     }
 
-    private func pickFolder() {
-        DocPicker.pickFolder { url in
-            auto.setFolder(url)
-            if let e = auto.lastError {
-                ok = false; message = e
+    // MARK: - 重装后从相簿找回连接设置
+
+    private var albumRow: some View {
+        Button {
+            Task { await recoverFromAlbum() }
+        } label: {
+            row("从相簿找回连接设置", sub: "重装 App 后用：小组件用的加密相簿里存着连接设置",
+                symbol: "photo.on.rectangle", color: Color(red: 1.0, green: 0.6, blue: 0.3))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func recoverFromAlbum() async {
+        if !AlbumShare.authorized {
+            let st = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard st == .authorized || st == .limited else {
+                ok = false; message = "没有相册权限，读不到"
                 return
             }
-            ok = true
-            message = "自动备份会存到「\(auto.folderName ?? url.lastPathComponent)」"
-            Task {
-                if let m = await auto.run(api: api, force: true) { ok = true; message = m }
-                else if let e = auto.lastError { ok = false; message = e }
-            }
         }
+        guard let (c, _) = AlbumShare.read(), !c.host.isEmpty else {
+            ok = false; message = "相簿里没找到（以前没开过电饭锅小组件，或者相簿被删了）"
+            return
+        }
+        var conn = current
+        conn.host = c.host; conn.port = c.port; conn.username = c.username
+        conn.password = c.password; conn.token = c.token
+        ok = true
+        message = "已找回连接设置，正在连接…"
+        onRestore(conn)
     }
 
     private func row(_ title: String, sub: String?, symbol: String, color: Color) -> some View {
