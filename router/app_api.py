@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.1"
+VERSION = "3.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1316,7 +1316,7 @@ SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
 LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
-            "fs.list", "fs.read"}
+            "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -2911,6 +2911,153 @@ def fs_read(data):
             "mtime": datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M:%S")}
 
 
+
+# ---------- 改文件:先输路由器 root 密码换一把 15 分钟的钥匙,改之前自动备份 ----------
+
+FS_KEY_TTL = 15 * 60
+_fs_keys = {}                       # 钥匙 → 过期时间
+_fs_fail = {"n": 0, "until": 0.0}   # 密码连续输错 5 次锁 10 分钟
+FS_BACKUP_DIR = os.path.join(BACKUP_DIR, "files")
+
+
+def _root_password_ok(pw):
+    """用 OpenWrt 自带的 ubus 登录验证 root 密码(跟网页后台登录一样);没有 ubus 再看 /etc/shadow。"""
+    import subprocess
+    try:
+        r = subprocess.run(["ubus", "call", "session", "login",
+                            json.dumps({"username": "root", "password": pw, "timeout": 30})],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            sid = (json.loads(r.stdout or "{}") or {}).get("ubus_rpc_session")
+            if sid:
+                subprocess.run(["ubus", "call", "session", "destroy", json.dumps({"ubus_rpc_session": sid})],
+                               capture_output=True, timeout=10)
+                return True
+            return False
+        if r.returncode not in (127,) and "not found" not in (r.stderr or "").lower():
+            return False                # ubus 在,登录失败 = 密码不对
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log(f"验证路由器密码出错: {e}")
+    try:
+        import crypt
+        for line in _read("/etc/shadow").splitlines():
+            parts = line.split(":")
+            if parts and parts[0] == "root" and len(parts) > 1:
+                h = parts[1]
+                if not h or h in ("*", "!", "x"):
+                    raise ApiError("路由器 root 还没设密码,先在路由器后台设一个")
+                return crypt.crypt(pw, h) == h
+    except ApiError:
+        raise
+    except Exception:
+        pass
+    raise ApiError("这台路由器上没法验证密码")
+
+
+def _fs_key_ok(key):
+    now = time.time()
+    for k in [k for k, t in _fs_keys.items() if t < now]:
+        del _fs_keys[k]
+    if not key or key not in _fs_keys:
+        raise ApiError("钥匙过期了,重新输一次路由器密码")
+    _fs_keys[key] = now + FS_KEY_TTL      # 用一次续 15 分钟
+    return True
+
+
+def fs_unlock(data):
+    import secrets
+    now = time.time()
+    if now < _fs_fail["until"]:
+        raise ApiError(f"密码错太多次,{int((_fs_fail['until'] - now) / 60) + 1} 分钟后再试")
+    pw = str(data.get("password") or "")
+    if not pw:
+        raise ApiError("请输入路由器密码")
+    if not _root_password_ok(pw):
+        _fs_fail["n"] += 1
+        if _fs_fail["n"] >= 5:
+            _fs_fail.update(n=0, until=now + 600)
+            log("改文件:路由器密码连续输错 5 次,锁 10 分钟")
+            raise ApiError("密码错了 5 次,锁 10 分钟")
+        raise ApiError(f"路由器密码不对(还能试 {5 - _fs_fail['n']} 次)")
+    _fs_fail["n"] = 0
+    key = secrets.token_hex(16)
+    _fs_keys[key] = now + FS_KEY_TTL
+    log("改文件:路由器密码验证通过")
+    return {"key": key, "ttl": FS_KEY_TTL}
+
+
+def _fs_backup(path):
+    os.makedirs(FS_BACKUP_DIR, exist_ok=True)
+    tag = path.strip("/").replace("/", "_")
+    dst = os.path.join(FS_BACKUP_DIR, f"{tag}.{datetime.now():%Y%m%d%H%M%S}")
+    shutil.copy2(path, dst)
+    olds = sorted((f for f in os.listdir(FS_BACKUP_DIR) if f.startswith(tag + ".")), reverse=True)
+    for f in olds[10:]:
+        try:
+            os.remove(os.path.join(FS_BACKUP_DIR, f))
+        except Exception:
+            pass
+    return dst
+
+
+def fs_write(data):
+    _fs_key_ok(str(data.get("key") or ""))
+    path = _fs_path(data.get("path"))
+    if any(path == h or path.startswith(h + "/") for h in FS_HIDE):
+        raise ApiError("这个位置不能写")
+    text = str(data.get("text") if data.get("text") is not None else "")
+    raw = text.encode("utf-8")
+    if len(raw) > FS_MAX_READ:
+        raise ApiError("内容超过 1 MB,不能在手机上改")
+    exists = os.path.exists(path)
+    if exists and not os.path.isfile(path):
+        raise ApiError("这不是普通文件")
+    force = bool(data.get("force"))
+    if exists and not force:
+        base = str(data.get("mtime") or "")
+        now_m = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M:%S")
+        if base and base != now_m:
+            raise ApiError("冲突:你打开以后这个文件又被改过了(" + now_m + "),重新打开再改,或者点「仍然保存」覆盖")
+    if not force:
+        if path.endswith(".py"):
+            try:
+                compile(text, path, "exec")
+            except SyntaxError as e:
+                raise ApiError(f"语法错误:第 {e.lineno} 行 {e.msg}。确定要保存的话点「仍然保存」")
+        elif path.endswith(".json"):
+            try:
+                json.loads(text)
+            except Exception as e:
+                raise ApiError(f"语法错误:JSON 格式不对({e})。确定要保存的话点「仍然保存」")
+    backup = ""
+    with _file_lock:
+        if exists:
+            backup = _fs_backup(path)
+        tmp = path + ".rk-tmp"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        if exists:
+            try:
+                shutil.copymode(path, tmp)
+            except Exception:
+                pass
+        os.replace(tmp, path)
+    log(f"改文件 {path}({len(raw)} 字节,备份 {os.path.basename(backup) or '新文件'})")
+    return {"msg": "已保存" + (",原文件备份在 routerkeeper/backups/files" if backup else ""),
+            "mtime": datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M:%S"),
+            "size": len(raw)}
+
+
+def fs_restart(data):
+    """改了 task_trigger.py、speak.py 这些常驻程序后,重启任务触发服务让它生效。"""
+    _fs_key_ok(str(data.get("key") or ""))
+    threading.Thread(target=_restart_self, daemon=True).start()
+    log("改文件后手动重启任务触发服务")
+    return {"msg": "任务触发服务正在重启,大约 10 秒后恢复"}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -2948,6 +3095,9 @@ ACTIONS = {
     "speaker.status": speaker_status,
     "fs.list": fs_list,
     "fs.read": fs_read,
+    "fs.unlock": fs_unlock,
+    "fs.write": fs_write,
+    "fs.restart": fs_restart,
     "speaker.cmd": speaker_cmd,
     "speaker.master": speaker_master,
     "speaker.say": speaker_say,
