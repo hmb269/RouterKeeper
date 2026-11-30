@@ -201,6 +201,20 @@ private func subline(_ e: SpeakerEntry) -> String {
     return p.filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
+/// 小号用：拆成两行（模式 / 现在的情况），窄的地方排得整齐
+private func sublines(_ e: SpeakerEntry) -> (String, String) {
+    guard let st = e.status else { return (e.note ?? "", "") }
+    if !st.loaded { return ("播报模块", "没加载") }
+    if st.master == false { return ("总开关关着", "有人也不念") }
+    if st.sensor == false { return ("全部都念", "不管有没有人") }
+    if st.sensor == true {
+        if let x = st.presence { return ("传感器模式", x ? "厨房有人" : "厨房没人") }
+        if let w = st.switch { return ("传感器模式", w ? "有人，开着" : "没人，关着") }
+        return ("传感器模式", "有人才念")
+    }
+    return (st.msg, "")
+}
+
 private func screenWord(_ e: SpeakerEntry) -> String {
     guard let st = e.status, st.loaded else { return e.status == nil ? "--" : "离线" }
     if st.master == false { return "已关闭" }
@@ -322,22 +336,26 @@ struct SpeakerWidgetView: View {
         return ZStack {
             tapLayer()
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 4) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        gradientTitle(headline(e), skin, size: 22)
-                        Text(subline(e)).font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(skin.key)
-                            .lineLimit(2).minimumScaleFactor(0.8)
-                    }
-                    .padding(.top, 4)
-                    Spacer(minLength: 0)
-                    VStack(spacing: 2) {
-                        art(e, skin, size: 58)
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(spacing: 3) {
+                        art(e, skin, size: 78)
                         Text("小爱音箱").font(.system(size: 9.5, weight: .bold)).opacity(skin.dim + 0.1)
                     }
-                    .offset(x: 3)
+                    .frame(width: 78)
+                    VStack(alignment: .leading, spacing: 4) {
+                        gradientTitle(headline(e), skin, size: 19)
+                        let sl = sublines(e)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(sl.0).font(.system(size: 10.5, weight: .bold)).foregroundStyle(skin.key)
+                            if !sl.1.isEmpty {
+                                Text(sl.1).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(skin.key.opacity(0.8))
+                            }
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
+                .frame(maxHeight: .infinity)
                 .allowsHitTesting(false)
                 HStack(spacing: 0) {
                     RoundButton(intent: SpeakerCmdIntent(cmd: c.power ? "master_off" : "master_on"),
@@ -392,7 +410,7 @@ struct SpeakerWidgetView: View {
                     .allowsHitTesting(false)
                     HStack(spacing: 6) {
                         PillButton(intent: SpeakerCmdIntent(cmd: c.power ? "master_off" : "master_on"), symbol: "power",
-                                   title: c.power ? "总开关" : "已关闭", on: c.power, skin: skin)
+                                   title: c.power ? "已开启" : "已关闭", on: c.power, skin: skin)
                         PillButton(intent: SpeakerCmdIntent(cmd: c.sensor ? "sensor_off" : "sensor_on"),
                                    symbol: c.sensor ? "sensor.fill" : "sensor",
                                    title: c.sensor ? "有人念" : "都念", on: c.sensor, skin: skin)
