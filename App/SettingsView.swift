@@ -423,10 +423,8 @@ struct BackupCard: View {
     @State private var busy = false
     @State private var exportDoc: BackupFile?
     @State private var exporting = false
-    @State private var importing = false
     @State private var pending: [String: Any]?
     @State private var pendingInfo = ""
-    @State private var pickingFolder = false
     @ObservedObject private var auto = AutoBackup.shared
 
     var body: some View {
@@ -448,22 +446,13 @@ struct BackupCard: View {
             RowDivider()
 
             Button {
-                importing = true
+                DocPicker.pickFile { url in readBackup(url) }
             } label: {
                 row("从备份文件恢复", sub: "重装 App 或换手机后用", symbol: "square.and.arrow.down",
                     color: Color(red: 0.45, green: 0.75, blue: 1.0))
             }
             .buttonStyle(.plain)
             .disabled(busy)
-            // 用系统原生的文件选择器，并且「拷一份」进 App：
-            // SwiftUI 的 fileImporter 跟 fileExporter 放在一起时点文件会没反应
-            .sheet(isPresented: $importing) {
-                BackupPicker { url in
-                    importing = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { readBackup(url) }
-                }
-                .ignoresSafeArea()
-            }
 
             RowDivider()
 
@@ -547,13 +536,13 @@ struct BackupCard: View {
                 Spacer()
                 if auto.running { ProgressView().padding(.trailing, 4) }
                 Toggle("", isOn: Binding(get: { auto.enabled }, set: { on in
-                    if on && !auto.hasFolder { pickingFolder = true } else { auto.enabled = on }
+                    if on && !auto.hasFolder { pickFolder() } else { auto.enabled = on }
                 }))
                 .labelsHidden()
             }
             if auto.enabled && auto.hasFolder {
                 HStack(spacing: 16) {
-                    Button("换文件夹") { pickingFolder = true }
+                    Button("换文件夹") { pickFolder() }
                     Button("现在备份一次") {
                         Task {
                             if let m = await auto.run(api: api, force: true) { ok = true; message = m }
@@ -568,15 +557,21 @@ struct BackupCard: View {
             }
         }
         .padding(.vertical, 11)
-        .sheet(isPresented: $pickingFolder) {
-            FolderPicker { url in
-                pickingFolder = false
-                auto.setFolder(url)
-                Task {
-                    if let m = await auto.run(api: api, force: true) { ok = true; message = m }
-                }
+    }
+
+    private func pickFolder() {
+        DocPicker.pickFolder { url in
+            auto.setFolder(url)
+            if let e = auto.lastError {
+                ok = false; message = e
+                return
             }
-            .ignoresSafeArea()
+            ok = true
+            message = "自动备份会存到「\(auto.folderName ?? url.lastPathComponent)」"
+            Task {
+                if let m = await auto.run(api: api, force: true) { ok = true; message = m }
+                else if let e = auto.lastError { ok = false; message = e }
+            }
         }
     }
 

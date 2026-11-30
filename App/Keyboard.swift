@@ -18,6 +18,7 @@ final class KeyboardDismisser: NSObject, UIGestureRecognizerDelegate {
             for w in ws.windows where !installed.contains(ObjectIdentifier(w)) {
                 let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
                 tap.cancelsTouchesInView = false
+                tap.delaysTouchesEnded = false      // 不耽误按钮收到「松手」
                 tap.delegate = self
                 w.addGestureRecognizer(tap)
                 installed.insert(ObjectIdentifier(w))
@@ -33,7 +34,14 @@ final class KeyboardDismisser: NSObject, UIGestureRecognizerDelegate {
         var v = touch.view
         while let x = v {
             if x is UITextField || x is UITextView { return false }   // 点的是输入框：不收键盘
+            // 系统的文件选择器、分享面板是别的进程画的（Remote 视图），别碰它们的点击
+            if NSStringFromClass(type(of: x)).contains("Remote") { return false }
             v = x.superview
+        }
+        var r: UIResponder? = touch.view
+        while let x = r {
+            if x is UIDocumentPickerViewController || x is UIActivityViewController { return false }
+            r = x.next
         }
         return true
     }

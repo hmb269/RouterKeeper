@@ -169,26 +169,54 @@ final class AutoBackup: ObservableObject {
     }
 }
 
-/// 选文件夹（原生选择器）
-struct FolderPicker: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
+/// 直接用 UIKit 弹出系统文件选择器（不套 SwiftUI 的 sheet：套在 sheet 里时，
+/// 选文件夹的「打开」有时点了没反应）
+@MainActor
+enum DocPicker {
+    private static var holder: Delegate?
 
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+    static func pickFolder(_ done: @escaping (URL) -> Void) {
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
-        vc.allowsMultipleSelection = false
-        vc.delegate = context.coordinator
-        return vc
+        present(vc, done)
     }
 
-    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+    static func pickFile(_ done: @escaping (URL) -> Void) {
+        let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data, .item], asCopy: true)
+        present(vc, done)
+    }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick) }
+    private static func present(_ vc: UIDocumentPickerViewController, _ done: @escaping (URL) -> Void) {
+        let d = Delegate(done)
+        holder = d
+        vc.delegate = d
+        vc.allowsMultipleSelection = false
+        vc.modalPresentationStyle = .formSheet
+        guard let top = topController() else { return }
+        top.present(vc, animated: true)
+    }
 
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        init(_ f: @escaping (URL) -> Void) { onPick = f }
+    private static func topController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let win = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.first?.windows.first
+        var c = win?.rootViewController
+        while let p = c?.presentedViewController, !p.isBeingDismissed { c = p }
+        return c
+    }
+
+    final class Delegate: NSObject, UIDocumentPickerDelegate {
+        let done: (URL) -> Void
+        init(_ f: @escaping (URL) -> Void) { done = f }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let u = urls.first { onPick(u) }
+            let u = urls.first
+            Task { @MainActor in
+                DocPicker.holder = nil
+                // 等选择器关完再处理，免得后面弹的东西被吞掉
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if let u { self.done(u) }
+            }
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            Task { @MainActor in DocPicker.holder = nil }
         }
     }
 }
