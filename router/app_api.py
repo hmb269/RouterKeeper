@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.0"
+VERSION = "3.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1315,7 +1315,8 @@ LAN_PORT = 8089
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
-LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import"}
+LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
+            "fs.list", "fs.read"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -2850,6 +2851,66 @@ def backup_import(data):
     return {"msg": msg}
 
 
+
+# ============================================================
+# 浏览路由器上的文件(只读,只能在家里内网用)
+# ============================================================
+
+FS_HIDE = ("/proc", "/sys", "/dev")          # 这些是内核虚拟出来的,读了没意义还可能卡住
+FS_MAX_READ = 1024 * 1024
+
+
+def _fs_path(p):
+    p = str(p or "/root").strip() or "/root"
+    if not p.startswith("/"):
+        p = "/" + p
+    return os.path.normpath(p)
+
+
+def fs_list(data):
+    path = _fs_path(data.get("path"))
+    if any(path == h or path.startswith(h + "/") for h in FS_HIDE):
+        raise ApiError("这个目录是系统虚拟出来的,不能浏览")
+    if not os.path.isdir(path):
+        raise ApiError("没有这个文件夹")
+    items = []
+    try:
+        names = os.listdir(path)
+    except Exception as e:
+        raise ApiError(f"打不开: {e}")
+    for n in names:
+        full = os.path.join(path, n)
+        if full in FS_HIDE:
+            continue
+        try:
+            st = os.lstat(full)
+            link = os.path.islink(full)
+            isdir = os.path.isdir(full)
+            size = 0 if isdir else (os.path.getsize(full) if link else st.st_size)
+            items.append({"name": n, "dir": isdir, "link": link, "size": int(size),
+                          "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+        except Exception:
+            items.append({"name": n, "dir": False, "link": False, "size": 0, "mtime": ""})
+    items.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "items": items[:2000]}
+
+
+def fs_read(data):
+    path = _fs_path(data.get("path"))
+    if any(path.startswith(h + "/") for h in FS_HIDE):
+        raise ApiError("这个文件是系统虚拟出来的,不能读")
+    if not os.path.isfile(path):
+        raise ApiError("没有这个文件")
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        raw = f.read(FS_MAX_READ)
+    if b"\x00" in raw[:4096]:
+        return {"path": path, "size": size, "binary": True, "text": "", "truncated": False}
+    return {"path": path, "size": size, "binary": False, "truncated": size > FS_MAX_READ,
+            "text": raw.decode("utf-8", errors="replace"),
+            "mtime": datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M:%S")}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -2885,6 +2946,8 @@ ACTIONS = {
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
     "speaker.status": speaker_status,
+    "fs.list": fs_list,
+    "fs.read": fs_read,
     "speaker.cmd": speaker_cmd,
     "speaker.master": speaker_master,
     "speaker.say": speaker_say,
@@ -2918,7 +2981,7 @@ def handle_request(req: dict, via: str = "mqtt") -> dict:
     if not fn:
         return {"ok": False, "msg": f"不认识的操作「{action[:30]}」,路由器端可能需要更新"}
     if action in LAN_ONLY and via != "lan":
-        return {"ok": False, "msg": "为了安全,新建/修改/删除脚本只能在家里 Wi-Fi 下操作"}
+        return {"ok": False, "msg": "为了安全,这个操作只能在家里 Wi-Fi 下用"}
     data = req.get("data") or {}
     if not isinstance(data, dict):
         return {"ok": False, "msg": "data 格式不对"}

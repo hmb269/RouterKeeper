@@ -85,6 +85,8 @@ struct SettingsView: View {
 
                 ProxyEntryCard()
 
+                FilesEntryCard()
+
                 AppearanceCard()
 
                 CardSection(footer: "路由器没按时推送时由 Cloudflare 补发；路由器离线时提醒你。") {
