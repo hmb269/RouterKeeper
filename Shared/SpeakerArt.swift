@@ -5,7 +5,8 @@ import SwiftUI
 struct SpeakerArt: View {
     var accent: Color
     var on: Bool?                 // 会不会念：true 声波亮、false 静音、nil 不确定
-    var screen: String            // 屏幕上的字
+    var screen: String            // 屏幕上的字（time 有值时不用）
+    var time: Date? = nil         // 屏幕上显示的时间
     var size: CGFloat = 120
     var dark = true               // 底座颜色：深灰布 / 浅灰布
 
@@ -66,8 +67,9 @@ struct SpeakerArt: View {
                                          center: .center, startRadius: 0, endRadius: 52 * k))
                 VStack(spacing: 5 * k) {
                     bars(k)
-                    Text(screen)
-                        .font(.system(size: 11 * k, weight: .bold, design: .rounded))
+                    Text(time.map(Self.hm) ?? screen)
+                        .font(.system(size: (time == nil ? 11 : 13) * k, weight: .bold, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
@@ -86,6 +88,12 @@ struct SpeakerArt: View {
                 .offset(x: 55 * k, y: 5.4 * k)
         }
         .frame(width: size, height: size * 110 / 120, alignment: .topLeading)
+    }
+
+    private static func hm(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
     }
 
     /// 屏幕上的声波：会念 = 高低起伏的亮条；不念 = 一条平线

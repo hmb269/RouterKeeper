@@ -191,7 +191,7 @@ private func subline(_ e: SpeakerEntry) -> String {
     var p: [String] = []
     p.append(st.sensor == true ? "传感器模式" : st.sensor == false ? "全部都念" : "")
     if st.sensor == true, let x = st.presence { p.append(x ? "厨房有人" : "厨房没人") }
-    if st.sensor == true, st.presence == nil, let w = st.switch { p.append(w ? "开着" : "关着") }
+    if st.sensor == true, st.presence == nil, let w = st.switch { p.append(w ? "有人，开着" : "没人，关着") }
     return p.filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
@@ -205,7 +205,8 @@ private func screenWord(_ e: SpeakerEntry) -> String {
 }
 
 private func art(_ e: SpeakerEntry, _ skin: SpeakerSkin, size: CGFloat) -> SpeakerArt {
-    SpeakerArt(accent: skin.accent.color, on: e.status?.willSpeak, screen: screenWord(e), size: size, dark: skin.isDark)
+    SpeakerArt(accent: skin.accent.color, on: e.status?.willSpeak, screen: screenWord(e),
+               time: e.status == nil ? nil : e.date, size: size, dark: skin.isDark)
 }
 
 /// 圆形按钮：亮 = 开
@@ -263,23 +264,6 @@ private func gradientTitle(_ t: String, _ skin: SpeakerSkin, size: CGFloat) -> s
         .minimumScaleFactor(0.6)
 }
 
-private struct TopLine: View {
-    let e: SpeakerEntry
-    let skin: SpeakerSkin
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle().fill(skin.key).frame(width: 6, height: 6)
-            Text("小爱音箱").font(.system(size: 11.5, weight: .bold)).opacity(0.8)
-            Spacer(minLength: 2)
-            if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 9)).opacity(0.6) }
-            Text(e.date, style: .time)
-                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .opacity(skin.dim)
-        }
-    }
-}
-
 struct SpeakerWidgetView: View {
     let e: SpeakerEntry
     @Environment(\.widgetFamily) private var family
@@ -330,23 +314,22 @@ struct SpeakerWidgetView: View {
         return ZStack {
             tapLayer()
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        HStack(spacing: 4) {
-                            Circle().fill(skin.key).frame(width: 6, height: 6)
-                            Text("小爱音箱").font(.system(size: 11, weight: .bold)).opacity(0.8)
-                        }
-                        .padding(.top, 2)
-                        Spacer(minLength: 0)
-                        art(e, skin, size: 52).offset(x: 3, y: -3)
+                HStack(alignment: .top, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        gradientTitle(headline(e), skin, size: 22)
+                        Text(subline(e)).font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(skin.key)
+                            .lineLimit(2).minimumScaleFactor(0.8)
                     }
-                    .frame(height: 46)
-                    gradientTitle(headline(e), skin, size: 22)
-                    Text(subline(e)).font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(skin.key)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.top, 4)
                     Spacer(minLength: 0)
+                    VStack(spacing: 2) {
+                        art(e, skin, size: 58)
+                        Text("小爱音箱").font(.system(size: 9.5, weight: .bold)).opacity(skin.dim + 0.1)
+                    }
+                    .offset(x: 3)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
                 HStack(spacing: 0) {
                     RoundButton(intent: SpeakerCmdIntent(cmd: c.power ? "off" : "on"),
@@ -373,18 +356,25 @@ struct SpeakerWidgetView: View {
         return ZStack {
             tapLayer()
             HStack(spacing: 12) {
-                ZStack {
-                    RadialGradient(colors: [skin.accent.color.opacity(skin.isDark ? 0.28 : 0.18), .clear],
-                                   center: .center, startRadius: 0, endRadius: 70)
-                    art(e, skin, size: 118)
+                VStack(spacing: 4) {
+                    ZStack {
+                        RadialGradient(colors: [skin.accent.color.opacity(skin.isDark ? 0.28 : 0.18), .clear],
+                                       center: .center, startRadius: 0, endRadius: 70)
+                        art(e, skin, size: 112)
+                    }
+                    .frame(height: 104)
+                    Text("小爱音箱").font(.system(size: 12, weight: .bold)).opacity(skin.dim + 0.15)
                 }
                 .frame(width: 124)
                 .allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 0) {
-                        TopLine(e: e, skin: skin)
+                        if e.stale {
+                            Label("上次的状态", systemImage: "exclamationmark.icloud.fill")
+                                .font(.system(size: 10, weight: .semibold)).opacity(skin.dim)
+                        }
                         Spacer(minLength: 2)
-                        gradientTitle(headline(e), skin, size: 30)
+                        gradientTitle(headline(e), skin, size: 32)
                         Text(subline(e)).font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(skin.key)
                             .lineLimit(1).minimumScaleFactor(0.8)
