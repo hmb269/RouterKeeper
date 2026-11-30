@@ -256,16 +256,30 @@ struct SpeakerCard: View {
         }
     }
 
-    /// 录音按 4 万字符一段发（单条 MQTT 消息有大小上限），路由器收齐了拼起来播
     private func sendVoice(_ url: URL) async {
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let data = try? Data(contentsOf: url), data.count > 1500 else {
-            messageOK = false
-            message = "录得太短了"
-            return
-        }
         sending = true
         defer { sending = false }
+        do {
+            messageOK = true
+            message = try await SpeakerVoice.send(api: api, url: url, force: force)
+        } catch {
+            messageOK = false
+            message = error.localizedDescription
+        }
+    }
+}
+
+enum SpeakerVoice {
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ m: String) { errorDescription = m }
+    }
+
+    /// 录音按 4 万字符一段发（单条 MQTT 消息有大小上限），路由器收齐了拼起来播
+    @MainActor
+    static func send(api: RouterAPI, url: URL, force: Bool) async throws -> String {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let data = try? Data(contentsOf: url), data.count > 1500 else { throw Failure("录得太短了") }
         let b64 = data.base64EncodedString()
         let size = 40_000
         let chunks = stride(from: 0, to: b64.count, by: size).map { i -> String in
@@ -273,14 +287,10 @@ struct SpeakerCard: View {
             let b = b64.index(a, offsetBy: min(size, b64.count - i))
             return String(b64[a..<b])
         }
-        guard chunks.count <= 50 else {
-            messageOK = false
-            message = "录音太长了"
-            return
-        }
+        guard chunks.count <= 50 else { throw Failure("录音太长了") }
         let id = String(UUID().uuidString.prefix(8)).lowercased()
+        var last = ""
         do {
-            var last = ""
             for (i, c) in chunks.enumerated() {
                 var d: [String: Any] = ["id": id, "seq": i + 1, "total": chunks.count, "data": c, "from": "路由管家"]
                 if force { d["sensor"] = "off" }
@@ -288,12 +298,10 @@ struct SpeakerCard: View {
                                           timeout: i == chunks.count - 1 ? 45 : 15)
                 last = r.msg
             }
-            messageOK = true
-            message = last.isEmpty ? "已发给音箱" : last
         } catch {
-            messageOK = false
-            message = "喊话没发出去：" + error.localizedDescription
+            throw Failure("喊话没发出去：" + error.localizedDescription)
         }
+        return last.isEmpty ? "已发给音箱" : last
     }
 }
 

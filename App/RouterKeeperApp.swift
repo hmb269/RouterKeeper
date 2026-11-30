@@ -29,6 +29,7 @@ struct RootView: View {
     @State private var tab = 0
     @State private var autoMsg: String?
     @State private var autoTried: String?
+    @ObservedObject private var talk = TalkRequest.shared
     @Namespace private var tabSpace
 
     private var themeKey: String {
@@ -67,6 +68,12 @@ struct RootView: View {
             if let m = await AutoBackup.shared.run(api: api), autoMsg == nil { autoMsg = m }
         }
         .toast($autoMsg)
+        .onOpenURL { url in
+            if url.scheme == "routerkeeper", url.host == "talk" { talk.show = true }
+        }
+        .fullScreenCover(isPresented: $talk.show) {
+            TalkView().environmentObject(api)
+        }
     }
 
     /// 一连上就看路由器端是不是旧版，旧就自动更新（要在家里 Wi-Fi 下；不在家就下次再试）

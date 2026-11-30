@@ -174,50 +174,110 @@ private func speakerIcon(_ st: SpeakerStatus?) -> String {
     }
 }
 
-private struct SpeakerHeader: View {
-    let e: SpeakerEntry
-    let skin: SpeakerSkin
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: speakerIcon(e.status))
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(skin.key)
-            Text("小爱音箱").font(.system(size: 13, weight: .bold))
-            Spacer(minLength: 2)
-            if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 10)).opacity(0.7) }
-            Text(e.date, style: .time)
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .opacity(skin.dim)
-        }
+private func headline(_ e: SpeakerEntry) -> String {
+    guard let st = e.status else { return e.note == nil ? "读取中" : "连不上" }
+    if !st.loaded { return "没加载" }
+    switch st.willSpeak {
+    case true?: return "会念"
+    case false?: return st.sensor == true ? "暂时不念" : "不念"
+    default: return st.sensor == true ? "有人才念" : "开着"
     }
 }
 
-/// 一个按钮：图标 + 文字，亮着 = 开
-private struct SpeakerButton: View {
-    let title: String
+/// 第二行小字：模式和有没有人
+private func subline(_ e: SpeakerEntry) -> String {
+    guard let st = e.status else { return e.note ?? "" }
+    if !st.loaded { return st.msg }
+    var p: [String] = []
+    p.append(st.sensor == true ? "传感器模式" : st.sensor == false ? "全部都念" : "")
+    if st.sensor == true, let x = st.presence { p.append(x ? "厨房有人" : "厨房没人") }
+    if st.sensor == true, st.presence == nil, let w = st.switch { p.append(w ? "开着" : "关着") }
+    return p.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
+private func screenWord(_ e: SpeakerEntry) -> String {
+    guard let st = e.status, st.loaded else { return e.status == nil ? "--" : "离线" }
+    switch st.willSpeak {
+    case true?: return "播报中"
+    case false?: return "静音"
+    default: return "待命"
+    }
+}
+
+private func art(_ e: SpeakerEntry, _ skin: SpeakerSkin, size: CGFloat) -> SpeakerArt {
+    SpeakerArt(accent: skin.accent.color, on: e.status?.willSpeak, screen: screenWord(e), size: size, dark: skin.isDark)
+}
+
+/// 圆形按钮：亮 = 开
+private struct RoundButton<I: AppIntent>: View {
+    let intent: I
     let symbol: String
-    let on: Bool?
-    let cmd: String
+    let on: Bool
     let skin: SpeakerSkin
+    var size: CGFloat = 38
     var body: some View {
-        Button(intent: SpeakerCmdIntent(cmd: cmd)) {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 12, weight: .bold))
-                Text(title).font(.system(size: 12, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(on == true ? (skin.isDark ? Color.black.opacity(0.8) : .white) : skin.fg.opacity(0.85))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(on == true ? AnyShapeStyle(skin.key) : AnyShapeStyle(skin.chip)))
+        Button(intent: intent) {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.4, weight: .bold))
+                .foregroundStyle(on ? (skin.isDark || skin.bg.kind == .vivid ? Color.black.opacity(0.78) : .white) : skin.fg.opacity(0.85))
+                .frame(width: size, height: size)
+                .background(
+                    Circle().fill(on ? AnyShapeStyle(LinearGradient(colors: [skin.key, skin.key.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+                                     : AnyShapeStyle(skin.chip))
+                )
+                .overlay(Circle().strokeBorder(skin.fg.opacity(on ? 0 : 0.12), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
 }
 
-private func headline(_ e: SpeakerEntry) -> String {
-    if let st = e.status { return st.summary }
-    return e.note ?? "读取中"
+/// 胶囊按钮（中号右下）
+private struct PillButton<I: AppIntent>: View {
+    let intent: I
+    let symbol: String
+    let title: String
+    let on: Bool
+    let skin: SpeakerSkin
+    var body: some View {
+        Button(intent: intent) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .bold))
+                Text(title).font(.system(size: 11.5, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(on ? (skin.isDark || skin.bg.kind == .vivid ? Color.black.opacity(0.78) : .white) : skin.fg.opacity(0.88))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [skin.key, skin.key.opacity(0.78)], startPoint: .top, endPoint: .bottom))
+                                          : AnyShapeStyle(skin.chip)))
+            .overlay(Capsule().strokeBorder(skin.fg.opacity(on ? 0 : 0.12), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private func gradientTitle(_ t: String, _ skin: SpeakerSkin, size: CGFloat) -> some View {
+    Text(t)
+        .font(.system(size: size, weight: .heavy, design: .rounded))
+        .foregroundStyle(LinearGradient(colors: [skin.fg, skin.fg.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+}
+
+private struct TopLine: View {
+    let e: SpeakerEntry
+    let skin: SpeakerSkin
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(skin.key).frame(width: 6, height: 6)
+            Text("小爱音箱").font(.system(size: 11.5, weight: .bold)).opacity(0.8)
+            Spacer(minLength: 2)
+            if e.stale { Image(systemName: "exclamationmark.icloud.fill").font(.system(size: 9)).opacity(0.6) }
+            Text(e.date, style: .time)
+                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .opacity(skin.dim)
+        }
+    }
 }
 
 struct SpeakerWidgetView: View {
@@ -227,98 +287,141 @@ struct SpeakerWidgetView: View {
 
     var body: some View {
         let skin = SpeakerSkin(e, scheme: scheme)
-        let st = e.status
         switch family {
         case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 1) {
-                Label("小爱音箱", systemImage: speakerIcon(st)).font(.system(size: 12, weight: .bold))
-                Text(headline(e)).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                if let st, st.sensor != nil {
-                    Text(st.sensor == true ? "传感器模式" : "全部都念").font(.system(size: 11)).opacity(0.7)
+            Button(intent: RefreshSpeakerIntent()) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Label("小爱音箱", systemImage: speakerIcon(e.status)).font(.system(size: 12, weight: .bold))
+                    Text(headline(e)).font(.system(size: 15, weight: .bold)).lineLimit(1)
+                    Text(subline(e)).font(.system(size: 11)).opacity(0.7).lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
             .containerBackground(for: .widget) { Color.clear }
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
-                Image(systemName: speakerIcon(st)).font(.system(size: 20, weight: .semibold))
+                Image(systemName: speakerIcon(e.status)).font(.system(size: 20, weight: .semibold))
             }
             .containerBackground(for: .widget) { Color.clear }
         case .systemMedium:
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 0) {
-                    SpeakerHeader(e: e, skin: skin)
-                    Spacer(minLength: 4)
-                    Image(systemName: speakerIcon(st))
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(LinearGradient(colors: [skin.key, skin.key.opacity(0.55)], startPoint: .top, endPoint: .bottom))
-                    Spacer(minLength: 4)
-                    Text(headline(e))
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                    if let p = st?.presence {
-                        Text(p ? "厨房有人" : "厨房没人").font(.system(size: 11, weight: .semibold)).opacity(skin.dim)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(spacing: 8) {
-                    if let st, st.loaded {
-                        SpeakerButton(title: st.switch == true ? "开着" : "关着",
-                                      symbol: st.switch == true ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                                      on: st.switch, cmd: st.switch == true ? "off" : "on", skin: skin)
-                        SpeakerButton(title: st.sensor == true ? "有人才念" : "全部都念",
-                                      symbol: st.sensor == true ? "sensor.fill" : "sensor",
-                                      on: st.sensor, cmd: st.sensor == true ? "sensor_off" : "sensor_on", skin: skin)
-                    }
-                    Button(intent: RefreshSpeakerIntent()) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .bold))
-                            Text("刷新").font(.system(size: 11, weight: .bold))
-                        }
-                        .opacity(skin.dim + 0.1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .frame(width: 118)
-            }
-            .foregroundStyle(skin.fg)
-            .padding(14)
-            .background(skin.background)
-            .containerBackground(for: .widget) { skin.background }
+            medium(skin)
         default:
+            small(skin)
+        }
+    }
+
+    /// 点空白处刷新：最底下铺一层刷新按钮，上面的字和图不接点击，只有几个按钮自己接
+    private func tapLayer() -> some View {
+        Button(intent: RefreshSpeakerIntent()) {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func controls(_ skin: SpeakerSkin) -> (power: Bool, sensor: Bool, ready: Bool) {
+        let st = e.status
+        return (st?.switch == true, st?.sensor == true, st?.loaded == true)
+    }
+
+    private func small(_ skin: SpeakerSkin) -> some View {
+        let c = controls(skin)
+        return ZStack {
+            tapLayer()
             VStack(alignment: .leading, spacing: 0) {
-                Button(intent: RefreshSpeakerIntent()) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        SpeakerHeader(e: e, skin: skin)
-                        Spacer(minLength: 2)
-                        Text(headline(e))
-                            .font(.system(size: 19, weight: .heavy, design: .rounded))
-                            .lineLimit(2).minimumScaleFactor(0.6)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 0) {
+                        HStack(spacing: 4) {
+                            Circle().fill(skin.key).frame(width: 6, height: 6)
+                            Text("小爱音箱").font(.system(size: 11, weight: .bold)).opacity(0.8)
+                        }
+                        .padding(.top, 2)
+                        Spacer(minLength: 0)
+                        art(e, skin, size: 52).offset(x: 3, y: -3)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .contentShape(Rectangle())
+                    .frame(height: 46)
+                    gradientTitle(headline(e), skin, size: 22)
+                    Text(subline(e)).font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(skin.key)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                if let st, st.loaded {
-                    HStack(spacing: 6) {
-                        SpeakerButton(title: st.switch == true ? "开" : "关",
-                                      symbol: st.switch == true ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                                      on: st.switch, cmd: st.switch == true ? "off" : "on", skin: skin)
-                        SpeakerButton(title: "传感",
-                                      symbol: st.sensor == true ? "sensor.fill" : "sensor",
-                                      on: st.sensor, cmd: st.sensor == true ? "sensor_off" : "sensor_on", skin: skin)
+                .allowsHitTesting(false)
+                HStack(spacing: 0) {
+                    RoundButton(intent: SpeakerCmdIntent(cmd: c.power ? "off" : "on"),
+                                symbol: "power", on: c.power, skin: skin, size: 34)
+                    Spacer(minLength: 0)
+                    RoundButton(intent: SpeakerCmdIntent(cmd: c.sensor ? "sensor_off" : "sensor_on"),
+                                symbol: c.sensor ? "sensor.fill" : "sensor", on: c.sensor, skin: skin, size: 34)
+                    Spacer(minLength: 0)
+                    RoundButton(intent: OpenTalkIntent(), symbol: "mic.fill", on: false, skin: skin, size: 34)
+                }
+                .padding(.top, 6)
+                .opacity(c.ready ? 1 : 0.4)
+                .disabled(!c.ready)
+            }
+            .padding(13)
+        }
+        .foregroundStyle(skin.fg)
+        .background(skin.background)
+        .containerBackground(for: .widget) { skin.background }
+    }
+
+    private func medium(_ skin: SpeakerSkin) -> some View {
+        let c = controls(skin)
+        return ZStack {
+            tapLayer()
+            HStack(spacing: 12) {
+                ZStack {
+                    RadialGradient(colors: [skin.accent.color.opacity(skin.isDark ? 0.28 : 0.18), .clear],
+                                   center: .center, startRadius: 0, endRadius: 70)
+                    art(e, skin, size: 118)
+                }
+                .frame(width: 124)
+                .allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        TopLine(e: e, skin: skin)
+                        Spacer(minLength: 2)
+                        gradientTitle(headline(e), skin, size: 30)
+                        Text(subline(e)).font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(skin.key)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.top, 1)
+                        Spacer(minLength: 6)
                     }
-                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    HStack(spacing: 6) {
+                        PillButton(intent: SpeakerCmdIntent(cmd: c.power ? "off" : "on"), symbol: "power",
+                                   title: c.power ? "开着" : "关着", on: c.power, skin: skin)
+                        PillButton(intent: SpeakerCmdIntent(cmd: c.sensor ? "sensor_off" : "sensor_on"),
+                                   symbol: c.sensor ? "sensor.fill" : "sensor",
+                                   title: c.sensor ? "有人念" : "都念", on: c.sensor, skin: skin)
+                        // 中号用链接直接打开 App 的喊话界面（最稳）
+                        Link(destination: URL(string: "routerkeeper://talk")!) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "mic.fill").font(.system(size: 11, weight: .bold))
+                                Text("喊话").font(.system(size: 11.5, weight: .bold)).lineLimit(1)
+                            }
+                            .foregroundStyle(skin.fg.opacity(0.88))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(skin.chip))
+                            .overlay(Capsule().strokeBorder(skin.key.opacity(0.6), lineWidth: 1))
+                        }
+                    }
+                    .opacity(c.ready ? 1 : 0.4)
+                    .disabled(!c.ready)
                 }
             }
-            .foregroundStyle(skin.fg)
-            .padding(14)
-            .background(skin.background)
-            .containerBackground(for: .widget) { skin.background }
+            .padding(.vertical, 14)
+            .padding(.leading, 8)
+            .padding(.trailing, 14)
         }
+        .foregroundStyle(skin.fg)
+        .background(skin.background)
+        .containerBackground(for: .widget) { skin.background }
     }
 }
 

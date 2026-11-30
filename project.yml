@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "5.9"
+    MARKETING_VERSION: "6.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -30,6 +30,9 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIFileSharingEnabled: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.hmb269.routerkeeper
+            CFBundleURLSchemes: [routerkeeper]
         LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: 在家里 Wi-Fi 下直接连路由器，用来新建和修改脚本
         NSMicrophoneUsageDescription: 按住说话时录音，发到家里的小爱音箱播放
