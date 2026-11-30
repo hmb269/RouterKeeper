@@ -207,9 +207,7 @@ struct FileView: View {
                 } else {
                     VStack(spacing: 0) {
                         HStack {
-                            Text("\(fileSize(file.size)) · \(file.text.split(separator: "\n", omittingEmptySubsequences: false).count) 行"
-                                 + (file.mtime.map { " · " + $0 } ?? "")
-                                 + (file.truncated ? " · 只显示前 1 MB" : ""))
+                            Text(info(file))
                                 .font(.caption2).foregroundStyle(.secondary)
                             Spacer()
                         }
@@ -256,6 +254,15 @@ struct FileView: View {
             }
         }
         .task { if file == nil { await load() } }
+    }
+
+    private func info(_ f: FsFile) -> String {
+        var parts: [String] = [fileSize(f.size)]
+        let lines = f.text.split(separator: "\n", omittingEmptySubsequences: false).count
+        parts.append("\(lines) 行")
+        if let m = f.mtime { parts.append(m) }
+        if f.truncated { parts.append("只显示前 1 MB") }
+        return parts.joined(separator: " · ")
     }
 
     private func load() async {
