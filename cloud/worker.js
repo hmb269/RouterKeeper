@@ -17,7 +17,7 @@
 //   POST /beat     心跳
 //   GET  /status   最近心跳和补发记录
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
 const TTL = 3 * 24 * 3600;                // 打卡记录保留 3 天
@@ -145,7 +145,13 @@ async function check(env, now) {
       // 先占位，防止下一分钟重复处理
       await env.RK.put(doneKey, "working", { expirationTtl: TTL });
 
+      // 新路由器打「id@时间」的卡；更老的路由器只打「id」，单个时间点的规则两种都认
       const acked = (await env.RK.get(`ack:${day.date}:${slot}`, "json")) || [];
+      if (times.length === 1) {
+        for (const c of (await env.RK.get(`ack:${day.date}:${r.id}`, "json")) || []) {
+          if (!acked.includes(c)) acked.push(c);
+        }
+      }
       let results = [];
       let summary;
       if (r.action === "task") {

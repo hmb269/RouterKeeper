@@ -244,6 +244,7 @@ struct CloudConfig: Decodable {
     var lastBeat: String?
     var lastError: String?
     var pendingAcks: Int?
+    var lastAck: String?
 }
 
 struct CloudLogResult: Decodable, Identifiable {
@@ -266,6 +267,20 @@ struct CloudStatus: Decodable {
     var syncedAt: String?
     var rules: Int
     var log: [CloudLog]
+    var version: String?
+    var latest: String?
+
+    /// Worker 版本比 App 自带的旧（版本号按数字逐段比较）
+    var outdated: Bool {
+        guard let l = latest, !l.isEmpty else { return false }
+        let a = (version ?? "0").split(separator: ".").map { Int($0) ?? 0 }
+        let b = l.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
+            if x != y { return x < y }
+        }
+        return false
+    }
 }
 
 // 自定义脚本

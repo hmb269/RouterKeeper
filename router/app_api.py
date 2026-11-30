@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.7"
+VERSION = "2.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1168,6 +1168,13 @@ def _flush_queue():
             try:
                 _cloud_req("/ack", {"date": item["date"], "rule": item["rule"],
                                     "channels": item["channels"]}, c)
+                # 旧版 Worker(1.0)只认「规则 id」不认「id@时间」,两种都打一遍,
+                # 不然旧 Worker 永远等不到打卡,每次都误发兜底
+                base = str(item["rule"]).split("@")[0]
+                if base != item["rule"]:
+                    _cloud_req("/ack", {"date": item["date"], "rule": base,
+                                        "channels": item["channels"]}, c)
+                _cloud_state["last_ack"] = f"{datetime.now():%Y-%m-%d %H:%M:%S} {item['rule']}"
             except Exception as e:
                 _cloud_state["last_error"] = f"打卡失败: {e}"[:200]
                 left.append(item)
@@ -1218,6 +1225,7 @@ def cloud_get(data):
         "last_beat": _cloud_state["last_beat"],
         "last_error": _cloud_state["last_error"],
         "pending_acks": len(_queue_load()),
+        "last_ack": _cloud_state.get("last_ack", ""),
     }
 
 
@@ -1266,6 +1274,9 @@ def cloud_test(data):
     return {"msg": f"连接正常(Worker v{p.get('version')}),{'规则已同步' if ok else '但同步失败:' + _cloud_state['last_error']}"}
 
 
+WORKER_LATEST = "1.1"      # 仓库里 cloud/worker.js 的版本
+
+
 def cloud_status(data):
     c = _cloud_cfg()
     if not _cloud_on(c):
@@ -1275,7 +1286,8 @@ def cloud_status(data):
     except Exception as e:
         raise ApiError(f"连不上 Worker: {e}")
     return {"beat": j.get("beat"), "synced_at": j.get("synced_at"), "rules": j.get("rules", 0),
-            "log": j.get("log", [])}
+            "log": j.get("log", []), "version": str(j.get("version") or ""),
+            "latest": WORKER_LATEST}
 
 
 # ============================================================
