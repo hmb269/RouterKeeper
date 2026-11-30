@@ -85,7 +85,14 @@ struct CookerProvider: TimelineProvider {
             let busy = e.status?.code == 2 || e.status?.code == 5
             var mins = Double(busy ? p.busyMin : p.idleMin)
             if e.stale || e.note != nil { mins = min(mins, 10) }
-            completion(Timeline(entries: [e], policy: .after(Date().addingTimeInterval(mins * 60))))
+            var next = Date().addingTimeInterval(mins * 60)
+            var entries = [e]
+            // 到了「还没煮就提醒」的时间：先按手上的状态换成提醒，再马上重新取一次
+            if let st = e.status, let r = st.nextRemind(remind: p.remind), r < next {
+                entries.append(CookerEntry(date: r, status: st, since: e.since, stale: e.stale, note: e.note, prefs: p))
+                next = r.addingTimeInterval(30)
+            }
+            completion(Timeline(entries: entries, policy: .after(next)))
         }
     }
 
@@ -220,15 +227,27 @@ private func art(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> CookerArt? {
                      size: size, steam: skin.isDark ? .white : Color(white: 0.55))
 }
 
+/// 过了提醒时间还没煮的那一顿
+private func overdue(_ e: CookerEntry) -> CookerMeal? {
+    e.status?.overdueMeal(remind: e.prefs.remind, now: e.date)
+}
+
+private func mealWord(_ name: String) -> String { name == "早餐" ? "早饭" : name }
+
+/// 没煮提醒的颜色
+private let overdueColor = Color(red: 1.0, green: 0.42, blue: 0.32)
+
 private func headline(_ e: CookerEntry) -> String {
     guard let st = e.status else { return "电饭锅" }
     if !st.online { return "已离线" }
+    if let m = overdue(e) { return mealWord(m.name) + "还没煮" }
     if st.code == 3 { return "饭好了" }
     return st.state
 }
 
 private func shortState(_ e: CookerEntry) -> String {
     guard let st = e.status, st.online else { return "离线" }
+    if overdue(e) != nil { return "没煮" }
     switch st.code {
     case 2: return "煮饭"
     case 3: return "好了"
@@ -482,9 +501,11 @@ private struct GlassCard<Content: View>: View {
 
 /// 状态大字：上亮下暗的渐变
 private func gradientTitle(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> some View {
-    Text(headline(e))
+    let warn = overdue(e) != nil
+    return Text(headline(e))
         .font(.system(size: size, weight: .heavy, design: .rounded))
-        .foregroundStyle(LinearGradient(colors: [skin.fg, skin.fg.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        .foregroundStyle(LinearGradient(colors: warn ? [overdueColor, overdueColor.opacity(0.75)] : [skin.fg, skin.fg.opacity(0.6)],
+                                        startPoint: .top, endPoint: .bottom))
         .minimumScaleFactor(0.7)
         .lineLimit(1)
 }
@@ -493,6 +514,7 @@ private func gradientTitle(_ e: CookerEntry, _ skin: Skin, size: CGFloat) -> som
 private struct MealBars: View {
     let meals: [CookerMeal]
     let skin: Skin
+    var overdue: String? = nil
     var body: some View {
         HStack(spacing: 8) {
             ForEach(meals, id: \.self) { m in
@@ -502,8 +524,8 @@ private struct MealBars: View {
                         Text(m.name == "早餐" ? "早饭" : m.name).font(.system(size: 10.5, weight: .bold))
                             .lineLimit(1)
                             .opacity(m.lit ? 0.92 : skin.dim)
-                        Text(word(m)).font(.system(size: 10.5, weight: .bold)).lineLimit(1)
-                            .foregroundStyle(m.lit ? skin.key : skin.fg.opacity(skin.dim))
+                        Text(m.name == overdue ? "没煮" : word(m)).font(.system(size: 10.5, weight: .bold)).lineLimit(1)
+                            .foregroundStyle(m.name == overdue ? overdueColor : m.lit ? skin.key : skin.fg.opacity(skin.dim))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -512,7 +534,9 @@ private struct MealBars: View {
     }
 
     @ViewBuilder private func bar(_ m: CookerMeal) -> some View {
-        if m.cooked {
+        if m.name == overdue {
+            Capsule().fill(overdueColor.opacity(0.25)).overlay(Capsule().strokeBorder(overdueColor, lineWidth: 1))
+        } else if m.cooked {
             Capsule().fill(LinearGradient(colors: [skin.key.opacity(0.6), skin.key], startPoint: .leading, endPoint: .trailing))
         } else if m.isReserved {
             Capsule().fill(LinearGradient(colors: [skin.key.opacity(0.15), skin.key.opacity(0.45)], startPoint: .leading, endPoint: .trailing))
@@ -571,7 +595,7 @@ private struct StatusGlass: View {
                 }
                 Spacer(minLength: 6)
                 if let meals = e.status?.meals, !meals.isEmpty {
-                    MealBars(meals: meals, skin: skin)
+                    MealBars(meals: meals, skin: skin, overdue: overdue(e)?.name)
                 }
             }
     }

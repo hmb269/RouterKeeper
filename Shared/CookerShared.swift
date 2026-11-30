@@ -61,6 +61,47 @@ struct CookerStatus: Codable {
     }
 }
 
+// MARK: - 到点还没煮
+
+extension CookerStatus {
+    private static func mins(_ t: String) -> Int? {
+        let p = t.split(separator: ":").compactMap { Int($0) }
+        return p.count == 2 ? p[0] * 60 + p[1] : nil
+    }
+
+    /// 已经过了提醒时间、还在这一顿的时段里、没煮也没预约、电饭锅也没在煮 → 返回这一顿
+    func overdueMeal(remind: [String: String], now: Date = Date()) -> CookerMeal? {
+        guard online, ![2, 3, 5].contains(code ?? -1) else { return nil }
+        let cal = Calendar.current
+        let nm = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        for m in meals where !m.cooked && !m.isReserved {
+            guard let t = remind[m.name], let r = Self.mins(t),
+                  let a = Self.mins(m.from), let b = Self.mins(m.to), a != b else { continue }
+            let inWindow = a < b ? (nm >= a && nm < b) : (nm >= a || nm < b)   // 认跨零点
+            guard inWindow else { continue }
+            // 都从时段开始算起比先后，跨零点也对
+            func rel(_ x: Int) -> Int { (x - a + 1440) % 1440 }
+            if rel(nm) >= rel(r) { return m }
+        }
+        return nil
+    }
+
+    /// 下一个提醒时间（小组件到点刷新一次）
+    func nextRemind(remind: [String: String], after now: Date = Date()) -> Date? {
+        let cal = Calendar.current
+        let day0 = cal.startOfDay(for: now)
+        var best: Date?
+        for m in meals where !m.cooked && !m.isReserved {
+            guard let t = remind[m.name], let r = Self.mins(t) else { continue }
+            for d in 0...1 {
+                let at = day0.addingTimeInterval(Double(d * 86400 + r * 60 + 5))
+                if at > now { best = min(best ?? at, at); break }
+            }
+        }
+        return best
+    }
+}
+
 /// 小组件用：不常驻连接，发一个请求、等回复、断开。
 enum RouterOneShot {
     static let requestTopic = "home/app/req"

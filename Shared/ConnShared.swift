@@ -186,6 +186,9 @@ struct WidgetPrefs: Codable, Equatable {
     var accent = "auto"     // WidgetAccent.id
     var style = "system"    // WidgetBG.id
     var art = "pearl"       // CookerArtStyle.id，"none" = 不画电饭锅
+    /// 到点还没煮就在小组件上提醒：饭点名字 → "HH:mm"（没有 = 不提醒）
+    var remind: [String: String] = WidgetPrefs.defaultRemind
+    static let defaultRemind = ["午饭": "11:00", "晚饭": "17:30"]
     static let options = [5, 10, 15, 30, 60]
 
     init() {}
@@ -198,6 +201,7 @@ struct WidgetPrefs: Codable, Equatable {
         accent = try c.decodeIfPresent(String.self, forKey: .accent) ?? "auto"
         style = try c.decodeIfPresent(String.self, forKey: .style) ?? "system"
         art = try c.decodeIfPresent(String.self, forKey: .art) ?? "pearl"
+        remind = try c.decodeIfPresent([String: String].self, forKey: .remind) ?? WidgetPrefs.defaultRemind
     }
 
     static func load() -> WidgetPrefs {

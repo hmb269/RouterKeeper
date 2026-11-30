@@ -108,6 +108,33 @@ struct CookerSettingsView: View {
                 }
 
                 Section {
+                    ForEach(remindNames, id: \.self) { name in
+                        HStack {
+                            Toggle(isOn: Binding(
+                                get: { prefs.remind[name] != nil },
+                                set: { on in
+                                    prefs.remind[name] = on ? (WidgetPrefs.defaultRemind[name] ?? periodStart(name)) : nil
+                                    savePrefs()
+                                })) {
+                                Text(name == "早餐" ? "早饭" : name)
+                            }
+                            if let t = prefs.remind[name] {
+                                DatePicker("", selection: Binding(
+                                    get: { hm(t) },
+                                    set: { prefs.remind[name] = fmt($0); savePrefs() }),
+                                           displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                } header: {
+                    Text("到点还没煮就提醒")
+                } footer: {
+                    Text("比如午饭设 11:00：过了 11 点、还在午饭时段里、电饭锅没煮过也没预约，小组件的状态就变成红色的「午饭还没煮」，煮了就自动恢复。提醒时间要在这一顿的饭点时段里。")
+                }
+
+                Section {
                     Button {
                         Task { await enableWidget() }
                     } label: {
@@ -358,6 +385,16 @@ struct CookerSettingsView: View {
             ok = false
             message = error.localizedDescription
         }
+    }
+
+    /// 有哪几顿可以设提醒：按路由器上的饭点时段，还没读到就用默认的三顿
+    private var remindNames: [String] {
+        let names = periods.map(\.name).filter { !$0.isEmpty }
+        return names.isEmpty ? ["早餐", "午饭", "晚饭"] : names
+    }
+
+    private func periodStart(_ name: String) -> String {
+        periods.first { $0.name == name }.map { fmt($0.from) } ?? "11:00"
     }
 
     private func hm(_ s: String) -> Date {
