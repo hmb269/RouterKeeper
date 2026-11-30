@@ -22,7 +22,11 @@ struct SpeakerCmdIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let s = SharedConn.load(), !s.host.isEmpty, !s.token.isEmpty else { return .result() }
-        _ = try? await RouterOneShot.call("speaker.cmd", ["cmd": cmd], settings: s, timeout: 10)
+        if cmd.hasPrefix("master_") {
+            _ = try? await RouterOneShot.call("speaker.master", ["on": cmd == "master_on"], settings: s, timeout: 10)
+        } else {
+            _ = try? await RouterOneShot.call("speaker.cmd", ["cmd": cmd], settings: s, timeout: 10)
+        }
         return .result()
     }
 }
@@ -130,7 +134,7 @@ private struct SpeakerSkin {
             // 跟随状态：会念 = 绿，暂时不念 = 琥珀，关了 / 连不上 = 灰
             switch e.status?.willSpeak {
             case true?: accent = WidgetAccent(id: "x", name: "", r: 0.30, g: 0.84, b: 0.58)
-            case false?: accent = e.status?.sensor == true && e.status?.switch == false
+            case false?: accent = e.status?.master != false && e.status?.sensor == true && e.status?.switch == false
                 ? WidgetAccent(id: "x", name: "", r: 1.00, g: 0.66, b: 0.30)
                 : WidgetAccent(id: "x", name: "", r: 0.62, g: 0.63, b: 0.66)
             default: accent = WidgetAccent(id: "x", name: "", r: 0.50, g: 0.70, b: 1.00)
@@ -177,6 +181,7 @@ private func speakerIcon(_ st: SpeakerStatus?) -> String {
 private func headline(_ e: SpeakerEntry) -> String {
     guard let st = e.status else { return e.note == nil ? "读取中" : "连不上" }
     if !st.loaded { return "没加载" }
+    if st.master == false { return "已关闭" }
     switch st.willSpeak {
     case true?: return "会念"
     case false?: return st.sensor == true ? "暂时不念" : "不念"
@@ -188,6 +193,7 @@ private func headline(_ e: SpeakerEntry) -> String {
 private func subline(_ e: SpeakerEntry) -> String {
     guard let st = e.status else { return e.note ?? "" }
     if !st.loaded { return st.msg }
+    if st.master == false { return "总开关关着，有人也不念" }
     var p: [String] = []
     p.append(st.sensor == true ? "传感器模式" : st.sensor == false ? "全部都念" : "")
     if st.sensor == true, let x = st.presence { p.append(x ? "厨房有人" : "厨房没人") }
@@ -197,6 +203,7 @@ private func subline(_ e: SpeakerEntry) -> String {
 
 private func screenWord(_ e: SpeakerEntry) -> String {
     guard let st = e.status, st.loaded else { return e.status == nil ? "--" : "离线" }
+    if st.master == false { return "已关闭" }
     switch st.willSpeak {
     case true?: return "播报中"
     case false?: return "静音"
@@ -304,9 +311,10 @@ struct SpeakerWidgetView: View {
         .buttonStyle(.plain)
     }
 
+    /// power = 总开关（老路由器没有总开关时当它开着）
     private func controls(_ skin: SpeakerSkin) -> (power: Bool, sensor: Bool, ready: Bool) {
         let st = e.status
-        return (st?.switch == true, st?.sensor == true, st?.loaded == true)
+        return (st?.master != false, st?.sensor == true, st?.loaded == true)
     }
 
     private func small(_ skin: SpeakerSkin) -> some View {
@@ -332,7 +340,7 @@ struct SpeakerWidgetView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
                 HStack(spacing: 0) {
-                    RoundButton(intent: SpeakerCmdIntent(cmd: c.power ? "off" : "on"),
+                    RoundButton(intent: SpeakerCmdIntent(cmd: c.power ? "master_off" : "master_on"),
                                 symbol: "power", on: c.power, skin: skin, size: 34)
                     Spacer(minLength: 0)
                     RoundButton(intent: SpeakerCmdIntent(cmd: c.sensor ? "sensor_off" : "sensor_on"),
@@ -383,8 +391,8 @@ struct SpeakerWidgetView: View {
                     }
                     .allowsHitTesting(false)
                     HStack(spacing: 6) {
-                        PillButton(intent: SpeakerCmdIntent(cmd: c.power ? "off" : "on"), symbol: "power",
-                                   title: c.power ? "开着" : "关着", on: c.power, skin: skin)
+                        PillButton(intent: SpeakerCmdIntent(cmd: c.power ? "master_off" : "master_on"), symbol: "power",
+                                   title: c.power ? "总开关" : "已关闭", on: c.power, skin: skin)
                         PillButton(intent: SpeakerCmdIntent(cmd: c.sensor ? "sensor_off" : "sensor_on"),
                                    symbol: c.sensor ? "sensor.fill" : "sensor",
                                    title: c.sensor ? "有人念" : "都念", on: c.sensor, skin: skin)

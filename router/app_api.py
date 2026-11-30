@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.9"
+VERSION = "3.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2427,7 +2427,61 @@ def cooker_status(data):
 # 音箱(task_trigger 加载的 /root/speaker/speak.py,通过它自己的 handle_speak 入口)
 # ============================================================
 
-def _speak_call(data, source="路由管家"):
+# ---------- 总开关:关了就什么都不念(短信、微信、自动化、电饭锅……),App 里自己打字 / 喊话的照念 ----------
+
+SPEAKER_MASTER_FILE = os.path.join(BASE_DIR, "speaker_master.json")
+_speak_local = threading.local()
+
+
+def _master_on():
+    return bool(_read_json(SPEAKER_MASTER_FILE, {"on": True}).get("on", True))
+
+
+def _speak_patch(sp):
+    """把 speak.py 的 enqueue / play_voice 包一层:总开关关着就直接丢掉。
+    这样不管消息从哪来(MQTT、HTTP、电饭锅、自动化)都拦得住,不用改 speak.py。"""
+    if sp is None or getattr(sp, "_rk_master_patched", False):
+        return
+
+    def wrap(fn, what):
+        def inner(*a, **kw):
+            if not _master_on() and not getattr(_speak_local, "bypass", False):
+                log(f"[音箱] 总开关关着,{what}没念")
+                return {"ok": True, "muted": True, "msg": f"音箱总开关关着,{what}没念"}
+            return fn(*a, **kw)
+        inner._rk_orig = fn
+        return inner
+
+    try:
+        if callable(getattr(sp, "enqueue", None)):
+            sp.enqueue = wrap(sp.enqueue, "这条消息")
+        if callable(getattr(sp, "play_voice", None)):
+            sp.play_voice = wrap(sp.play_voice, "这段喊话")
+        sp._rk_master_patched = True
+    except Exception as e:
+        log(f"音箱总开关挂不上: {e}")
+
+
+def speaker_master(data):
+    on = bool(data.get("on"))
+    _write_json(SPEAKER_MASTER_FILE, {"on": on, "at": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
+    _speak_patch(_g.get("_speak"))
+    log(f"音箱总开关{'打开' if on else '关闭'}")
+    out = speaker_status({})
+    out["result"] = "总开关已打开" if on else "总开关已关闭,什么都不念了"
+    return out
+
+
+def _speak_call(data, source="路由管家", bypass=False):
+    _speak_patch(_g.get("_speak"))
+    _speak_local.bypass = bypass
+    try:
+        return _speak_call_raw(data, source)
+    finally:
+        _speak_local.bypass = False
+
+
+def _speak_call_raw(data, source="路由管家"):
     fn = _g.get("handle_speak")
     if not callable(fn):
         raise ApiError("task_trigger 里没有 handle_speak(播报功能没装)")
@@ -2481,7 +2535,8 @@ def _pick(d, words, avoid=()):
 
 def speaker_status(data):
     sp = _g.get("_speak")
-    out = {"loaded": bool(sp), "ok": False, "msg": "", "switch": None, "sensor": None, "presence": None, "raw": {}}
+    out = {"loaded": bool(sp), "ok": False, "msg": "", "switch": None, "sensor": None, "presence": None, "raw": {},
+           "master": _master_on()}
     if not sp:
         out["msg"] = "播报模块没加载"
         return out
@@ -2532,7 +2587,8 @@ def speaker_say(data):
         raise ApiError("内容不能为空")
     sensor = str(data.get("sensor") or "")
     r = _speak_call({"from": str(data.get("from") or "")[:20], "text": text, "app": str(data.get("app") or "sms")[:10],
-                     "lang": str(data.get("lang") or "")[:10], "sensor": sensor if sensor in ("on", "off") else ""})
+                     "lang": str(data.get("lang") or "")[:10], "sensor": sensor if sensor in ("on", "off") else ""},
+                    bypass=True)
     if not r.get("ok", True):
         raise ApiError(str(r.get("msg") or "播报失败"))
     return {"msg": str(r.get("msg") or "已发给音箱")}
@@ -2546,7 +2602,7 @@ def speaker_voice_part(data):
     sensor = str(data.get("sensor") or "")
     if sensor in ("on", "off"):
         d["sensor"] = sensor
-    r = _speak_call(d)
+    r = _speak_call(d, bypass=True)
     if not r.get("ok", True):
         raise ApiError(str(r.get("msg") or "喊话失败"))
     return {"msg": str(r.get("msg") or "")}
@@ -2830,6 +2886,7 @@ ACTIONS = {
     "cooker.status": cooker_status,
     "speaker.status": speaker_status,
     "speaker.cmd": speaker_cmd,
+    "speaker.master": speaker_master,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,
@@ -2936,9 +2993,11 @@ _started = False
 
 
 def _cooker_patch_loop():
-    """cooker.py 可能比本模块晚加载:等一会儿,加载了就把跨零点时段的判断补上。"""
+    """cooker.py 可能比本模块晚加载:等一会儿,加载了就把跨零点时段的判断补上。
+    顺便给播报模块挂上音箱总开关。"""
     import sys
     for _ in range(120):
+        _speak_patch(_g.get("_speak"))
         m = _g.get("_cooker") or sys.modules.get("cooker")
         if m is not None and hasattr(m, "command"):
             _cooker_patch(m)

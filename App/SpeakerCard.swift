@@ -26,17 +26,19 @@ struct SpeakerCard: View {
 
                 if let st, st.loaded {
                     HStack(spacing: 10) {
-                        toggleChip(title: st.switch == true ? "开着" : "关着",
-                                   symbol: st.switch == true ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                                   on: st.switch == true) {
-                            await send(st.switch == true ? "off" : "on")
+                        toggleChip(title: "有人才念", symbol: "sensor.fill", on: st.sensor == true) {
+                            if st.sensor != true { await send("sensor_on") }
                         }
-                        toggleChip(title: st.sensor == true ? "有人才念" : "全部都念",
-                                   symbol: st.sensor == true ? "sensor.fill" : "sensor",
-                                   on: st.sensor == true) {
-                            await send(st.sensor == true ? "sensor_off" : "sensor_on")
+                        toggleChip(title: "全部都念", symbol: "speaker.wave.3.fill", on: st.sensor == false) {
+                            if st.sensor != false { await send("sensor_off") }
                         }
                     }
+                    .opacity(st.master == false ? 0.45 : 1)
+                    Text(st.master == false
+                         ? "总开关关着：短信、微信、自动化都不念。下面自己打字、喊话的照样念。"
+                         : (st.sensor == true ? "厨房有人自动打开、没人自动关上。" : "不管有没有人，来消息都念。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 sayBox
@@ -74,6 +76,12 @@ struct SpeakerCard: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
             Spacer()
+            if let st, st.loaded, st.master != nil {
+                Toggle("", isOn: Binding(get: { st.master != false },
+                                         set: { on in Task { await setMaster(on) } }))
+                    .labelsHidden()
+                    .disabled(loading)
+            }
             Button {
                 Task { await load(manual: true) }
             } label: {
@@ -92,7 +100,7 @@ struct SpeakerCard: View {
     private var color: Color {
         switch st?.willSpeak {
         case true?: return Theme.up
-        case false?: return st?.sensor == true && st?.loaded == true ? .orange : Color(white: 0.6)
+        case false?: return st?.master != false && st?.sensor == true && st?.loaded == true ? .orange : Color(white: 0.6)
         default: return blue
         }
     }
@@ -227,6 +235,21 @@ struct SpeakerCard: View {
         defer { loading = false }
         do {
             let r = try await api.get("speaker.cmd", ["cmd": cmd], as: SpeakerStatus.self)
+            st = r
+            messageOK = true
+            message = r.result
+            WidgetCenter.shared.reloadTimelines(ofKind: "SpeakerWidget")
+        } catch {
+            messageOK = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func setMaster(_ on: Bool) async {
+        loading = true
+        defer { loading = false }
+        do {
+            let r = try await api.get("speaker.master", ["on": on], as: SpeakerStatus.self)
             st = r
             messageOK = true
             message = r.result
