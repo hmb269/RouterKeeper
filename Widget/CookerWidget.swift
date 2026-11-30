@@ -992,6 +992,7 @@ struct RouterKeeperWidgets: WidgetBundle {
         CookerWidget()
         CookerRingWidget()
         CookerMealsWidget()
+        SpeakerWidget()
     }
 }
 

@@ -82,12 +82,14 @@ struct Rule: Codable, Identifiable, Hashable {
     var cloud: Bool = false
     var cloudDelay: Int = 5
     var cookerTo: String = ""        // 电饭锅检查：提醒推给谁（空 = 电饭锅自己的默认）
+    var speakLang: String = ""       // 音箱播报：""=默认 / 普通话 / 粤语
+    var speakSensor: String = ""     // 音箱播报：""=按音箱设置 / on=有人才念 / off=直接念
     var lastRun: String?
     var lastOk: Bool?
     var lastMsg: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, lastRun, lastOk, lastMsg
+        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, speakLang, speakSensor, lastRun, lastOk, lastMsg
     }
 }
 
@@ -109,6 +111,8 @@ extension Rule {
         channels = try c.decodeIfPresent([String].self, forKey: .channels) ?? []
         notifyResult = try c.decodeIfPresent(Bool.self, forKey: .notifyResult) ?? true
         cookerTo = try c.decodeIfPresent(String.self, forKey: .cookerTo) ?? ""
+        speakLang = try c.decodeIfPresent(String.self, forKey: .speakLang) ?? ""
+        speakSensor = try c.decodeIfPresent(String.self, forKey: .speakSensor) ?? ""
         cloud = try c.decodeIfPresent(Bool.self, forKey: .cloud) ?? false
         cloudDelay = try c.decodeIfPresent(Int.self, forKey: .cloudDelay) ?? 5
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)

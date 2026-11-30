@@ -37,6 +37,7 @@ struct TasksView: View {
                         RouterHeroCard(info: info)
                     }
                     CookerCard()
+                    SpeakerCard()
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(builtin) { t in
                             NavigationLink(value: t) {

@@ -89,6 +89,10 @@ struct RulesView: View {
 
     /// 规则到点做什么：(图标, 颜色, 文字)
     private func actionInfo(_ r: Rule) -> RuleAction {
+        if r.action == "speak" {
+            return RuleAction(symbol: "speaker.wave.2.fill", color: Color(red: 0.45, green: 0.75, blue: 1.0),
+                              text: "音箱念「" + String(r.content.prefix(20)) + (r.content.count > 20 ? "…" : "") + "」")
+        }
         if r.action == "cooker" {
             return RuleAction(symbol: "fork.knife", color: .orange,
                               text: "检查这顿煮了没" + (r.cookerTo.isEmpty ? "" : "，提醒 " + r.cookerTo))
@@ -543,9 +547,10 @@ struct RuleEditor: View {
 
                 Section {
                     Picker("动作", selection: $rule.action) {
-                        Text("发送消息").tag("message")
-                        Text("运行任务").tag("task")
+                        Text("发消息").tag("message")
+                        Text("跑任务").tag("task")
                         Text("电饭锅").tag("cooker")
+                        Text("音箱").tag("speak")
                     }
                     .pickerStyle(.segmented)
 
@@ -565,6 +570,31 @@ struct RuleEditor: View {
                                     .buttonStyle(.bordered)
                             }
                         }
+                    } else if rule.action == "speak" {
+                        ZStack(alignment: .topLeading) {
+                            if rule.content.isEmpty {
+                                Text("音箱要念的话").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
+                            }
+                            TextEditor(text: $rule.content).frame(minHeight: 80)
+                        }
+                        HStack {
+                            Text("插入：").font(.caption).foregroundStyle(.secondary)
+                            ForEach(["{日期}", "{时间}", "{星期}"], id: \.self) { v in
+                                Button(v) { rule.content += v }
+                                    .font(.caption)
+                                    .buttonStyle(.bordered)
+                            }
+                        }
+                        Picker("口音", selection: $rule.speakLang) {
+                            Text("默认").tag("")
+                            Text("普通话").tag("普通话")
+                            Text("粤语").tag("粤语")
+                        }
+                        Picker("没人的时候", selection: $rule.speakSensor) {
+                            Text("按音箱设置").tag("")
+                            Text("照样念").tag("off")
+                            Text("有人才念").tag("on")
+                        }
                     } else if rule.action == "cooker" {
                         Picker("提醒发给", selection: $rule.cookerTo) {
                             Text("电饭锅默认").tag("")
@@ -581,7 +611,9 @@ struct RuleEditor: View {
                 } header: {
                     Text("做什么")
                 } footer: {
-                    if rule.action == "cooker" {
+                    if rule.action == "speak" {
+                        Text("到点让小爱音箱念这句话。「照样念」= 不管厨房有没有人都念；「有人才念」= 没人就不念。音箱在路由器上，云端兜底替不了。")
+                    } else if rule.action == "cooker" {
                         Text("到点检查这一顿（早餐 / 午饭 / 晚饭）有没有煮：没煮就推送提醒，煮了或正在煮就不打扰。只读，不会控制电饭锅。时间要设在某一顿的时段里，比如午饭设 11:00。")
                     } else if rule.action == "task" {
                         Text("任务自己会推送的内容（比如脚本里的 push、Emby 保活的企业微信通知）照常发到它自己设置的渠道，这里不用管。")

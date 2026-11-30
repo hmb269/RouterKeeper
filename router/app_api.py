@@ -54,7 +54,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "2.8"
+VERSION = "2.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -452,14 +452,14 @@ def _clean_rule(r):
     if not days:
         raise ApiError("至少选一天")
     action = str(r.get("action") or "message")
-    if action not in ("message", "task", "cooker"):
-        raise ApiError("动作只能是发送消息、运行任务或检查电饭锅")
+    if action not in ("message", "task", "cooker", "speak"):
+        raise ApiError("动作只能是发送消息、运行任务、检查电饭锅或音箱播报")
     task = str(r.get("task") or "")
     if action == "task" and task not in tasks:
         raise ApiError(f"没有叫「{task}」的任务")
     content = str(r.get("content") or "")[:2000]
-    if action == "message" and not content.strip():
-        raise ApiError("消息内容不能为空")
+    if action in ("message", "speak") and not content.strip():
+        raise ApiError("消息内容不能为空" if action == "message" else "要念的内容不能为空")
     channels = [str(c) for c in (r.get("channels") or [])][:20]
     if action == "message" and not channels:
         raise ApiError("至少选一个推送渠道")
@@ -476,8 +476,11 @@ def _clean_rule(r):
         "task": task if action == "task" else "",
         "channels": channels,
         "notify_result": bool(r.get("notify_result", True)),
-        "cloud": bool(r.get("cloud", False)) and action != "cooker",   # 电饭锅检查云端替不了
+        "cloud": bool(r.get("cloud", False)) and action not in ("cooker", "speak"),   # 电饭锅、音箱云端替不了
         "cooker_to": str(r.get("cooker_to") or "")[:40] if action == "cooker" else "",
+        "speak_lang": str(r.get("speak_lang") or "")[:10] if action == "speak" else "",
+        "speak_sensor": (str(r.get("speak_sensor") or "") if str(r.get("speak_sensor") or "") in ("on", "off") else "")
+                        if action == "speak" else "",
         "cloud_delay": min(max(int(r.get("cloud_delay") or 5), 2), 60),
     }
 
@@ -568,6 +571,11 @@ def fire_rule(rule, how="定时"):
                     cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", done)
         elif rule["action"] == "cooker":
             ok, msg = _cooker_check(rule.get("cooker_to") or "")
+        elif rule["action"] == "speak":
+            res = _speak_call({"from": "", "text": _render_vars(rule.get("content", ""), now), "app": "sms",
+                               "lang": rule.get("speak_lang") or "", "sensor": rule.get("speak_sensor") or ""},
+                              "路由管家·自动化")
+            ok, msg = bool(res.get("ok")), str(res.get("msg") or "")[:300]
         else:
             ok, msg = _run_task_and_wait(rule, how, now)
     except Exception as e:
@@ -2415,6 +2423,136 @@ def cooker_status(data):
     return out
 
 
+# ============================================================
+# 音箱(task_trigger 加载的 /root/speaker/speak.py,通过它自己的 handle_speak 入口)
+# ============================================================
+
+def _speak_call(data, source="路由管家"):
+    fn = _g.get("handle_speak")
+    if not callable(fn):
+        raise ApiError("task_trigger 里没有 handle_speak(播报功能没装)")
+    if not _g.get("_speak"):
+        raise ApiError("播报模块没加载(/root/speaker/speak.py)")
+    r = fn(data, source=source)
+    return r if isinstance(r, dict) else {"ok": bool(r), "msg": str(r)}
+
+
+def _jsonable(v, depth=0):
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    if depth > 3:
+        return str(v)[:200]
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x, depth + 1) for k, x in list(v.items())[:40]}
+    if isinstance(v, (list, tuple, set)):
+        return [_jsonable(x, depth + 1) for x in list(v)[:40]]
+    if hasattr(v, "timestamp"):
+        try:
+            return datetime.fromtimestamp(v.timestamp()).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+    return str(v)[:200]
+
+
+def _bool_of(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str):
+        t = v.strip().lower()
+        if t in ("on", "true", "1", "开", "开着", "已开", "有人", "yes"):
+            return True
+        if t in ("off", "false", "0", "关", "关着", "已关", "没人", "无人", "no"):
+            return False
+    return None
+
+
+def _pick(d, words, avoid=()):
+    """在返回的字典里按关键字找一个开/关值(speak.py 的字段名不固定,尽量认)。"""
+    for k, v in d.items():
+        lk = str(k).lower()
+        if any(w in lk for w in words) and not any(a in lk for a in avoid):
+            b = _bool_of(v)
+            if b is not None:
+                return b
+    return None
+
+
+def speaker_status(data):
+    sp = _g.get("_speak")
+    out = {"loaded": bool(sp), "ok": False, "msg": "", "switch": None, "sensor": None, "presence": None, "raw": {}}
+    if not sp:
+        out["msg"] = "播报模块没加载"
+        return out
+    try:
+        st = _speak_call({"cmd": "state"})
+    except ApiError as e:
+        out["msg"] = str(e)
+        return out
+    flat = dict(st)
+    for k, v in st.items():                       # 嵌套一层的也看看
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                flat.setdefault(f"{k}.{k2}", v2)
+    out["ok"] = bool(st.get("ok", True))
+    out["msg"] = str(st.get("msg") or "")[:300]
+    out["sensor"] = _pick(flat, ("sensor", "mode", "传感器"), avoid=("presence", "someone", "有人"))
+    out["presence"] = _pick(flat, ("presence", "someone", "people", "occup", "有人", "在家"))
+    out["switch"] = _pick(flat, ("switch", "enable", "speak_on", "is_on", "开关", "state", "on"),
+                          avoid=("sensor", "mode", "presence", "someone", "msg", "ok"))
+    m = out["msg"]
+    if out["sensor"] is None and "传感器" in m:
+        out["sensor"] = ("传感器模式开" in m or "传感器模式 on" in m.lower() or "有人才念" in m)
+    if out["switch"] is None and m:
+        if any(w in m for w in ("已关", "关闭", "关着", "不念")):
+            out["switch"] = False
+        elif any(w in m for w in ("已开", "开启", "开着", "会念")):
+            out["switch"] = True
+    out["raw"] = _jsonable(st)
+    out["queue"] = _jsonable(getattr(sp, "queue_size", lambda: None)()) if callable(getattr(sp, "queue_size", None)) else None
+    return out
+
+
+def speaker_cmd(data):
+    cmd = str(data.get("cmd") or "")
+    if cmd not in ("on", "off", "sensor_on", "sensor_off", "sensor_toggle"):
+        raise ApiError("不支持的指令")
+    r = _speak_call({"cmd": cmd})
+    if not r.get("ok", True):
+        raise ApiError(str(r.get("msg") or "失败"))
+    out = speaker_status({})
+    out["result"] = str(r.get("msg") or "")
+    return out
+
+
+def speaker_say(data):
+    text = str(data.get("text") or "").strip()[:500]
+    if not text:
+        raise ApiError("内容不能为空")
+    sensor = str(data.get("sensor") or "")
+    r = _speak_call({"from": str(data.get("from") or "")[:20], "text": text, "app": str(data.get("app") or "sms")[:10],
+                     "lang": str(data.get("lang") or "")[:10], "sensor": sensor if sensor in ("on", "off") else ""})
+    if not r.get("ok", True):
+        raise ApiError(str(r.get("msg") or "播报失败"))
+    return {"msg": str(r.get("msg") or "已发给音箱")}
+
+
+def speaker_voice_part(data):
+    """App 录的喊话,一段一段发过来(单条 MQTT 消息有大小上限),收齐了 task_trigger 自己拼起来播。"""
+    d = {"cmd": "voice_part", "id": str(data.get("id") or "")[:40], "seq": data.get("seq"),
+         "total": data.get("total"), "data": str(data.get("data") or ""),
+         "from": str(data.get("from") or "")[:20]}
+    sensor = str(data.get("sensor") or "")
+    if sensor in ("on", "off"):
+        d["sensor"] = sensor
+    r = _speak_call(d)
+    if not r.get("ok", True):
+        raise ApiError(str(r.get("msg") or "喊话失败"))
+    return {"msg": str(r.get("msg") or "")}
+
+
+
 def cooker_check(data):
     ok, msg = _cooker_check(str(data.get("to") or ""))
     if not ok:
@@ -2690,6 +2828,10 @@ ACTIONS = {
     "system.update": system_update,
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
+    "speaker.status": speaker_status,
+    "speaker.cmd": speaker_cmd,
+    "speaker.say": speaker_say,
+    "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,
     "backup.import": backup_import,
     "cooker.check": cooker_check,
