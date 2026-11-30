@@ -426,10 +426,12 @@ struct BackupCard: View {
     @State private var importing = false
     @State private var pending: [String: Any]?
     @State private var pendingInfo = ""
+    @State private var pickingFolder = false
+    @ObservedObject private var auto = AutoBackup.shared
 
     var body: some View {
         CardSection(title: "备份",
-                    footer: "备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，存到「文件」里自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
+                    footer: "自动备份建议选「iCloud 云盘」里的文件夹，删了 App 或换手机都还在，最多留最近 20 份。备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
             Button {
                 Task { await exportAll() }
             } label: {
@@ -438,6 +440,10 @@ struct BackupCard: View {
             }
             .buttonStyle(.plain)
             .disabled(busy || !api.isConnected)
+
+            RowDivider()
+
+            autoRow
 
             RowDivider()
 
@@ -517,6 +523,63 @@ struct BackupCard: View {
         }
     }
 
+    // MARK: - 自动备份
+
+    private var autoSub: String {
+        if let e = auto.lastError { return e }
+        guard auto.enabled, let f = auto.folderName else { return "打开 App 时自动存一份，内容没变就不重复存" }
+        var t = "存到「\(f)」"
+        if let s = auto.lastSaved { t += " · 上次 \(shortTime(s + ":00"))" }
+        return t
+    }
+
+    private var autoRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath").font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.up).frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("打开 App 自动备份").font(.subheadline.weight(.semibold))
+                    Text(autoSub).font(.caption)
+                        .foregroundStyle(auto.lastError == nil ? Color.secondary : Color.orange)
+                        .lineLimit(2)
+                }
+                Spacer()
+                if auto.running { ProgressView().padding(.trailing, 4) }
+                Toggle("", isOn: Binding(get: { auto.enabled }, set: { on in
+                    if on && !auto.hasFolder { pickingFolder = true } else { auto.enabled = on }
+                }))
+                .labelsHidden()
+            }
+            if auto.enabled && auto.hasFolder {
+                HStack(spacing: 16) {
+                    Button("换文件夹") { pickingFolder = true }
+                    Button("现在备份一次") {
+                        Task {
+                            if let m = await auto.run(api: api, force: true) { ok = true; message = m }
+                        }
+                    }
+                    .disabled(!api.isConnected || auto.running)
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+                .padding(.leading, 38)
+            }
+        }
+        .padding(.vertical, 11)
+        .sheet(isPresented: $pickingFolder) {
+            FolderPicker { url in
+                pickingFolder = false
+                auto.setFolder(url)
+                Task {
+                    if let m = await auto.run(api: api, force: true) { ok = true; message = m }
+                }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
     private func row(_ title: String, sub: String?, symbol: String, color: Color) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(color).frame(width: 26)
@@ -543,13 +606,7 @@ struct BackupCard: View {
         message = "正在从路由器读取…"
         defer { busy = false }
         do {
-            let raw = try await api.call("backup.export", [:], timeout: 40)
-            let router = try JSONSerialization.jsonObject(with: raw)
-            let theme = ThemeStore.shared
-            let appPart = SettingsBackup(conn: current, themePreset: theme.preset, themeCustom: theme.custom)
-            let appObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(appPart))
-            let all: [String: Any] = ["kind": "routerkeeper-full", "version": 1, "app": appObj, "router": router]
-            let data = try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys])
+            let data = try FullBackup.data(try await FullBackup.build(api: api))
             exportDoc = BackupFile(data: data)
             message = nil
             exporting = true

@@ -62,7 +62,10 @@ struct RootView: View {
             if !api.isConfigured { tab = 4 }
             KeyboardDismisser.shared.install()
         }
-        .task(id: api.connectGeneration) { await autoUpdateRouter() }
+        .task(id: api.connectGeneration) {
+            await autoUpdateRouter()
+            if let m = await AutoBackup.shared.run(api: api), autoMsg == nil { autoMsg = m }
+        }
         .toast($autoMsg)
     }
 
