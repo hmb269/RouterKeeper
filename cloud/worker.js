@@ -16,8 +16,14 @@
 //   POST /ack      打卡 {date, rule, channels:[...]}
 //   POST /beat     心跳
 //   GET  /status   最近心跳和补发记录
+//   整机备份（手机加密后上传，Worker 只存密文，保留最近 4 份）：
+//   PUT  /blob/<名字>/<序号>   上传一段（每段 ≤ 20MB）
+//   POST /blob/<名字>/done     {parts, size, sha256, info}  上传完登记
+//   GET  /blobs                列表
+//   GET  /blob/<名字>/<序号>   下载一段
 
-const VERSION = "1.1";
+const VERSION = "1.2";
+const BLOB_KEEP = 4;
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
 const TTL = 3 * 24 * 3600;                // 打卡记录保留 3 天
@@ -50,6 +56,37 @@ async function handle(request, env, ctx) {
     return json({ ok: false, msg: "密钥不对" }, 403);
   }
   const path = new URL(request.url).pathname.replace(/\/+$/, "") || "/";
+
+  const bm = path.match(/^\/blob\/([A-Za-z0-9._-]{1,80})\/(\d{1,3}|done)$/);
+  if (bm) {
+    const [, name, part] = bm;
+    if (part === "done" && request.method === "POST") {
+      const b = await request.json();
+      const list = ((await env.RK.get("blobs", "json")) || []).filter(x => x.name !== name);
+      list.unshift({ name, parts: Number(b.parts) || 1, size: Number(b.size) || 0, sha256: String(b.sha256 || ""),
+                     info: b.info || {}, at: fmt(Date.now()).full });
+      for (const old of list.slice(BLOB_KEEP)) {
+        for (let i = 0; i < old.parts; i++) await env.RK.delete(`blob:${old.name}:${i}`);
+      }
+      await env.RK.put("blobs", JSON.stringify(list.slice(0, BLOB_KEEP)));
+      return json({ ok: true, kept: Math.min(list.length, BLOB_KEEP) });
+    }
+    if (part !== "done" && request.method === "PUT") {
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength > 24 * 1024 * 1024) return json({ ok: false, msg: "这一段太大" }, 413);
+      await env.RK.put(`blob:${name}:${part}`, buf);
+      return json({ ok: true, size: buf.byteLength });
+    }
+    if (part !== "done" && request.method === "GET") {
+      const buf = await env.RK.get(`blob:${name}:${part}`, "arrayBuffer");
+      if (!buf) return json({ ok: false, msg: "没有这一段" }, 404);
+      return new Response(buf, { headers: { "Content-Type": "application/octet-stream" } });
+    }
+  }
+
+  if (path === "/blobs") {
+    return json({ ok: true, blobs: (await env.RK.get("blobs", "json")) || [] });
+  }
 
   if (path === "/ping") {
     return json({ ok: true, version: VERSION, time: fmt(Date.now()).full });

@@ -96,3 +96,11 @@ save_state({"ip": "1.2.3.4"})
 App 的请求经 EMQX 发给路由器，路由器再转给内网的 ESP32（`http://<ESP32>/api/...`），所以在外面也能用。
 ESP32 地址自动从 `/tmp/dhcp.leases` 里找（主机名带 esp32 / abo / presence），找不到可以在页面里手动填，保存在 `/root/routerkeeper/presence.json`。
 小爱播报总开关仍然是 `speaker_master.json`，ESP32 的「小爱播报」开关通过 `abo_presence_bridge.py` 跟它同步。
+
+## 整机备份（换路由器用）
+
+「设置 → 备份 → 整机备份」：扫描路由器上自己装的东西（`/root` 下的脚本和数据、自己加的 `/etc/init.d` 服务、crontab、`/etc/config`、改过的系统配置、不属于软件包的程序和 `/etc` 目录、自己装的 opkg 包和 pip 库、开机自启的服务），勾选后路由器打包到 `/tmp/rkmig/`，手机在家里 Wi-Fi 下分段下载、校验 sha256，用你设的密码加密（PBKDF2-SHA256 20 万轮 + AES-256-GCM），存到「文件 › 我的 iPhone › 路由管家 › 整机备份」（留 6 份），可选同时传到云端 Worker（只存密文，留 4 份）。可以每周自动一次（要记住密码，存在本机钥匙串）。
+
+云端要用新版 `cloud/worker.js`（1.2 起有 `/blob` 接口），旧 Worker 重新部署一次即可，KV 和密钥不变。
+
+录像、日志、缓存、单个超过 60 MB 的文件自动跳过。整机还原（第二步）还在做。

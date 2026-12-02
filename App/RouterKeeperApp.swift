@@ -66,6 +66,7 @@ struct RootView: View {
         .task(id: api.connectGeneration) {
             await autoUpdateRouter()
             if let m = await AutoBackup.shared.run(api: api), autoMsg == nil { autoMsg = m }
+            if let m = await MigrateRunner.shared.autoRunIfDue(api: api) { autoMsg = m }
         }
         .toast($autoMsg)
         .onOpenURL { url in

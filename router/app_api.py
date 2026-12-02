@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.6"
+VERSION = "3.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1773,6 +1773,7 @@ SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
 LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
+            "migrate.export", "migrate.chunk", "migrate.cloud_cred",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
@@ -3343,6 +3344,351 @@ def backup_import(data):
 
 
 # ============================================================
+# 整机备份(换路由器用):把路由器上自己装的东西打成一个包,手机下载后加密保存
+# ============================================================
+#
+# 扫描:/root 下每一项、自己加的开机服务、定时任务、/etc/config、改过的系统配置、
+#       不属于任何软件包的程序和 /etc 目录、自己装的软件包和 pip 库、开机自启的服务。
+# 导出:按选中的项目打成 /tmp/rkmig/backup.tar.gz,里面带 manifest.json(还原时照着装);
+#       手机分段下载(migrate.chunk),校验 sha256,加密在手机上做,路由器不保存密码。
+# 只能在家里内网用(包里有令牌、密码、IRK)。
+
+MIG_DIR = "/tmp/rkmig"
+MIG_TAR = os.path.join(MIG_DIR, "backup.tar.gz")
+MIG_MAX_FILE = 60 * 1024 * 1024        # 单个文件超过这个就跳过(录像之类)
+MIG_MAX_TOTAL = 300 * 1024 * 1024      # 打包前总大小上限
+MIG_SKIP_EXT = (".mp4", ".mkv", ".ts", ".flv", ".h264", ".h265", ".avi", ".mov", ".m4v", ".pyc",
+                ".log", ".tmp", ".part", ".swp")
+MIG_SKIP_DIRS = ("__pycache__", ".cache", "node_modules", ".git")
+_mig_lock = threading.Lock()
+_mig_state = {"at": 0}
+
+
+def _mig_skip_name(name):
+    n = name.lower()
+    return n.endswith(MIG_SKIP_EXT) or re.search(r"\.log\.\d+$", n) is not None
+
+
+def _mig_walk_size(path):
+    """总大小(会被打包的部分)和跳过的大文件数。"""
+    total, skipped, files = 0, 0, 0
+    if os.path.islink(path) or os.path.isfile(path):
+        try:
+            sz = os.lstat(path).st_size
+        except Exception:
+            return 0, 0, 0
+        if not os.path.islink(path) and (sz > MIG_MAX_FILE or _mig_skip_name(os.path.basename(path))):
+            return 0, 1, 0
+        return sz, 0, 1
+    for root, dirs, fs in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in MIG_SKIP_DIRS and not os.path.islink(os.path.join(root, d))]
+        for f in fs:
+            fp = os.path.join(root, f)
+            try:
+                st = os.lstat(fp)
+            except Exception:
+                continue
+            if _mig_skip_name(f) or st.st_size > MIG_MAX_FILE:
+                skipped += 1
+                continue
+            total += st.st_size
+            files += 1
+    return total, skipped, files
+
+
+def _opkg_status(path):
+    """解析 opkg status:{包名: {"user": bool, "conffiles": [(路径, md5)]}}"""
+    out, cur = {}, None
+    try:
+        lines = open(path, encoding="utf-8", errors="ignore").read().split("\n")
+    except Exception:
+        return out
+    in_conf = False
+    for line in lines:
+        if line.startswith("Package: "):
+            cur = {"user": False, "installed": False, "conffiles": []}
+            out[line[9:].strip()] = cur
+            in_conf = False
+        elif cur is None:
+            continue
+        elif line.startswith("Status: "):
+            st = line[8:]
+            cur["installed"] = "installed" in st and "not-installed" not in st
+            cur["user"] = " user " in f" {st} "
+            in_conf = False
+        elif line.startswith("Conffiles:"):
+            in_conf = True
+        elif in_conf and line.startswith(" "):
+            parts = line.split()
+            if len(parts) >= 2:
+                cur["conffiles"].append((parts[0], parts[1]))
+        else:
+            in_conf = False
+    return out
+
+
+def _opkg_owned_files():
+    owned = set()
+    d = "/usr/lib/opkg/info"
+    try:
+        for f in os.listdir(d):
+            if f.endswith(".list"):
+                for line in open(os.path.join(d, f), encoding="utf-8", errors="ignore"):
+                    p = line.strip().split("\t")[0]
+                    if p:
+                        owned.add(p)
+    except Exception:
+        pass
+    return owned
+
+
+def _md5(path):
+    try:
+        return hashlib.md5(open(path, "rb").read()).hexdigest()
+    except Exception:
+        return ""
+
+
+def _mig_sysinfo():
+    info = {"model": _read("/tmp/sysinfo/model").strip() or _read("/proc/device-tree/model").strip("\x00\n "),
+            "board": _read("/tmp/sysinfo/board_name").strip(), "machine": os.uname().machine,
+            "hostname": os.uname().nodename}
+    rel = _read("/etc/openwrt_release")
+    for k in ("DISTRIB_ID", "DISTRIB_RELEASE", "DISTRIB_ARCH", "DISTRIB_TARGET", "DISTRIB_DESCRIPTION"):
+        m = re.search(rf"^{k}='?([^'\n]*)'?", rel, re.M)
+        if m:
+            info[k.replace("DISTRIB_", "").lower()] = m.group(1)
+    try:
+        info["lan_ip"] = subprocess.run(["uci", "-q", "get", "network.lan.ipaddr"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        pass
+    return info
+
+
+def _mig_scan_all():
+    owned = _opkg_owned_files()
+    status = _opkg_status("/usr/lib/opkg/status")
+    rom = _opkg_status("/rom/usr/lib/opkg/status")
+    installed = sorted(n for n, v in status.items() if v["installed"])
+    if rom:
+        user_pkgs = sorted(n for n in installed if n not in rom)
+    else:
+        user_pkgs = sorted(n for n in installed if status[n]["user"])
+    items = []
+
+    def add(iid, path, group, label, default=True, note=""):
+        size, skipped, files = _mig_walk_size(path)
+        items.append({"id": iid, "path": path, "group": group, "label": label, "size": size,
+                      "files": files, "skipped": skipped, "default": default and size <= 150 * 1024 * 1024, "note": note})
+
+    # /root 下每一项
+    try:
+        for name in sorted(os.listdir("/root")):
+            p = os.path.join("/root", name)
+            if name in (".cache",):
+                continue
+            big_media = bool(re.search(r"(clip|record|video|录像|snap|capture|media|download)", name, re.I))
+            add("root:" + name, p, "我的脚本和数据(/root)", name, default=not big_media,
+                note="看名字像录像 / 下载,默认不带" if big_media else "")
+    except Exception:
+        pass
+
+    # 自己加的开机服务
+    try:
+        for name in sorted(os.listdir("/etc/init.d")):
+            p = os.path.join("/etc/init.d", name)
+            if p not in owned:
+                add("init:" + name, p, "自己加的服务(/etc/init.d)", name)
+    except Exception:
+        pass
+
+    add("etc:config", "/etc/config", "系统配置", "/etc/config(网络、DHCP 绑定、防火墙…还原时挑着用)")
+    if os.path.exists("/etc/crontabs"):
+        add("etc:crontabs", "/etc/crontabs", "系统配置", "定时任务(crontab)")
+    if os.path.isdir("/etc/dropbear"):
+        add("etc:dropbear", "/etc/dropbear", "系统配置", "SSH 密钥(dropbear)")
+
+    # /etc 下不属于软件包、或者有自己加的文件的目录
+    skip_etc = {"config", "init.d", "rc.d", "crontabs", "dropbear", "opkg", "ssl", "uci-defaults", "modules.d",
+                "modules-boot.d", "hotplug.d", "board.d", "luci-uploads", "profile.d", "iproute2", "ppp", "sysctl.d"}
+    try:
+        for name in sorted(os.listdir("/etc")):
+            p = os.path.join("/etc", name)
+            if name in skip_etc or not os.path.isdir(p) or os.path.islink(p):
+                continue
+            custom = False
+            for root, dirs, fs in os.walk(p):
+                for f in fs:
+                    if os.path.join(root, f) not in owned:
+                        custom = True
+                        break
+                if custom:
+                    break
+            if custom:
+                add("etcdir:" + name, p, "软件的配置(/etc 下)", "/etc/" + name)
+    except Exception:
+        pass
+
+    # 改过的系统配置文件(软件包自带、但被改过的)
+    changed = []
+    for pkg, v in status.items():
+        for path, md5 in v["conffiles"]:
+            if path.startswith("/etc/config/") or path.startswith("/etc/crontabs/") or path.startswith("/etc/dropbear/"):
+                continue
+            if os.path.isfile(path) and _md5(path) != md5:
+                changed.append(path)
+    changed = sorted(set(changed))
+
+    # 不属于软件包的程序
+    for d in ("/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt"):
+        try:
+            for name in sorted(os.listdir(d)):
+                p = os.path.join(d, name)
+                if os.path.islink(p) or p in owned:
+                    continue
+                if os.path.isfile(p) or (d == "/opt" and os.path.isdir(p)):
+                    add("bin:" + p, p, "自己放的程序", p, note="跟 CPU 架构有关,新路由器不同架构要重新下载")
+        except Exception:
+            pass
+
+    # pip 装的 Python 库
+    pip = []
+    try:
+        r = subprocess.run(["python3", "-m", "pip", "list", "--format=freeze", "--disable-pip-version-check"],
+                           capture_output=True, text=True, timeout=60)
+        pip = [x.strip() for x in r.stdout.splitlines() if "==" in x]
+    except Exception:
+        pass
+    pip_user = []
+    py_pkgs = {n.replace("python3-", "").lower() for n in installed if n.startswith("python3-")}
+    for x in pip:
+        nm = x.split("==")[0].lower().replace("_", "-")
+        if nm not in py_pkgs and nm.replace("-", "_") not in py_pkgs:
+            pip_user.append(x)
+
+    services = []
+    try:
+        services = sorted({re.sub(r"^S\d+", "", f) for f in os.listdir("/etc/rc.d") if f.startswith("S")})
+    except Exception:
+        pass
+    return {"items": items, "changed": changed, "packages": user_pkgs, "pip": pip_user,
+            "services": services, "sysinfo": _mig_sysinfo()}
+
+
+def migrate_scan(data):
+    r = _mig_scan_all()
+    total = sum(i["size"] for i in r["items"] if i["default"])
+    r["default_total"] = total
+    return r
+
+
+def _mig_cleanup_later():
+    def job():
+        time.sleep(1800)
+        if time.time() - _mig_state.get("at", 0) >= 1700:
+            shutil.rmtree(MIG_DIR, ignore_errors=True)
+    threading.Thread(target=job, daemon=True).start()
+
+
+def migrate_export(data):
+    import tarfile
+    want = set(data.get("include") or [])
+    if not want:
+        raise ApiError("至少选一项")
+    if not _mig_lock.acquire(blocking=False):
+        raise ApiError("正在打包,等一会")
+    try:
+        scan = _mig_scan_all()
+        chosen = [i for i in scan["items"] if i["id"] in want]
+        total = sum(i["size"] for i in chosen)
+        if total > MIG_MAX_TOTAL:
+            raise ApiError(f"选中的东西太大({total // 1048576} MB),去掉几个大的再试")
+        try:
+            st = os.statvfs("/tmp")
+            free = st.f_bavail * st.f_frsize
+            if free < total * 0.8 + 20 * 1048576:
+                raise ApiError(f"路由器内存不够打包({free // 1048576} MB 可用),去掉几个大的再试")
+        except ApiError:
+            raise
+        except Exception:
+            pass
+        shutil.rmtree(MIG_DIR, ignore_errors=True)
+        os.makedirs(MIG_DIR, exist_ok=True)
+        skipped = []
+
+        def filt(ti):
+            base = os.path.basename(ti.name)
+            if ti.isdir() and base in MIG_SKIP_DIRS:
+                return None
+            if ti.isfile() and (_mig_skip_name(base) or ti.size > MIG_MAX_FILE):
+                skipped.append("/" + ti.name.split("/", 1)[1] if "/" in ti.name else ti.name)
+                return None
+            if ti.isdev() or ti.isfifo():
+                return None
+            return ti
+
+        manifest = {
+            "kind": "routerkeeper-migrate", "version": 1, "router_version": VERSION,
+            "created": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+            "sysinfo": scan["sysinfo"], "packages": scan["packages"], "pip": scan["pip"],
+            "services": scan["services"], "changed": scan["changed"],
+            "items": [{"id": i["id"], "path": i["path"], "group": i["group"], "label": i["label"], "size": i["size"]} for i in chosen],
+        }
+        with tarfile.open(MIG_TAR, "w:gz", compresslevel=6) as tf:
+            for i in chosen:
+                if os.path.exists(i["path"]) or os.path.islink(i["path"]):
+                    tf.add(i["path"], arcname="files" + i["path"], filter=filt)
+            for path in scan["changed"]:
+                if not any(path == i["path"] or path.startswith(i["path"].rstrip("/") + "/") for i in chosen):
+                    tf.add(path, arcname="files" + path, filter=filt)
+            manifest["skipped"] = skipped[:500]
+            raw = json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8")
+            import io
+            ti = tarfile.TarInfo("manifest.json")
+            ti.size = len(raw)
+            ti.mtime = int(time.time())
+            tf.addfile(ti, io.BytesIO(raw))
+        h = hashlib.sha256()
+        with open(MIG_TAR, "rb") as f:
+            for blk in iter(lambda: f.read(1048576), b""):
+                h.update(blk)
+        size = os.path.getsize(MIG_TAR)
+        _mig_state["at"] = time.time()
+        _mig_cleanup_later()
+        log(f"整机备份已打包:{size // 1024} KB,{len(chosen)} 项,跳过 {len(skipped)} 个大文件")
+        return {"size": size, "sha256": h.hexdigest(), "items": len(chosen), "skipped": skipped[:50],
+                "skipped_count": len(skipped), "packages": len(scan["packages"]), "pip": len(scan["pip"]),
+                "sysinfo": scan["sysinfo"], "created": manifest["created"]}
+    finally:
+        _mig_lock.release()
+
+
+def migrate_chunk(data):
+    if not os.path.exists(MIG_TAR):
+        raise ApiError("包不在了(超过 30 分钟会自动删),重新备份一次")
+    off = max(0, int(data.get("offset") or 0))
+    n = max(1, min(1536 * 1024, int(data.get("size") or 1048576)))
+    with open(MIG_TAR, "rb") as f:
+        f.seek(off)
+        blk = f.read(n)
+    _mig_state["at"] = time.time()
+    return {"offset": off, "data": base64.b64encode(blk).decode(), "total": os.path.getsize(MIG_TAR)}
+
+
+def migrate_done(data):
+    shutil.rmtree(MIG_DIR, ignore_errors=True)
+    return {"msg": "路由器上的临时包已删除"}
+
+
+def migrate_cloud_cred(data):
+    """手机直接把加密后的包传到云端 Worker,要地址和密钥(只给内网)。"""
+    c = _cloud_cfg()
+    if not _cloud_on(c):
+        raise ApiError("还没设置云端兜底(Cloudflare Worker),只存手机")
+    return {"url": c["url"].rstrip("/"), "key": c["key"]}
+
+
+# ============================================================
 # 浏览路由器上的文件(只读,只能在家里内网用)
 # ============================================================
 
@@ -3610,6 +3956,11 @@ ACTIONS = {
     "presence.backup_now": presence_backup_now,
     "presence.backups": presence_backups,
     "presence.restore": presence_restore,
+    "migrate.scan": migrate_scan,
+    "migrate.export": migrate_export,
+    "migrate.chunk": migrate_chunk,
+    "migrate.done": migrate_done,
+    "migrate.cloud_cred": migrate_cloud_cred,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,

@@ -448,6 +448,19 @@ struct BackupCard: View {
 
             RowDivider()
 
+            NavigationLink {
+                MigrateView()
+            } label: {
+                HStack {
+                    row("整机备份（换路由器用）", sub: "路由器上所有自己装的东西，加密存手机和云端，每周自动",
+                        symbol: "externaldrive.fill.badge.icloud", color: Color(red: 0.75, green: 0.50, blue: 1.0))
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            RowDivider()
+
             Button {
                 DocPicker.pickFile { url in readBackup(url) }
             } label: {
