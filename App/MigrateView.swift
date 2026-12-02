@@ -73,6 +73,25 @@ struct CloudBlob: Decodable, Identifiable, Hashable {
 struct CloudBlobs: Decodable { var ok: Bool; var blobs: [CloudBlob]? }
 
 enum MigFmt {
+    /// 中文日期：今天 00:23 / 昨天 23:54 / 12月1日 23:55 / 2025年12月1日
+    static func time(_ d: Date) -> String {
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        if cal.isDateInToday(d) { f.dateFormat = "'今天' HH:mm" }
+        else if cal.isDateInYesterday(d) { f.dateFormat = "'昨天' HH:mm" }
+        else if cal.component(.year, from: d) == cal.component(.year, from: Date()) { f.dateFormat = "M月d日 HH:mm" }
+        else { f.dateFormat = "yyyy年M月d日 HH:mm" }
+        return f.string(from: d)
+    }
+
+    static func day(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = Calendar.current.isDateInToday(d) ? "'今天'" : "M月d日"
+        return f.string(from: d)
+    }
+
     static func size(_ n: Int) -> String {
         if n < 1024 { return "\(n) B" }
         if n < 1024 * 1024 { return String(format: "%.0f KB", Double(n) / 1024) }
@@ -304,7 +323,7 @@ struct MigrateView: View {
                 Text("把路由器上自己装的东西（脚本、服务、定时任务、配置、软件清单）打成一个包，用备份密码加密后存手机，换路由器时用来还原。要连家里 Wi-Fi。勾选会记住，每周自动备份也按这里的勾选。")
                     .font(.subheadline)
                 if let last = runner.lastDone {
-                    Text("上次整机备份：\(last.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                    Text("上次整机备份：\(MigFmt.time(last))").font(.caption).foregroundStyle(.secondary)
                 }
             }
 

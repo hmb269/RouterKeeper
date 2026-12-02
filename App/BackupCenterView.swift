@@ -33,7 +33,7 @@ struct BackupEntryCard: View {
     private var summary: String {
         guard MigKeychain.load() != nil else { return "还没设备份密码，自动备份暂停中" }
         var parts = ["设置备份 \(auto.count) 份"]
-        if let d = mig.lastDone { parts.append("整机备份 \(d.formatted(.dateTime.month().day()))") } else { parts.append("还没整机备份") }
+        if let d = mig.lastDone { parts.append("整机备份 \(MigFmt.day(d))") } else { parts.append("还没整机备份") }
         return parts.joined(separator: " · ")
     }
 }
@@ -161,7 +161,7 @@ struct BackupCenterView: View {
             Toggle(isOn: $mig.autoWeekly) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("整机备份")
-                    Text(mig.lastDone.map { "每周一次，在家里 Wi-Fi 时 · 上次 \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "每周一次，在家里 Wi-Fi 时")
+                    Text(mig.lastDone.map { "每周一次，在家里 Wi-Fi 时 · 上次 \(MigFmt.time($0))" } ?? "每周一次，在家里 Wi-Fi 时")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -223,7 +223,7 @@ struct BackupCenterView: View {
                         .foregroundStyle(isMig ? Color(red: 0.75, green: 0.5, blue: 1.0) : Theme.accent).frame(width: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(isMig ? "整机备份" : "设置备份").font(.subheadline.weight(.semibold))
-                        Text(BackupStore.modDate(u).formatted(date: .abbreviated, time: .shortened) + " · " + MigFmt.size(BackupStore.size(u)))
+                        Text(MigFmt.time(BackupStore.modDate(u)) + " · " + MigFmt.size(BackupStore.size(u)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
