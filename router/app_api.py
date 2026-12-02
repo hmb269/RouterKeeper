@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.4"
+VERSION = "3.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1452,7 +1452,11 @@ def presence_enroll_cancel(data):
 def presence_settings(data):
     body = {}
     if "away" in data:
-        body["away"] = max(30, min(3600, int(data["away"])))
+        body["away"] = max(0, min(3600, int(data["away"])))
+    if "zh" in data:
+        body["zh"] = max(0, min(600, int(data["zh"])))
+    if "zs" in data:
+        body["zs"] = max(5, min(600, int(data["zs"])))
     if "rssi" in data:
         body["rssi"] = max(-110, min(-30, int(data["rssi"])))
     if "lb" in data:
@@ -1523,6 +1527,7 @@ def _presence_watch_loop():
             with _presence_lock:
                 _, st = _esp_host()
             fails = 0
+            _presence_backup_tick(st)
             cur = {p["id"]: (p["name"], bool(p["home"])) for p in st.get("people", [])}
             anyone = any(h for _, h in cur.values())
             if last is not None:
@@ -1581,6 +1586,159 @@ def presence_notify_test(data):
 
 def presence_log(data):
     return {"events": _read_json(PRESENCE_LOG_FILE, {"events": []}).get("events", [])[:int(data.get("limit") or 30)]}
+
+
+# ---------- 区域 / 自定义传感器 ----------
+
+def presence_zone(data):
+    body = {"id": int(data.get("id") or 0), "name": str(data.get("name") or "").strip()[:20],
+            "hi": int(data.get("hi") if data.get("hi") is not None else -40),
+            "lo": int(data.get("lo") if data.get("lo") is not None else -60)}
+    if data.get("index") is not None:
+        body["index"] = int(data["index"])
+    r = _esp_post("/api/zone", body)
+    _presence_mark_dirty()
+    return r
+
+
+def presence_zone_del(data):
+    r = _esp_post("/api/zone/del", {"id": int(data.get("id") or 0)})
+    _presence_mark_dirty()
+    return r
+
+
+def presence_sensor(data):
+    conds = []
+    for c in data.get("conds") or []:
+        conds.append({"kind": int(c.get("kind") or 0), "target": int(c.get("target") or 0),
+                      "zone": int(c.get("zone") or 0), "neg": bool(c.get("neg"))})
+    body = {"id": int(data.get("id") or 0), "name": str(data.get("name") or "").strip()[:24],
+            "mode": 1 if data.get("mode") else 0,
+            "on_delay": max(0, min(3600, int(data.get("on_delay") or 0))),
+            "off_delay": max(0, min(3600, int(data.get("off_delay") or 0))),
+            "conds": conds}
+    r = _esp_post("/api/sensor", body)
+    _presence_mark_dirty()
+    return r
+
+
+def presence_sensor_del(data):
+    r = _esp_post("/api/sensor/del", {"id": int(data.get("id") or 0)})
+    _presence_mark_dirty()
+    return r
+
+
+# ---------- ESP32 配置备份(含 IRK):板子坏了换新的,一键恢复 ----------
+
+PRESENCE_BK_DIR = os.path.join(BASE_DIR, "presence_backups")
+PRESENCE_BK_KEEP = 15
+_presence_dirty = {"v": True}
+
+
+def _presence_mark_dirty():
+    _presence_dirty["v"] = True
+
+
+def _presence_backup_files():
+    try:
+        fs = sorted((f for f in os.listdir(PRESENCE_BK_DIR) if f.startswith("esp-") and f.endswith(".json")), reverse=True)
+    except Exception:
+        fs = []
+    return fs
+
+
+def _presence_bk_summary(b):
+    return {"people": len(b.get("p") or []), "devices": len(b.get("d") or []),
+            "zones": len(b.get("z") or []), "sensors": len(b.get("vs") or []),
+            "names": [p.get("n") for p in (b.get("p") or [])][:8]}
+
+
+def _presence_do_backup(reason="手动"):
+    with _presence_lock:
+        host = _presence_cache["host"] or _esp_host()[0]
+        b = _esp_http(host, "/api/backup", timeout=8)
+    if not isinstance(b, dict) or b.get("kind") != "abo-presence-backup":
+        raise ApiError("ESP32 固件太旧,不支持备份。先把 ESP32 升级到 v1.2.0")
+    os.makedirs(PRESENCE_BK_DIR, exist_ok=True)
+    fs = _presence_backup_files()
+    if fs:
+        try:
+            last = _read_json(os.path.join(PRESENCE_BK_DIR, fs[0]), {})
+            if json.dumps(last.get("data"), sort_keys=True) == json.dumps(b, sort_keys=True):
+                _presence_dirty["v"] = False
+                return {"msg": "配置没变化,不用重复备份", "file": fs[0]}
+        except Exception:
+            pass
+    name = f"esp-{datetime.now():%Y%m%d-%H%M%S}.json"
+    _write_json(os.path.join(PRESENCE_BK_DIR, name),
+                {"at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "reason": reason, "data": b})
+    for f in _presence_backup_files()[PRESENCE_BK_KEEP:]:
+        try:
+            os.remove(os.path.join(PRESENCE_BK_DIR, f))
+        except Exception:
+            pass
+    _presence_dirty["v"] = False
+    log(f"[在家] ESP32 配置已备份({reason}):{name}")
+    return {"msg": "已备份", "file": name}
+
+
+def presence_backup_now(data):
+    return _presence_do_backup("手动")
+
+
+def presence_backups(data):
+    out = []
+    for f in _presence_backup_files():
+        b = _read_json(os.path.join(PRESENCE_BK_DIR, f), {})
+        d = b.get("data") or {}
+        item = {"file": f, "at": b.get("at", ""), "reason": b.get("reason", ""), "fw": d.get("fw", ""), "node": d.get("node", "")}
+        item.update(_presence_bk_summary(d))
+        out.append(item)
+    return {"backups": out}
+
+
+def presence_restore(data):
+    f = os.path.basename(str(data.get("file") or ""))
+    if data.get("backup"):
+        b = data["backup"]
+    else:
+        if not f:
+            raise ApiError("选一个备份")
+        b = _read_json(os.path.join(PRESENCE_BK_DIR, f), {}).get("data")
+    if not isinstance(b, dict) or not isinstance(b.get("p"), list):
+        raise ApiError("备份内容不对")
+    try:
+        _presence_do_backup("恢复前自动")       # 先把板子上现在的存一份
+    except Exception:
+        pass
+    r = _esp_post("/api/restore", {"backup": b, "keep_net": data.get("keep_net", True) is not False})
+    log(f"[在家] 已把备份 {f or '(上传)'} 恢复到 ESP32")
+    return r
+
+
+def _presence_backup_tick(state):
+    """watch 循环里调用:配置变了(名字、设备、区域、传感器)或者超过一天没备份,就自动备份。"""
+    sig = json.dumps([[(p.get("id"), p.get("name"), p.get("rule")) for p in state.get("people", [])],
+                      [(d.get("id"), d.get("name"), d.get("person"), d.get("type")) for d in state.get("devices", [])],
+                      [(z.get("id"), z.get("name"), z.get("hi"), z.get("lo")) for z in state.get("zones", [])],
+                      [(v.get("id"), v.get("name"), v.get("mode"), v.get("conds")) for v in state.get("sensors", [])],
+                      (state.get("s") or {}).get("away")], ensure_ascii=False, sort_keys=True)
+    if "sensors" not in state:
+        return                                  # 旧固件没有备份接口
+    fs = _presence_backup_files()
+    old = _presence_backup_tick.__dict__.get("sig")
+    age_ok = False
+    if fs:
+        try:
+            age_ok = (time.time() - os.path.getmtime(os.path.join(PRESENCE_BK_DIR, fs[0]))) < 86400
+        except Exception:
+            pass
+    if sig != old or not age_ok or _presence_dirty["v"]:
+        try:
+            _presence_do_backup("自动")
+            _presence_backup_tick.sig = sig
+        except Exception as e:
+            log(f"[在家] 自动备份失败: {e}")
 
 
 def presence_config(data):
@@ -3065,7 +3223,35 @@ def backup_export(data):
         "scripts": scripts,
         "script_settings": settings,
         "cooker": cooker,
+        "presence": _presence_export(),
     }
+
+
+def _presence_export():
+    """路由管家备份里带上在家检测:路由器这边的设置 + 最近一份 ESP32 配置(含 IRK)。"""
+    out = {"config": _read_json(PRESENCE_FILE, {}), "esp": None}
+    fs = _presence_backup_files()
+    if fs:
+        out["esp"] = _read_json(os.path.join(PRESENCE_BK_DIR, fs[0]), {})
+    return out
+
+
+def _presence_import(p):
+    if not isinstance(p, dict):
+        return ""
+    if isinstance(p.get("config"), dict) and p["config"]:
+        _write_json(PRESENCE_FILE, p["config"])
+    e = p.get("esp")
+    if isinstance(e, dict) and isinstance(e.get("data"), dict):
+        os.makedirs(PRESENCE_BK_DIR, exist_ok=True)
+        name = "esp-" + re.sub(r"[^0-9]", "", str(e.get("at") or ""))[:8] + "-" + re.sub(r"[^0-9]", "", str(e.get("at") or ""))[8:14] + ".json"
+        if len(name) < 20:
+            name = f"esp-{datetime.now():%Y%m%d-%H%M%S}.json"
+        e = dict(e)
+        e["reason"] = "从路由管家备份导入"
+        _write_json(os.path.join(PRESENCE_BK_DIR, name), e)
+        return "、在家检测配置(到「在家」页可以恢复到 ESP32)"
+    return ""
 
 
 def backup_import(data):
@@ -3141,7 +3327,12 @@ def backup_import(data):
                     cooker_param_save({"var": var, "value": v})
         except Exception as e:
             notes.append(f"电饭锅设置: {e}")
-    msg = f"已恢复 {len(rules.get('rules', []))} 条规则、{len(channels.get('webhooks', []))} 个 Webhook、{len(scripts)} 个脚本"
+    try:
+        pnote = _presence_import(b.get("presence"))
+    except Exception as e:
+        pnote = ""
+        notes.append(f"在家检测: {e}")
+    msg = f"已恢复 {len(rules.get('rules', []))} 条规则、{len(channels.get('webhooks', []))} 个 Webhook、{len(scripts)} 个脚本{pnote}"
     if notes:
         msg += "。部分没恢复:" + ";".join(notes)[:300]
     log(f"从备份恢复({b.get('created', '?')}),恢复前的文件在 {snap}")
@@ -3410,6 +3601,13 @@ ACTIONS = {
     "presence.notify": presence_notify,
     "presence.notify_test": presence_notify_test,
     "presence.log": presence_log,
+    "presence.zone": presence_zone,
+    "presence.zone_del": presence_zone_del,
+    "presence.sensor": presence_sensor,
+    "presence.sensor_del": presence_sensor_del,
+    "presence.backup_now": presence_backup_now,
+    "presence.backups": presence_backups,
+    "presence.restore": presence_restore,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,

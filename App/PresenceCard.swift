@@ -20,6 +20,33 @@ struct PresenceState: Decodable {
         var rssi: Int
         var wifi: Bool?
         var here: Bool
+        var zone: Int?
+    }
+
+    struct Zone: Decodable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        var hi: Int
+        var lo: Int
+        var occ: Bool
+    }
+
+    struct Cond: Codable, Hashable {
+        var kind: Int
+        var target: Int
+        var zone: Int
+        var neg: Bool
+    }
+
+    struct VSensor: Decodable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        var mode: Int
+        var onDelay: Int
+        var offDelay: Int
+        var state: Bool
+        var raw: Bool
+        var conds: [Cond]
     }
 
     struct Enroll: Decodable {
@@ -32,7 +59,7 @@ struct PresenceState: Decodable {
 
     struct Mqtt: Decodable { var on: Bool }
     struct HK: Decodable { var paired: Bool; var code: String }
-    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int? }
+    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int?; var zh: Int?; var zs: Int? }
     struct Bridge: Decodable { var ok: Bool; var age: Int }
 
     var v: String
@@ -54,12 +81,38 @@ struct PresenceState: Decodable {
     var enroll: Enroll?
     var people: [Person]
     var devices: [Device]
+    var zones: [Zone]?
+    var sensors: [VSensor]?
     var s: Conf?
     var host: String?
     var autoHost: Bool?
     var bridge: Bridge?
 
     func devices(of p: Person) -> [Device] { devices.filter { $0.person == p.id } }
+
+    /// 固件 1.2.0 起才有区域和自定义传感器
+    var supportsRules: Bool { sensors != nil }
+
+    func person(_ id: Int) -> Person? { people.first { $0.id == id } }
+    func device(_ id: Int) -> Device? { devices.first { $0.id == id } }
+    func zone(_ id: Int?) -> Zone? { guard let id, id != 0 else { return nil }; return zones?.first { $0.id == id } }
+
+    /// 「阿波的17air」
+    func fullName(_ d: Device) -> String { (person(d.person)?.name ?? "") + "的" + d.name }
+
+    /// 条件的中文说明
+    func describe(_ c: Cond) -> String {
+        let zn = zone(c.zone)?.name ?? "?"
+        switch c.kind {
+        case 1: return (device(c.target).map(fullName) ?? "?") + (c.neg ? " 不在家" : " 在家")
+        case 2: return (person(c.target)?.name ?? "?") + (c.neg ? " 不在家" : " 在家")
+        case 3: return (device(c.target).map(fullName) ?? "?") + (c.neg ? " 不在" : " 在") + zn
+        case 4: return (person(c.target)?.name ?? "?") + (c.neg ? " 不在" : " 在") + zn
+        case 5: return c.neg ? "家里没人" : "有人在家"
+        case 6: return zn + (c.neg ? "没人" : "有人")
+        default: return "?"
+        }
+    }
 
     var summary: String {
         let home = people.filter(\.home).map(\.name)
@@ -162,8 +215,16 @@ enum PresenceFmt {
 
     static func rule(_ r: Int) -> String { r == 0 ? "以手表为准" : "任一设备在家就算" }
 
-    static func detail(_ d: PresenceState.Device) -> String {
+    static func seconds(_ s: Int) -> String {
+        if s == 0 { return "0 秒" }
+        if s < 60 { return "\(s) 秒" }
+        if s % 60 == 0 { return "\(s / 60) 分钟" }
+        return "\(s / 60) 分 \(s % 60) 秒"
+    }
+
+    static func detail(_ d: PresenceState.Device, zone: String? = nil) -> String {
         var parts: [String] = []
+        if let zone { parts.append("在\(zone)") }
         parts.append(d.age < 0 ? "蓝牙未检测到" : "蓝牙 \(d.rssi) dBm · \(ago(d.age))")
         if let w = d.wifi { parts.append(w ? "Wi-Fi 在线" : "Wi-Fi 离线") }
         return parts.joined(separator: " · ")

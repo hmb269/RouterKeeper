@@ -18,6 +18,8 @@ struct PresenceView: View {
     @State private var lbDraft: Double?
     @State private var events: [PresenceEvent] = []
     @State private var showAllEvents = false
+    @State private var showAwayInput = false
+    @State private var awayInput = ""
 
     var body: some View {
         ScrollView {
@@ -27,6 +29,7 @@ struct PresenceView: View {
                     ForEach(st.people) { p in personCard(p, st: st) }
                     addPersonButton
                     eventsCard
+                    advancedCard(st)
                     settingsCard(st)
                     notifyCard
                     infoCard(st)
@@ -75,6 +78,20 @@ struct PresenceView: View {
             }
         } message: {
             Text("他的设备也会一起删掉。ESP32 会自动重启，家庭 App 里对应的开关和传感器会消失。")
+        }
+        .alert("离家判定（秒）", isPresented: $showAwayInput) {
+            TextField("0 ~ 3600", text: $awayInput)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                if let v = Int(awayInput.trimmingCharacters(in: .whitespaces)), (0...3600).contains(v) {
+                    Task { await saveSetting(["away": v], "离家判定改成 \(PresenceFmt.seconds(v))") }
+                } else {
+                    toast = "要填 0 到 3600 之间的整数"
+                }
+            }
+        } message: {
+            Text("最后一次收到蓝牙信号后，过多少秒算出门。0 = 一扫不到就算。")
         }
         .confirmationDialog("重启 ESP32？", isPresented: $confirmRestart, titleVisibility: .visible) {
             Button("重启") { Task { await restart() } }
@@ -202,7 +219,7 @@ struct PresenceView: View {
                 .frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.name).font(.subheadline.weight(.semibold))
-                Text(PresenceFmt.detail(d)).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(PresenceFmt.detail(d, zone: st?.zone(d.zone)?.name)).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer()
             if d.age >= 0 && d.age < 300 {
@@ -236,7 +253,7 @@ struct PresenceView: View {
 
     // MARK: - 设置
 
-    private static let awayOptions = [60, 90, 120, 180, 300, 600, 900]
+    private static let awayOptions = [0, 10, 30, 60, 90, 120, 180, 300, 600, 900]
 
     private func awayText(_ s: Int) -> String {
         s % 60 == 0 ? "\(s / 60) 分钟" : (s > 60 ? "\(s / 60) 分 \(s % 60) 秒" : "\(s) 秒")
@@ -259,30 +276,44 @@ struct PresenceView: View {
     @ViewBuilder
     private func awayRow(_ st: PresenceState) -> some View {
         let away = st.s?.away ?? 180
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("离家判定")
-                Text("蓝牙信号消失多久算出门").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Menu {
-                ForEach(Self.awayOptions, id: \.self) { v in
-                    Button {
-                        Task { await saveSetting(["away": v], "离家判定改成 \(awayText(v))") }
-                    } label: {
-                        if v == away { Label(awayText(v), systemImage: "checkmark") } else { Text(awayText(v)) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("离家判定")
+                    Text("最后一次收到信号后，过多久算出门").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Menu {
+                    ForEach(Self.awayOptions, id: \.self) { v in
+                        Button {
+                            Task { await saveSetting(["away": v], "离家判定改成 \(PresenceFmt.seconds(v))") }
+                        } label: {
+                            if v == away { Label(PresenceFmt.seconds(v), systemImage: "checkmark") } else { Text(PresenceFmt.seconds(v)) }
+                        }
                     }
+                    Divider()
+                    Button {
+                        awayInput = String(away)
+                        showAwayInput = true
+                    } label: { Label("自己填秒数…", systemImage: "keyboard") }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(PresenceFmt.seconds(away))
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Color.white.opacity(0.08), in: Capsule())
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(awayText(away))
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
-                }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .disabled(busy)
             }
-            .disabled(busy)
+            if away < 60 {
+                Label(away == 0 ? "0 秒：一扫不到就算出门（实际约 1.5 秒）。手机锁屏、手表不动时蓝牙会隔几秒到十几秒才广播一次，在家也会频繁跳成「不在家」。"
+                                : "不到 1 分钟：手机锁屏、手表不动时蓝牙广播会变稀，在家也可能偶尔跳成「不在家」。",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding(.vertical, 10)
     }
@@ -386,6 +417,60 @@ struct PresenceView: View {
             }
         }
         .padding(.vertical, 10)
+    }
+
+    private func advancedCard(_ st: PresenceState) -> some View {
+        CardSection(title: "进阶", footer: st.supportsRules ? nil : "区域、自定义传感器、备份需要 ESP32 固件 v1.2.0 以上（现在是 v\(st.v)）。到 ESP32 网页的「升级固件」里传新固件。") {
+            navRow(symbol: "square.split.2x2.fill", colors: (Color(red: 0.45, green: 0.75, blue: 1.0), Color(red: 0.35, green: 0.45, blue: 0.95)),
+                   title: "区域（分房间）",
+                   sub: zonesSub(st)) {
+                PresenceZonesView()
+            }
+            .disabled(!st.supportsRules)
+            RowDivider()
+            navRow(symbol: "slider.horizontal.3", colors: (Color(red: 0.75, green: 0.50, blue: 1.0), Color(red: 0.50, green: 0.35, blue: 0.95)),
+                   title: "自定义传感器",
+                   sub: sensorsSub(st)) {
+                PresenceSensorsView()
+            }
+            .disabled(!st.supportsRules)
+            RowDivider()
+            navRow(symbol: "externaldrive.fill.badge.timemachine", colors: (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
+                   title: "备份与搬家", sub: "板子坏了、路由器坏了怎么恢复") {
+                PresenceBackupView()
+            }
+        }
+    }
+
+    private func zonesSub(_ st: PresenceState) -> String {
+        guard let zs = st.zones else { return "需要新固件" }
+        if zs.isEmpty { return "按信号强弱分：卧室、客厅、厨房…" }
+        return zs.map { z in z.name + (z.occ ? "·有人" : "") }.joined(separator: "  ")
+    }
+
+    private func sensorsSub(_ st: PresenceState) -> String {
+        guard let ss = st.sensors else { return "需要新固件" }
+        if ss.isEmpty { return "例如：手表出门、手机在家 → 出门运动" }
+        return "\(ss.count) 个，\(ss.filter { v in v.state }.count) 个触发中"
+    }
+
+    private func navRow<D: View>(symbol: String, colors: (Color, Color), title: String, sub: String, @ViewBuilder dest: @escaping () -> D) -> some View {
+        NavigationLink {
+            dest()
+        } label: {
+            HStack(spacing: 12) {
+                GradientIcon(symbol: symbol, colors: colors, size: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(.primary)
+                    Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var notifyCard: some View {
