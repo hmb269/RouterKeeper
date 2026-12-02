@@ -468,6 +468,19 @@ struct PresenceView: View {
             }
             .disabled(!st.supportsRules)
             RowDivider()
+            navRow(symbol: "switch.2", colors: (Color(red: 1.0, green: 0.62, blue: 0.25), Color(red: 1.0, green: 0.40, blue: 0.30)),
+                   title: "虚拟设备",
+                   sub: st.virtual.map { $0.isEmpty ? "自己建开关、传感器、按钮，放进家庭 App 做自动化" : "\($0.count) 个：" + $0.prefix(4).map { v in v.name }.joined(separator: "、") } ?? "需要 ESP32 固件 v1.3.0") {
+                PresenceVirtualView()
+            }
+            .disabled(st.virtual == nil)
+            RowDivider()
+            navRow(symbol: "homekit", colors: (Color(red: 1.0, green: 0.75, blue: 0.25), Color(red: 1.0, green: 0.55, blue: 0.2)),
+                   title: "HomeKit 与高级设置",
+                   sub: st.hk.map { $0.paired ? "已加入家庭 · MQTT \(st.mqtt?.on == true ? "已连接" : "没连上")" : "未加入家庭 · 配对码 \($0.code)" } ?? "") {
+                PresenceAdvancedView()
+            }
+            RowDivider()
             navRow(symbol: "externaldrive.fill.badge.timemachine", colors: (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
                    title: "备份与搬家", sub: "板子坏了、路由器坏了怎么恢复") {
                 PresenceBackupView()

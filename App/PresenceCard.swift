@@ -61,7 +61,19 @@ struct PresenceState: Decodable {
 
     struct Mqtt: Decodable { var on: Bool }
     struct HK: Decodable { var paired: Bool; var code: String }
-    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int?; var zh: Int?; var zs: Int?; var scan: Int? }
+    struct Conf: Decodable {
+        var away: Int; var rssi: Int?; var lb: Int?; var zh: Int?; var zs: Int?; var scan: Int?
+        var mh: String?; var mp: Int?; var mu: String?; var mwset: Bool?; var pre: String?; var lp: Int?; var wpset: Bool?
+    }
+
+    struct VDev: Decodable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        var type: String
+        var autoOff: Int
+        var persist: Bool
+        var on: Bool
+    }
     struct Bridge: Decodable { var ok: Bool; var age: Int }
 
     var v: String
@@ -85,6 +97,7 @@ struct PresenceState: Decodable {
     var devices: [Device]
     var zones: [Zone]?
     var sensors: [VSensor]?
+    var virtual: [VDev]?
     var s: Conf?
     var host: String?
     var autoHost: Bool?

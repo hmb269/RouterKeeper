@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.8"
+VERSION = "3.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1459,13 +1459,60 @@ def presence_settings(data):
         body["zs"] = max(5, min(600, int(data["zs"])))
     if "scan" in data:
         body["scan"] = max(0, min(2, int(data["scan"])))
+    # 高级设置(和 ESP32 网页上的一样)
+    for k, n in (("mh", 64), ("mu", 64), ("mw", 64), ("pre", 32), ("wp", 64)):
+        if k in data:
+            body[k] = str(data[k])[:n]
+    if "mp" in data:
+        body["mp"] = max(1, min(65535, int(data["mp"])))
+    if "lp" in data:
+        body["lp"] = max(0, min(48, int(data["lp"])))
+    if "wp" in body and body["wp"] == " ":
+        body["wp"] = ""
     if "rssi" in data:
         body["rssi"] = max(-110, min(-30, int(data["rssi"])))
     if "lb" in data:
         body["lb"] = max(0, min(100, int(data["lb"])))
     if not body:
         raise ApiError("没有要改的")
-    return _esp_post("/api/settings", body)
+    r = _esp_post("/api/settings", body)
+    if "wp" in body:            # 改了 ESP32 网页密码,路由器这边也跟着换,不然下次连不上
+        c = _read_json(PRESENCE_FILE, {})
+        c["pass"] = body["wp"]
+        _write_json(PRESENCE_FILE, c)
+    return r
+
+
+def presence_virtual(data):
+    t = str(data.get("type") or "switch")
+    if t not in ("switch", "outlet", "light", "occupancy", "contact", "motion", "button"):
+        raise ApiError("类型不对")
+    return _esp_post("/api/virtual", {"id": int(data.get("id") or 0), "name": str(data.get("name") or "").strip()[:24],
+                                      "type": t, "auto_off": max(0, min(65535, int(data.get("auto_off") or 0))),
+                                      "persist": data.get("persist", True) is not False})
+
+
+def presence_virtual_del(data):
+    return _esp_post("/api/virtual/del", {"id": int(data.get("id") or 0)})
+
+
+def presence_virtual_set(data):
+    body = {"id": int(data.get("id") or 0)}
+    if "press" in data:
+        body["press"] = max(0, min(2, int(data["press"])))
+    elif data.get("toggle"):
+        body["toggle"] = True
+    else:
+        body["on"] = bool(data.get("on"))
+    return _esp_post("/api/virtual/set", body)
+
+
+def presence_unpair(data):
+    return _esp_post("/api/unpair", {})
+
+
+def presence_wifireset(data):
+    return _esp_post("/api/wifireset", {})
 
 
 def presence_restart(data):
@@ -1773,7 +1820,7 @@ SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
 LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
-            "migrate.export", "migrate.chunk", "migrate.cloud_cred",
+            "migrate.export", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
@@ -3985,6 +4032,11 @@ ACTIONS = {
     "presence.settings": presence_settings,
     "presence.restart": presence_restart,
     "presence.config": presence_config,
+    "presence.virtual": presence_virtual,
+    "presence.virtual_del": presence_virtual_del,
+    "presence.virtual_set": presence_virtual_set,
+    "presence.unpair": presence_unpair,
+    "presence.wifireset": presence_wifireset,
     "presence.notify": presence_notify,
     "presence.notify_test": presence_notify_test,
     "presence.log": presence_log,
