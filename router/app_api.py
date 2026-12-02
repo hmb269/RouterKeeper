@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.7"
+VERSION = "3.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3396,6 +3396,34 @@ def _mig_walk_size(path):
     return total, skipped, files
 
 
+def _mig_biggest(path, n=3):
+    """目录里最大的几个文件(会被打包的),帮用户判断要不要带。"""
+    if not os.path.isdir(path):
+        return []
+    big = []
+    for root, dirs, fs in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in MIG_SKIP_DIRS and not os.path.islink(os.path.join(root, d))]
+        for f in fs:
+            fp = os.path.join(root, f)
+            try:
+                sz = os.lstat(fp).st_size
+            except Exception:
+                continue
+            if _mig_skip_name(f) or sz > MIG_MAX_FILE:
+                continue
+            big.append((sz, os.path.relpath(fp, path)))
+    big.sort(reverse=True)
+    return [{"name": nm, "size": sz} for sz, nm in big[:n] if sz >= 512 * 1024]
+
+
+def _is_elf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except Exception:
+        return False
+
+
 def _opkg_status(path):
     """解析 opkg status:{包名: {"user": bool, "conffiles": [(路径, md5)]}}"""
     out, cur = {}, None
@@ -3476,20 +3504,23 @@ def _mig_scan_all():
         user_pkgs = sorted(n for n in installed if status[n]["user"])
     items = []
 
-    def add(iid, path, group, label, default=True, note=""):
+    def add(iid, path, group, label, default=True, note="", hide_empty=False):
         size, skipped, files = _mig_walk_size(path)
+        if hide_empty and files == 0 and (skipped > 0 or os.path.isfile(path)):
+            return                      # 只有日志 / 缓存这类会跳过的东西,不显示
         items.append({"id": iid, "path": path, "group": group, "label": label, "size": size,
-                      "files": files, "skipped": skipped, "default": default and size <= 150 * 1024 * 1024, "note": note})
+                      "files": files, "skipped": skipped, "default": default and size <= 150 * 1024 * 1024, "note": note,
+                      "biggest": _mig_biggest(path)})
 
     # /root 下每一项
     try:
         for name in sorted(os.listdir("/root")):
             p = os.path.join("/root", name)
-            if name in (".cache",):
+            if name in (".cache",) or name in MIG_SKIP_DIRS or _mig_skip_name(name):
                 continue
-            big_media = bool(re.search(r"(clip|record|video|录像|snap|capture|media|download)", name, re.I))
+            big_media = os.path.isdir(p) and bool(re.search(r"(clip|record|video|录像|capture|media|download)", name, re.I))
             add("root:" + name, p, "我的脚本和数据(/root)", name, default=not big_media,
-                note="看名字像录像 / 下载,默认不带" if big_media else "")
+                note="看名字像录像 / 下载,默认不带" if big_media else "", hide_empty=True)
     except Exception:
         pass
 
@@ -3546,8 +3577,16 @@ def _mig_scan_all():
                 p = os.path.join(d, name)
                 if os.path.islink(p) or p in owned:
                     continue
-                if os.path.isfile(p) or (d == "/opt" and os.path.isdir(p)):
-                    add("bin:" + p, p, "自己放的程序", p, note="跟 CPU 架构有关,新路由器不同架构要重新下载")
+                if os.path.isfile(p):
+                    if _is_elf(p):
+                        add("bin:" + p, p, "自己放的程序", p, note="程序本体,跟 CPU 架构有关;新路由器同架构可以直接用")
+                    else:
+                        head = _read(p)[:200] if os.path.getsize(p) < 64 * 1024 else ""
+                        pyw = head.startswith("#!") and "python" in head.split("\n", 1)[0]
+                        add("bin:" + p, p, "自己放的程序" if not pyw else "pip 库带的命令", p,
+                            note="pip 装库时会自动生成,带不带都行" if pyw else "脚本")
+                elif d == "/opt" and os.path.isdir(p):
+                    add("bin:" + p, p, "自己放的程序", p)
         except Exception:
             pass
 

@@ -15,9 +15,12 @@ struct MigItem: Decodable, Identifiable, Hashable {
     var skipped: Int?
     var isDefault: Bool
     var note: String?
+    var biggest: [Big]?
+
+    struct Big: Decodable, Hashable { var name: String; var size: Int }
 
     enum CodingKeys: String, CodingKey {
-        case id, path, group, label, size, files, skipped, note
+        case id, path, group, label, size, files, skipped, note, biggest
         case isDefault = "default"
     }
 }
@@ -411,6 +414,10 @@ struct MigrateView: View {
                                     if let s = item.skipped, s > 0 { Text("跳过 \(s) 个大文件") }
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
+                                if let b = item.biggest, !b.isEmpty {
+                                    Text("大的：" + b.map { "\($0.name) \(MigFmt.size($0.size))" }.joined(separator: "、"))
+                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                                }
                                 if let n = item.note, !n.isEmpty {
                                     Text(n).font(.caption2).foregroundStyle(.orange)
                                 }
