@@ -75,6 +75,60 @@ struct PresenceResp: Decodable {
     var reboot: Bool?
 }
 
+struct PresenceEvent: Decodable, Hashable {
+    var kind: String
+    var name: String
+    var text: String
+    var at: String
+
+    var icon: String {
+        switch kind {
+        case "arrive": return "house.fill"
+        case "leave": return "figure.walk"
+        case "nobody": return "house"
+        default: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var color: Color {
+        switch kind {
+        case "arrive": return Theme.up
+        case "leave": return Color(red: 0.45, green: 0.75, blue: 1.0)
+        case "nobody": return Color(white: 0.6)
+        default: return .orange
+        }
+    }
+
+    /// 今天的只显示时间，其它显示「12-01 08:30」
+    var shortTime: String {
+        let today = { () -> String in
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date())
+        }()
+        guard at.count >= 16 else { return at }
+        if at.hasPrefix(today) { return String(at.dropFirst(11).prefix(5)) }
+        return String(at.dropFirst(5).prefix(11))
+    }
+}
+
+struct PresenceEventsResp: Decodable { var events: [PresenceEvent] }
+
+struct PresenceNotify: Codable {
+    var on: Bool
+    var channels: [String]
+    var arrive: Bool
+    var leave: Bool
+    var nobody: Bool
+    var speakArrive: Bool
+    var quiet: Bool
+    var quietFrom: String
+    var quietTo: String
+}
+
+struct PresenceNotifyResp: Decodable {
+    var notify: PresenceNotify
+    var channels: [Channel]
+}
+
 struct PresenceConfig: Decodable {
     var host: String
     var passSet: Bool
@@ -119,6 +173,11 @@ enum PresenceFmt {
         if s < 3600 { return "\(s / 60) 分钟" }
         if s < 86400 { return "\(s / 3600) 小时 \(s % 3600 / 60) 分" }
         return "\(s / 86400) 天 \(s % 86400 / 3600) 小时"
+    }
+
+    /// 信号格数 0~1：-95 以下算 0，-55 以上算满格
+    static func bars(_ rssi: Int) -> Double {
+        min(1, max(0, Double(rssi + 95) / 40))
     }
 
     static let homeColor = Theme.up

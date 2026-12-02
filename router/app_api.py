@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.3"
+VERSION = "3.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1464,6 +1464,123 @@ def presence_settings(data):
 
 def presence_restart(data):
     return _esp_post("/api/restart", {})
+
+
+# ---------- 到家 / 出门通知 + 最近动态 ----------
+
+PRESENCE_LOG_FILE = os.path.join(BASE_DIR, "presence_log.json")
+PRESENCE_NOTIFY_DEFAULT = {"on": False, "channels": [], "arrive": True, "leave": True, "nobody": False,
+                           "speak_arrive": False, "quiet": False, "quiet_from": "23:00", "quiet_to": "07:00"}
+
+
+def _presence_notify_cfg():
+    n = dict(PRESENCE_NOTIFY_DEFAULT)
+    n.update(_read_json(PRESENCE_FILE, {}).get("notify") or {})
+    return n
+
+
+def _in_quiet(n, now=None):
+    if not n.get("quiet"):
+        return False
+    now = now or datetime.now()
+    try:
+        f = [int(x) for x in str(n.get("quiet_from")).split(":")]
+        t = [int(x) for x in str(n.get("quiet_to")).split(":")]
+    except Exception:
+        return False
+    cur, a, b = now.hour * 60 + now.minute, f[0] * 60 + f[1], t[0] * 60 + t[1]
+    return (a <= cur < b) if a <= b else (cur >= a or cur < b)
+
+
+def _presence_log_add(ev):
+    lg = _read_json(PRESENCE_LOG_FILE, {"events": []})
+    ev["at"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+    lg["events"] = ([ev] + lg.get("events", []))[:100]
+    _write_json(PRESENCE_LOG_FILE, lg)
+
+
+def _presence_announce(text, kind):
+    n = _presence_notify_cfg()
+    if not n.get("on"):
+        return
+    if kind in ("arrive", "leave", "nobody") and not n.get(kind):
+        return
+    if _in_quiet(n):
+        log(f"[在家] 免打扰时段,不推送:{text}")
+        return
+    if n.get("channels"):
+        threading.Thread(target=send_to, args=(n["channels"], "在家检测", text), daemon=True).start()
+
+
+def _presence_watch_loop():
+    """每 15 秒问一次 ESP32,谁到家 / 出门了就记一笔,按设置推送、让小爱念。"""
+    last = None           # {pid: (name, home)}
+    last_any = None
+    fails = 0
+    time.sleep(20)
+    while True:
+        try:
+            with _presence_lock:
+                _, st = _esp_host()
+            fails = 0
+            cur = {p["id"]: (p["name"], bool(p["home"])) for p in st.get("people", [])}
+            anyone = any(h for _, h in cur.values())
+            if last is not None:
+                for pid, (name, home) in cur.items():
+                    if pid in last and last[pid][1] != home:
+                        kind = "arrive" if home else "leave"
+                        text = f"{name}{'到家了' if home else '出门了'}"
+                        _presence_log_add({"kind": kind, "name": name, "text": text})
+                        log(f"[在家] {text}")
+                        _presence_announce(text, kind)
+                        n = _presence_notify_cfg()
+                        if home and n.get("on") and n.get("speak_arrive") and not _in_quiet(n):
+                            try:
+                                _speak_call({"from": "", "text": f"{name}回来了", "app": "sms", "lang": "", "sensor": "off"})
+                            except Exception as e:
+                                log(f"[在家] 到家播报失败: {e}")
+                if last_any and not anyone and cur:
+                    _presence_log_add({"kind": "nobody", "name": "", "text": "家里没人了"})
+                    _presence_announce("家里没人了", "nobody")
+            last, last_any = cur, anyone
+        except Exception:
+            fails += 1
+            if fails == 20:      # 连续 5 分钟连不上
+                _presence_log_add({"kind": "offline", "name": "", "text": "连不上 ESP32"})
+        time.sleep(15)
+
+
+def presence_notify(data):
+    c = _read_json(PRESENCE_FILE, {})
+    if data.get("save"):
+        n = _presence_notify_cfg()
+        for k in ("on", "arrive", "leave", "nobody", "speak_arrive", "quiet"):
+            if k in data:
+                n[k] = bool(data[k])
+        for k in ("quiet_from", "quiet_to"):
+            v = str(data.get(k) or "")
+            if re.fullmatch(r"\d{1,2}:\d{2}", v):
+                n[k] = v
+        if isinstance(data.get("channels"), list):
+            n["channels"] = [str(x)[:80] for x in data["channels"]][:10]
+        c["notify"] = n
+        _write_json(PRESENCE_FILE, c)
+    return {"notify": _presence_notify_cfg(), "channels": channels_list()["channels"]}
+
+
+def presence_notify_test(data):
+    n = _presence_notify_cfg()
+    if not n.get("channels"):
+        raise ApiError("先选推送渠道")
+    r = send_to(n["channels"], "在家检测", "测试:阿波到家了")
+    bad = [x for x in r if not x["ok"]]
+    if bad:
+        raise ApiError("、".join(f"{x['name']}:{x['msg']}" for x in bad))
+    return {"msg": f"已发到 {len(r)} 个渠道"}
+
+
+def presence_log(data):
+    return {"events": _read_json(PRESENCE_LOG_FILE, {"events": []}).get("events", [])[:int(data.get("limit") or 30)]}
 
 
 def presence_config(data):
@@ -3290,6 +3407,9 @@ ACTIONS = {
     "presence.settings": presence_settings,
     "presence.restart": presence_restart,
     "presence.config": presence_config,
+    "presence.notify": presence_notify,
+    "presence.notify_test": presence_notify_test,
+    "presence.log": presence_log,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,
@@ -3419,6 +3539,7 @@ def start(g):
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_cloud_loop, daemon=True).start()
     threading.Thread(target=_cooker_patch_loop, daemon=True).start()
+    threading.Thread(target=_presence_watch_loop, daemon=True).start()
     try:
         _ensure_script_files()
         _register_scripts()

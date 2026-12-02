@@ -14,6 +14,10 @@ struct PresenceView: View {
     @State private var deletePerson: PresenceState.Person?
     @State private var showConfig = false
     @State private var confirmRestart = false
+    @State private var rssiDraft: Double?
+    @State private var lbDraft: Double?
+    @State private var events: [PresenceEvent] = []
+    @State private var showAllEvents = false
 
     var body: some View {
         ScrollView {
@@ -22,7 +26,9 @@ struct PresenceView: View {
                 if let st {
                     ForEach(st.people) { p in personCard(p, st: st) }
                     addPersonButton
+                    eventsCard
                     settingsCard(st)
+                    notifyCard
                     infoCard(st)
                 } else if let error {
                     errorCard(error)
@@ -199,6 +205,11 @@ struct PresenceView: View {
                 Text(PresenceFmt.detail(d)).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer()
+            if d.age >= 0 && d.age < 300 {
+                Image(systemName: "cellularbars", variableValue: PresenceFmt.bars(d.rssi))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
             Text(d.here ? "在家" : "不在")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(d.here ? Color.black.opacity(0.85) : .secondary)
@@ -225,44 +236,210 @@ struct PresenceView: View {
 
     // MARK: - 设置
 
+    private static let awayOptions = [60, 90, 120, 180, 300, 600, 900]
+
+    private func awayText(_ s: Int) -> String {
+        s % 60 == 0 ? "\(s / 60) 分钟" : (s > 60 ? "\(s / 60) 分 \(s % 60) 秒" : "\(s) 秒")
+    }
+
     private func settingsCard(_ st: PresenceState) -> some View {
-        CardSection(title: "设置", footer: "离家判定：手表和手机的蓝牙信号消失这么久才算离家。太短容易误报（手表摘下、手机锁屏都会让信号断断续续）。") {
-            let away = st.s?.away ?? 180
-            HStack {
-                Text("离家判定")
-                Spacer()
-                Text(away >= 60 ? "\(away / 60) 分钟" : "\(away) 秒").foregroundStyle(.secondary)
-                Stepper("", value: Binding(get: { max(1, away / 60) },
-                                           set: { v in Task { await setAway(v * 60) } }),
-                        in: 1...15)
-                    .labelsHidden()
-                    .disabled(busy)
-            }
-            .padding(.vertical, 8)
+        CardSection(title: "检测设置") {
+            awayRow(st)
             RowDivider()
-            Button { showConfig = true } label: {
-                HStack {
-                    Text("ESP32 地址").foregroundStyle(.primary)
+            rssiRow(st)
+            RowDivider()
+            lbRow(st)
+            RowDivider()
+            hostRow(st)
+            RowDivider()
+            wifiRow(st)
+        }
+    }
+
+    @ViewBuilder
+    private func awayRow(_ st: PresenceState) -> some View {
+        let away = st.s?.away ?? 180
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("离家判定")
+                Text("蓝牙信号消失多久算出门").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Menu {
+                ForEach(Self.awayOptions, id: \.self) { v in
+                    Button {
+                        Task { await saveSetting(["away": v], "离家判定改成 \(awayText(v))") }
+                    } label: {
+                        if v == away { Label(awayText(v), systemImage: "checkmark") } else { Text(awayText(v)) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(awayText(away))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            }
+            .disabled(busy)
+        }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func rssiRow(_ st: PresenceState) -> some View {
+        let rssi = Double(st.s?.rssi ?? -100)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("信号门槛")
+                    Text("比这个弱的信号不算，调高一点出门判断更快").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(Int(rssiDraft ?? rssi)) dBm").font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            Slider(value: Binding(get: { rssiDraft ?? rssi }, set: { rssiDraft = $0 }), in: -100...(-60), step: 1, onEditingChanged: { editing in
+                if !editing, let v = rssiDraft {
+                    Task { await saveSetting(["rssi": Int(v)], "信号门槛改成 \(Int(v)) dBm"); rssiDraft = nil }
+                }
+            })
+            HStack {
+                Text("更灵敏 -100").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Text("-60 只认很近的").font(.caption2).foregroundStyle(.secondary)
+            }
+            let seen = st.devices.filter { $0.age >= 0 && $0.age < 120 }
+            if !seen.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("现在收到的信号（参考）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(seen) { d in
+                        HStack(spacing: 6) {
+                            Image(systemName: PresenceFmt.icon(d.type)).font(.caption).frame(width: 16)
+                            Text((st.people.first(where: { $0.id == d.person })?.name ?? "") + "的" + d.name).font(.caption)
+                            Spacer()
+                            Text("\(d.rssi) dBm").font(.caption.monospacedDigit())
+                                .foregroundStyle(Double(d.rssi) < (rssiDraft ?? rssi) ? Theme.down : Theme.up)
+                        }
+                    }
+                    Text("门槛要比你在家里最远角落的信号再低 5 左右，不然在家也会被判成出门。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func lbRow(_ st: PresenceState) -> some View {
+        let lb = Double(st.s?.lb ?? 10)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("板子指示灯亮度")
+                    Text("有人在家时的绿灯；0 = 不亮（出问题的红灯、黄灯照样亮）").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(Int(lbDraft ?? lb))%").font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            Slider(value: Binding(get: { lbDraft ?? lb }, set: { lbDraft = $0 }), in: 0...100, step: 5, onEditingChanged: { editing in
+                if !editing, let v = lbDraft {
+                    Task { await saveSetting(["lb": Int(v)], "指示灯亮度 \(Int(v))%"); lbDraft = nil }
+                }
+            })
+        }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func hostRow(_ st: PresenceState) -> some View {
+        Button { showConfig = true } label: {
+            HStack {
+                Text("ESP32 地址").foregroundStyle(.primary)
+                Spacer()
+                Text((st.autoHost == false ? "" : "自动 · ") + (st.host ?? "")).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func wifiRow(_ st: PresenceState) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Wi-Fi 辅助检测")
+                Text("给设备填固定 IP 后，路由器会顺便 ping 它").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let b = st.bridge {
+                Text(b.ok ? "运行中" : "没在运行")
+                    .foregroundStyle(b.ok ? Theme.up : .orange)
+            } else {
+                Text("未知").foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private var notifyCard: some View {
+        CardSection(title: "通知") {
+            NavigationLink {
+                PresenceNotifyView()
+            } label: {
+                HStack(spacing: 12) {
+                    GradientIcon(symbol: "bell.badge.fill", colors: (Color(red: 1.0, green: 0.55, blue: 0.35), Color(red: 0.95, green: 0.35, blue: 0.45)), size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("到家 / 出门通知").foregroundStyle(.primary)
+                        Text("推到企业微信 / Webhook，到家时让小爱念").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Text((st.autoHost == false ? "" : "自动 · ") + (st.host ?? "")).foregroundStyle(.secondary)
                     Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
                 }
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            RowDivider()
-            HStack {
-                Text("Wi-Fi 检测")
-                Spacer()
-                if let b = st.bridge {
-                    Text(b.ok ? "路由器在帮忙查" : "路由器端没在运行")
-                        .foregroundStyle(b.ok ? Theme.up : .orange)
-                } else {
-                    Text("未知").foregroundStyle(.secondary)
+        }
+    }
+
+    private var eventsCard: some View {
+        CardSection(title: "最近动态") {
+            if events.isEmpty {
+                Text("还没有记录。有人到家或出门会记在这里。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.vertical, 10)
+            } else {
+                ForEach(Array(events.prefix(showAllEvents ? 100 : 6).enumerated()), id: \.offset) { i, e in
+                    if i > 0 { RowDivider() }
+                    HStack(spacing: 10) {
+                        Image(systemName: e.icon)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(e.color)
+                            .frame(width: 22)
+                        Text(e.text).font(.subheadline)
+                        Spacer()
+                        Text(e.shortTime).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                }
+                if events.count > 6 {
+                    RowDivider()
+                    Button {
+                        withAnimation { showAllEvents.toggle() }
+                    } label: {
+                        Text(showAllEvents ? "收起" : "查看全部 \(events.count) 条")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.vertical, 10)
                 }
             }
-            .padding(.vertical, 10)
         }
     }
 
@@ -318,14 +495,15 @@ struct PresenceView: View {
         } catch {
             self.error = error.localizedDescription
         }
+        if let e = try? await api.get("presence.log", ["limit": 100], as: PresenceEventsResp.self) { events = e.events }
     }
 
-    private func setAway(_ sec: Int) async {
+    private func saveSetting(_ d: [String: Any], _ okMsg: String) async {
         busy = true
         defer { busy = false }
         do {
-            _ = try await api.get("presence.settings", ["away": sec], as: PresenceResp.self)
-            toast = "离家判定改成 \(sec / 60) 分钟"
+            _ = try await api.get("presence.settings", d, as: PresenceResp.self)
+            toast = okMsg
         } catch { toast = error.localizedDescription }
         await load()
     }
