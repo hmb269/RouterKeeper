@@ -77,3 +77,16 @@ push("标题", "内容", to=["企业微信·我的"])     # 指定渠道（App �
 st = load_state()                            # 读上次保存的数据
 save_state({"ip": "1.2.3.4"})
 ```
+
+## 在家检测（ESP32「阿波在家」）
+
+「任务」页的「在家」卡片显示谁在家、每台手表/手机在不在；点进去可以：
+
+- 添加 / 改名 / 删除成员，选「以手表为准」或「任一设备在家就算」
+- 给成员录入设备（App 里有倒计时和配对步骤），或者手动填 IRK
+- 改设备名字、归属、类型、固定 IP（给路由器做 Wi-Fi 检测）
+- 调离家判定时间、看 ESP32 运行状态、重启 ESP32
+
+App 的请求经 EMQX 发给路由器，路由器再转给内网的 ESP32（`http://<ESP32>/api/...`），所以在外面也能用。
+ESP32 地址自动从 `/tmp/dhcp.leases` 里找（主机名带 esp32 / abo / presence），找不到可以在页面里手动填，保存在 `/root/routerkeeper/presence.json`。
+小爱播报总开关仍然是 `speaker_master.json`，ESP32 的「小爱播报」开关通过 `abo_presence_bridge.py` 跟它同步。

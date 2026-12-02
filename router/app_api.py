@@ -49,12 +49,13 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.2"
+VERSION = "3.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1296,6 +1297,185 @@ def cloud_status(data):
     return {"beat": j.get("beat"), "synced_at": j.get("synced_at"), "rules": j.get("rules", 0),
             "log": j.get("log", []), "version": str(j.get("version") or ""),
             "latest": WORKER_LATEST}
+
+
+# ============================================================
+# 在家检测(ESP32「阿波在家」)
+# ============================================================
+#
+# ESP32 在内网开了 http://<IP>/api/... 管理接口,路由器替 App 转发,
+# 所以在外面用 4G 也能看谁在家、录入设备、改名字。
+# ESP32 的地址自动从 DHCP 租约里找(主机名带 esp32 / abo / presence),
+# 找不到可以在 App 里手动填;ESP32 设了网页密码的也在 App 里填。
+
+PRESENCE_FILE = os.path.join(BASE_DIR, "presence.json")
+PRESENCE_BRIDGE_STATE = "/tmp/abo_presence/state.json"
+_presence_cache = {"host": "", "at": 0}
+_presence_lock = threading.Lock()
+_no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _presence_cfg():
+    c = _read_json(PRESENCE_FILE, {})
+    return {"host": str(c.get("host") or "").strip(), "pass": str(c.get("pass") or "")}
+
+
+def _esp_http(host, path, body=None, timeout=6):
+    c = _presence_cfg()
+    url = f"http://{host}{path}"
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="GET" if body is None else "POST")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if c["pass"]:
+        tok = base64.b64encode(f"admin:{c['pass']}".encode()).decode()
+        req.add_header("Authorization", "Basic " + tok)
+    try:
+        with _no_proxy.open(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise ApiError("ESP32 设了网页密码,在「在家」页的设置里填上")
+        raw = e.read().decode("utf-8", "replace")
+    try:
+        return json.loads(raw)
+    except Exception:
+        raise ApiError("ESP32 返回的数据看不懂")
+
+
+def _presence_candidates():
+    out = []
+    c = _presence_cfg()
+    if c["host"]:
+        return [c["host"]]
+    if _presence_cache["host"]:
+        out.append(_presence_cache["host"])
+    try:
+        with open("/tmp/dhcp.leases", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 4:
+                    ip, name = parts[2], parts[3].lower()
+                    if any(k in name for k in ("esp32", "abo", "presence")) and ip not in out:
+                        out.append(ip)
+    except Exception:
+        pass
+    for h in ("abo-presence.lan", "abo-presence.local"):
+        if h not in out:
+            out.append(h)
+    return out
+
+
+def _esp_host():
+    """返回能连上的 ESP32 地址,顺便把 /api/state 的结果带回来,省一次请求。"""
+    errs = []
+    for h in _presence_candidates():
+        try:
+            st = _esp_http(h, "/api/state", timeout=4)
+            if isinstance(st, dict) and "people" in st and "node" in st:
+                _presence_cache["host"] = h
+                _presence_cache["at"] = time.time()
+                return h, st
+        except ApiError:
+            raise
+        except Exception as e:
+            errs.append(f"{h}: {e.__class__.__name__}")
+    if _presence_cfg()["host"]:
+        raise ApiError(f"连不上 ESP32({_presence_cfg()['host']})。看看板子是不是断电、断网,或者地址填错了")
+    raise ApiError("找不到 ESP32。确认它通电、连上了 Wi-Fi(灯是绿色或青色),或者在设置里手动填它的 IP")
+
+
+def _esp_post(path, body):
+    with _presence_lock:
+        host = _presence_cache["host"] or _esp_host()[0]
+        try:
+            r = _esp_http(host, path, body)
+        except ApiError:
+            raise
+        except Exception:
+            # 地址可能变了:重新找一次再试
+            _presence_cache["host"] = ""
+            host = _esp_host()[0]
+            r = _esp_http(host, path, body)
+    if not isinstance(r, dict) or not r.get("ok"):
+        raise ApiError((r or {}).get("msg") or "ESP32 没有执行成功")
+    return {"msg": r.get("msg") or "好了", "reboot": bool(r.get("reboot"))}
+
+
+def presence_state(data):
+    with _presence_lock:
+        host, st = _esp_host()
+    st["host"] = host
+    st["auto_host"] = not _presence_cfg()["host"]
+    b = _read_json(PRESENCE_BRIDGE_STATE, {})
+    age = int(time.time() - b["updated"]) if b.get("updated") else -1
+    st["bridge"] = {"ok": 0 <= age < 600, "age": age}
+    return st
+
+
+def presence_person(data):
+    name = str(data.get("name") or "").strip()[:20]
+    return _esp_post("/api/person", {"id": int(data.get("id") or 0), "name": name, "rule": 1 if data.get("rule") else 0})
+
+
+def presence_person_del(data):
+    return _esp_post("/api/person/del", {"id": int(data.get("id") or 0)})
+
+
+def presence_device(data):
+    body = {
+        "id": int(data.get("id") or 0),
+        "person": int(data.get("person") or 0),
+        "name": str(data.get("name") or "").strip()[:20],
+        "type": str(data.get("type") or "watch"),
+        "ip": str(data.get("ip") or "").strip()[:40],
+    }
+    if data.get("irk"):
+        body["irk"] = str(data.get("irk")).strip()
+    return _esp_post("/api/device", body)
+
+
+def presence_device_del(data):
+    return _esp_post("/api/device/del", {"id": int(data.get("id") or 0)})
+
+
+def presence_enroll(data):
+    return _esp_post("/api/enroll", {"person": int(data.get("person") or 0),
+                                     "type": str(data.get("type") or "watch"),
+                                     "name": str(data.get("name") or "").strip()[:20]})
+
+
+def presence_enroll_cancel(data):
+    return _esp_post("/api/enroll/cancel", {})
+
+
+def presence_settings(data):
+    body = {}
+    if "away" in data:
+        body["away"] = max(30, min(3600, int(data["away"])))
+    if "rssi" in data:
+        body["rssi"] = max(-110, min(-30, int(data["rssi"])))
+    if "lb" in data:
+        body["lb"] = max(0, min(100, int(data["lb"])))
+    if not body:
+        raise ApiError("没有要改的")
+    return _esp_post("/api/settings", body)
+
+
+def presence_restart(data):
+    return _esp_post("/api/restart", {})
+
+
+def presence_config(data):
+    c = _read_json(PRESENCE_FILE, {})
+    if data.get("save"):
+        c["host"] = str(data.get("host") or "").strip()[:64]
+        if "pass" in data:
+            c["pass"] = str(data.get("pass") or "")[:64]
+        _write_json(PRESENCE_FILE, c)
+        _presence_cache["host"] = ""
+        log(f"在家检测:ESP32 地址设为 {c['host'] or '自动'}")
+    return {"host": c.get("host") or "", "pass_set": bool(c.get("pass")), "found": _presence_cache["host"]}
 
 
 # ============================================================
@@ -3100,6 +3280,16 @@ ACTIONS = {
     "fs.restart": fs_restart,
     "speaker.cmd": speaker_cmd,
     "speaker.master": speaker_master,
+    "presence.state": presence_state,
+    "presence.person": presence_person,
+    "presence.person_del": presence_person_del,
+    "presence.device": presence_device,
+    "presence.device_del": presence_device_del,
+    "presence.enroll": presence_enroll,
+    "presence.enroll_cancel": presence_enroll_cancel,
+    "presence.settings": presence_settings,
+    "presence.restart": presence_restart,
+    "presence.config": presence_config,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,

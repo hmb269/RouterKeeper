@@ -1,0 +1,251 @@
+import SwiftUI
+
+// MARK: - 数据（ESP32「阿波在家」的 /api/state，经路由器转发）
+
+struct PresenceState: Decodable {
+    struct Person: Decodable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        var rule: Int
+        var home: Bool
+    }
+
+    struct Device: Decodable, Identifiable, Hashable {
+        var id: Int
+        var person: Int
+        var name: String
+        var type: String
+        var ip: String?
+        var age: Int
+        var rssi: Int
+        var wifi: Bool?
+        var here: Bool
+    }
+
+    struct Enroll: Decodable {
+        var on: Bool
+        var left: Int
+        var person: Int
+        var type: String
+        var result: String
+    }
+
+    struct Mqtt: Decodable { var on: Bool }
+    struct HK: Decodable { var paired: Bool; var code: String }
+    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int? }
+    struct Bridge: Decodable { var ok: Bool; var age: Int }
+
+    var v: String
+    var node: String
+    var up: Int?
+    var ip: String?
+    var wrssi: Int?
+    var adv: Int?
+    var rpa: Int?
+    var hit: Int?
+    var maxdev: Int?
+    var rst: String?
+    var drops: Int?
+    var reason: Int?
+    var kicks: Int?
+    var anyone: Bool?
+    var mqtt: Mqtt?
+    var hk: HK?
+    var enroll: Enroll?
+    var people: [Person]
+    var devices: [Device]
+    var s: Conf?
+    var host: String?
+    var autoHost: Bool?
+    var bridge: Bridge?
+
+    func devices(of p: Person) -> [Device] { devices.filter { $0.person == p.id } }
+
+    var summary: String {
+        let home = people.filter(\.home).map(\.name)
+        if people.isEmpty { return "还没有成员" }
+        if home.isEmpty { return "家里没人" }
+        if home.count == people.count && people.count > 1 { return "都在家" }
+        return home.joined(separator: "、") + " 在家"
+    }
+}
+
+struct PresenceResp: Decodable {
+    var msg: String
+    var reboot: Bool?
+}
+
+struct PresenceConfig: Decodable {
+    var host: String
+    var passSet: Bool
+    var found: String
+}
+
+enum PresenceFmt {
+    static func ago(_ s: Int) -> String {
+        if s < 0 { return "未检测到" }
+        if s < 5 { return "刚刚" }
+        if s < 60 { return "\(s) 秒前" }
+        if s < 3600 { return "\(s / 60) 分钟前" }
+        return "\(s / 3600) 小时前"
+    }
+
+    static func icon(_ type: String) -> String {
+        switch type {
+        case "watch": return "applewatch"
+        case "phone": return "iphone"
+        default: return "dot.radiowaves.left.and.right"
+        }
+    }
+
+    static func typeName(_ type: String) -> String {
+        switch type {
+        case "watch": return "手表"
+        case "phone": return "手机"
+        default: return "其他"
+        }
+    }
+
+    static func rule(_ r: Int) -> String { r == 0 ? "以手表为准" : "任一设备在家就算" }
+
+    static func detail(_ d: PresenceState.Device) -> String {
+        var parts: [String] = []
+        parts.append(d.age < 0 ? "蓝牙未检测到" : "蓝牙 \(d.rssi) dBm · \(ago(d.age))")
+        if let w = d.wifi { parts.append(w ? "Wi-Fi 在线" : "Wi-Fi 离线") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func uptime(_ s: Int) -> String {
+        if s < 3600 { return "\(s / 60) 分钟" }
+        if s < 86400 { return "\(s / 3600) 小时 \(s % 3600 / 60) 分" }
+        return "\(s / 86400) 天 \(s % 86400 / 3600) 小时"
+    }
+
+    static let homeColor = Theme.up
+    static let awayColor = Color(white: 0.55)
+}
+
+/// 成员头像：名字第一个字 + 在家绿点
+struct PersonAvatar: View {
+    let name: String
+    let home: Bool
+    var size: CGFloat = 44
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle()
+                .fill(home ? AnyShapeStyle(LinearGradient(colors: [Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)],
+                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                           : AnyShapeStyle(Color.white.opacity(0.12)))
+                .overlay(
+                    Text(String(name.prefix(1)))
+                        .font(.system(size: size * 0.42, weight: .bold))
+                        .foregroundStyle(home ? Color.black.opacity(0.8) : .secondary)
+                )
+                .frame(width: size, height: size)
+            if home {
+                Circle().fill(Theme.up)
+                    .frame(width: size * 0.28, height: size * 0.28)
+                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 2))
+            }
+        }
+    }
+}
+
+// MARK: - 首页卡片
+
+/// 任务页的「在家」卡片：谁在家、每台设备在不在；点进去管理成员和设备
+struct PresenceCard: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var st: PresenceState?
+    @State private var error: String?
+    @State private var hidden = false
+
+    var body: some View {
+        if !hidden {
+            NavigationLink {
+                PresenceView()
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .task(id: api.connectGeneration) {
+                guard api.isConnected else { return }
+                while !Task.isCancelled {
+                    await load()
+                    if hidden { return }
+                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                }
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                let c = st?.anyone == true ? Theme.up : (st == nil ? Color(red: 0.45, green: 0.75, blue: 1.0) : PresenceFmt.awayColor)
+                GradientIcon(symbol: st?.anyone == false ? "house" : "house.fill", colors: (c, c.opacity(0.55)), size: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("在家").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(st?.summary ?? (error == nil ? "读取中…" : "连不上 ESP32"))
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(st == nil ? (error == nil ? Color.secondary : Theme.down) : c)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let st, !st.people.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(st.people) { p in
+                        personChip(p, devices: st.devices(of: p))
+                    }
+                }
+            } else if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(24)
+        .contentShape(Rectangle())
+    }
+
+    private func personChip(_ p: PresenceState.Person, devices: [PresenceState.Device]) -> some View {
+        HStack(spacing: 8) {
+            PersonAvatar(name: p.name, home: p.home, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 4) {
+                    ForEach(devices) { d in
+                        Image(systemName: PresenceFmt.icon(d.type))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(d.here ? Theme.up : PresenceFmt.awayColor)
+                    }
+                    if devices.isEmpty {
+                        Text("没设备").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(p.home ? 0.10 : 0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func load() async {
+        do {
+            st = try await api.get("presence.state", as: PresenceState.self, timeout: 20)
+            error = nil
+        } catch {
+            let m = error.localizedDescription
+            if m.contains("不认识的操作") { hidden = true; return }   // 路由器端太旧，更新后才显示
+            self.error = m
+        }
+    }
+}

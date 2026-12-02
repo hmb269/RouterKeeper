@@ -36,6 +36,7 @@ struct TasksView: View {
                     if let info {
                         RouterHeroCard(info: info)
                     }
+                    PresenceCard()
                     CookerCard()
                     SpeakerCard()
                     LazyVGrid(columns: cols, spacing: 12) {

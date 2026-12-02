@@ -1,0 +1,797 @@
+import SwiftUI
+
+/// 「在家」管理页：成员、设备、录入、设置。所有操作都经路由器转发给 ESP32，在外面也能用。
+struct PresenceView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var st: PresenceState?
+    @State private var error: String?
+    @State private var toast: String?
+    @State private var busy = false
+
+    @State private var editPerson: PersonDraft?
+    @State private var editDevice: DeviceDraft?
+    @State private var enrollFor: PresenceState.Person?
+    @State private var deletePerson: PresenceState.Person?
+    @State private var showConfig = false
+    @State private var confirmRestart = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                header
+                if let st {
+                    ForEach(st.people) { p in personCard(p, st: st) }
+                    addPersonButton
+                    settingsCard(st)
+                    infoCard(st)
+                } else if let error {
+                    errorCard(error)
+                } else {
+                    ProgressView().controlSize(.large).padding(.top, 60)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 110)
+        }
+        .background(AppBackground())
+        .navigationTitle("在家")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .toast($toast)
+        .task(id: api.connectGeneration) {
+            guard api.isConnected else { return }
+            while !Task.isCancelled {
+                await load()
+                try? await Task.sleep(nanoseconds: 5 * 1_000_000_000)
+            }
+        }
+        .sheet(item: $editPerson) { d in
+            PersonEditSheet(draft: d) { msg in toast = msg; Task { await load() } }
+                .environmentObject(api)
+        }
+        .sheet(item: $editDevice) { d in
+            DeviceEditSheet(draft: d, people: st?.people ?? []) { msg in toast = msg; Task { await load() } }
+                .environmentObject(api)
+        }
+        .sheet(item: $enrollFor) { p in
+            EnrollSheet(person: p) { msg in if let msg { toast = msg }; Task { await load() } }
+                .environmentObject(api)
+        }
+        .sheet(isPresented: $showConfig) {
+            PresenceConfigSheet(found: st?.host ?? "") { msg in toast = msg; Task { await load() } }
+                .environmentObject(api)
+        }
+        .confirmationDialog("删除「\(deletePerson?.name ?? "")」？",
+                            isPresented: Binding(get: { deletePerson != nil }, set: { if !$0 { deletePerson = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let p = deletePerson { Task { await removePerson(p) } }
+            }
+        } message: {
+            Text("他的设备也会一起删掉。ESP32 会自动重启，家庭 App 里对应的开关和传感器会消失。")
+        }
+        .confirmationDialog("重启 ESP32？", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("重启") { Task { await restart() } }
+        } message: {
+            Text("大约 15 秒后恢复，期间家庭 App 里显示「未响应」。")
+        }
+    }
+
+    // MARK: - 顶部
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            let c = st?.anyone == true ? Theme.up : PresenceFmt.awayColor
+            GradientIcon(symbol: st?.anyone == false ? "house" : "house.fill", colors: (c, c.opacity(0.55)), size: 54)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(st?.summary ?? "读取中…").font(.title2.weight(.bold)).foregroundStyle(st == nil ? Color.secondary : c)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(24)
+        .padding(.top, 8)
+    }
+
+    private var subtitle: String {
+        guard let st else { return error == nil ? "正在连 ESP32…" : "连不上 ESP32" }
+        let away = (st.s?.away ?? 180)
+        return "蓝牙 + Wi-Fi 一起判断 · 离开 \(away >= 60 ? "\(away / 60) 分钟" : "\(away) 秒")没信号算离家"
+    }
+
+    private func errorCard(_ m: String) -> some View {
+        VStack(spacing: 12) {
+            GradientIcon(symbol: "antenna.radiowaves.left.and.right.slash",
+                         colors: (Color(red: 1.0, green: 0.55, blue: 0.35), Color(red: 0.95, green: 0.30, blue: 0.45)), size: 54)
+            Text("连不上 ESP32").font(.headline)
+            Text(m).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                Button("重试") { Task { await load() } }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 20).padding(.vertical, 9)
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .background(Theme.accent.gradient, in: Capsule())
+                Button("填地址") { showConfig = true }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 20).padding(.vertical, 9)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .glassCard(24)
+    }
+
+    // MARK: - 成员卡片
+
+    private func personCard(_ p: PresenceState.Person, st: PresenceState) -> some View {
+        let devs = st.devices(of: p)
+        let enrolling = st.enroll?.on == true && st.enroll?.person == p.id
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                PersonAvatar(name: p.name, home: p.home, size: 46)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(p.name).font(.headline)
+                    Text((p.home ? "在家" : "不在家") + " · " + PresenceFmt.rule(p.rule))
+                        .font(.caption)
+                        .foregroundStyle(p.home ? Theme.up : .secondary)
+                }
+                Spacer()
+                Menu {
+                    Button { enrollFor = p } label: { Label("录入设备", systemImage: "plus.circle") }
+                    Button { editDevice = DeviceDraft(person: p.id) } label: { Label("手动填 IRK", systemImage: "key") }
+                    Button { editPerson = PersonDraft(p) } label: { Label("改名字 / 判断方式", systemImage: "pencil") }
+                    Button(role: .destructive) { deletePerson = p } label: { Label("删除成员", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .glassCapsule()
+                }
+            }
+
+            if devs.isEmpty {
+                Text(enrolling ? "正在录入…" : "还没有设备，点下面「录入设备」")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(devs.enumerated()), id: \.element.id) { i, d in
+                        if i > 0 { RowDivider() }
+                        Button { editDevice = DeviceDraft(d) } label: { deviceRow(d) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+
+            Button { enrollFor = p } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.circle.fill")
+                    Text("录入设备")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(st.enroll?.on == true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(24)
+    }
+
+    private func deviceRow(_ d: PresenceState.Device) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: PresenceFmt.icon(d.type))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(d.here ? Theme.up : PresenceFmt.awayColor)
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(d.name).font(.subheadline.weight(.semibold))
+                Text(PresenceFmt.detail(d)).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer()
+            Text(d.here ? "在家" : "不在")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(d.here ? Color.black.opacity(0.85) : .secondary)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(d.here ? AnyShapeStyle(Theme.up) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    private var addPersonButton: some View {
+        Button { editPerson = PersonDraft() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person.badge.plus")
+                Text("添加成员")
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .glassCard(18)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 设置
+
+    private func settingsCard(_ st: PresenceState) -> some View {
+        CardSection(title: "设置", footer: "离家判定：手表和手机的蓝牙信号消失这么久才算离家。太短容易误报（手表摘下、手机锁屏都会让信号断断续续）。") {
+            let away = st.s?.away ?? 180
+            HStack {
+                Text("离家判定")
+                Spacer()
+                Text(away >= 60 ? "\(away / 60) 分钟" : "\(away) 秒").foregroundStyle(.secondary)
+                Stepper("", value: Binding(get: { max(1, away / 60) },
+                                           set: { v in Task { await setAway(v * 60) } }),
+                        in: 1...15)
+                    .labelsHidden()
+                    .disabled(busy)
+            }
+            .padding(.vertical, 8)
+            RowDivider()
+            Button { showConfig = true } label: {
+                HStack {
+                    Text("ESP32 地址").foregroundStyle(.primary)
+                    Spacer()
+                    Text((st.autoHost == false ? "" : "自动 · ") + (st.host ?? "")).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            RowDivider()
+            HStack {
+                Text("Wi-Fi 检测")
+                Spacer()
+                if let b = st.bridge {
+                    Text(b.ok ? "路由器在帮忙查" : "路由器端没在运行")
+                        .foregroundStyle(b.ok ? Theme.up : .orange)
+                } else {
+                    Text("未知").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func infoCard(_ st: PresenceState) -> some View {
+        CardSection(title: "ESP32") {
+            infoRow("固件", "v\(st.v) · 节点 \(st.node)")
+            RowDivider()
+            infoRow("IP / Wi-Fi 信号", "\(st.ip ?? "-") · \(st.wrssi.map { "\($0) dBm" } ?? "-")")
+            RowDivider()
+            infoRow("已运行", st.up.map { PresenceFmt.uptime($0) } ?? "-")
+            RowDivider()
+            infoRow("上次启动", st.rst ?? "-")
+            RowDivider()
+            infoRow("Wi-Fi 断开", "\(st.drops ?? 0) 次" + ((st.drops ?? 0) > 0 ? "（原因 \(st.reason ?? 0)）" : "") + " · 看门狗 \(st.kicks ?? 0) 次")
+            RowDivider()
+            infoRow("MQTT", st.mqtt?.on == true ? "已连接" : "没连上", color: st.mqtt?.on == true ? Theme.up : .orange)
+            RowDivider()
+            infoRow("蓝牙", "广播 \(st.adv ?? 0) · 私有地址 \(st.rpa ?? 0) · 认出 \(st.hit ?? 0)")
+            if let hk = st.hk {
+                RowDivider()
+                infoRow("苹果家庭", hk.paired ? "已添加" : "未添加 · 配对码 \(hk.code)", color: hk.paired ? Theme.up : .orange)
+            }
+            RowDivider()
+            Button { confirmRestart = true } label: {
+                HStack {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                    Text("重启 ESP32")
+                    Spacer()
+                }
+                .foregroundStyle(.orange)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func infoRow(_ k: String, _ v: String, color: Color = .secondary) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k)
+            Spacer(minLength: 12)
+            Text(v).foregroundStyle(color).multilineTextAlignment(.trailing).font(.subheadline)
+        }
+        .padding(.vertical, 9)
+    }
+
+    // MARK: - 请求
+
+    private func load() async {
+        do {
+            st = try await api.get("presence.state", as: PresenceState.self, timeout: 20)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func setAway(_ sec: Int) async {
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await api.get("presence.settings", ["away": sec], as: PresenceResp.self)
+            toast = "离家判定改成 \(sec / 60) 分钟"
+        } catch { toast = error.localizedDescription }
+        await load()
+    }
+
+    private func removePerson(_ p: PresenceState.Person) async {
+        do {
+            let r = try await api.get("presence.person_del", ["id": p.id], as: PresenceResp.self)
+            toast = r.msg
+            try? await Task.sleep(nanoseconds: 12 * 1_000_000_000)
+        } catch { toast = error.localizedDescription }
+        await load()
+    }
+
+    private func restart() async {
+        do {
+            toast = try await api.get("presence.restart", as: PresenceResp.self).msg
+            try? await Task.sleep(nanoseconds: 15 * 1_000_000_000)
+        } catch { toast = error.localizedDescription }
+        await load()
+    }
+}
+
+// MARK: - 成员编辑
+
+struct PersonDraft: Identifiable {
+    let id = UUID()
+    var pid = 0
+    var name = ""
+    var rule = 0
+
+    init() {}
+    init(_ p: PresenceState.Person) { pid = p.id; name = p.name; rule = p.rule }
+}
+
+struct PersonEditSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: PersonDraft
+    let done: (String) -> Void
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("名字，例如：小周", text: $draft.name)
+                } header: { Text("名字") } footer: {
+                    Text("家庭 App 里会显示「\(draft.name.isEmpty ? "名字" : draft.name)在家」开关和传感器。家庭 App 里已经改过名字的配件，以家庭 App 里的为准。")
+                }
+                Section {
+                    Picker("怎么算在家", selection: $draft.rule) {
+                        Text("以手表为准").tag(0)
+                        Text("任一设备在家就算").tag(1)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: { Text("怎么算在家") } footer: {
+                    Text("以手表为准：有录手表时只看手表（手机落在家里不会误判在家）。没录手表时看任一设备。")
+                }
+                if draft.pid == 0 {
+                    Section { } footer: { Text("添加成员后 ESP32 会自动重启一下（大约 15 秒）。") }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.down) }
+                }
+            }
+            .glassList()
+            .navigationTitle(draft.pid == 0 ? "添加成员" : "编辑成员")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button("保存") { Task { await save() } }
+                            .disabled(draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            let r = try await api.get("presence.person",
+                                      ["id": draft.pid, "name": draft.name.trimmingCharacters(in: .whitespaces), "rule": draft.rule],
+                                      as: PresenceResp.self)
+            done(r.msg)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+// MARK: - 设备编辑 / 手动 IRK
+
+struct DeviceDraft: Identifiable {
+    let id = UUID()
+    var did = 0
+    var person = 0
+    var name = ""
+    var type = "watch"
+    var ip = ""
+    var irk = ""
+
+    init(person: Int) { self.person = person }
+    init(_ d: PresenceState.Device) { did = d.id; person = d.person; name = d.name; type = d.type; ip = d.ip ?? "" }
+}
+
+struct DeviceEditSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: DeviceDraft
+    let people: [PresenceState.Person]
+    let done: (String) -> Void
+    @State private var saving = false
+    @State private var error: String?
+    @State private var confirmDelete = false
+
+    private var isNew: Bool { draft.did == 0 }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("名字") {
+                    TextField("例如：Apple Watch", text: $draft.name)
+                }
+                Section {
+                    Picker("属于", selection: $draft.person) {
+                        ForEach(people) { p in Text(p.name).tag(p.id) }
+                    }
+                    Picker("类型", selection: $draft.type) {
+                        Text("手表").tag("watch")
+                        Text("手机").tag("phone")
+                        Text("其他").tag("other")
+                    }
+                }
+                Section {
+                    TextField("例如 192.168.31.150", text: $draft.ip)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: { Text("固定 IP（可不填）") } footer: {
+                    Text("填了路由器会顺便 ping 它，蓝牙暂时没信号时也能靠 Wi-Fi 判断在家。手机要在 Wi-Fi 设置里关掉「私有 Wi-Fi 地址」并在路由器里绑定 IP 才准。手表一般不用填。")
+                }
+                if isNew {
+                    Section {
+                        TextField("32 位十六进制，或 base64", text: $draft.irk, axis: .vertical)
+                            .font(.system(.body, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } header: { Text("IRK") } footer: {
+                        Text("从 Mac 钥匙串或别的工具拿到的 IRK。字节顺序不用管，第一次认出来时会自动纠正。一般直接用「录入设备」更省事。")
+                    }
+                } else {
+                    Section {
+                        Button(role: .destructive) { confirmDelete = true } label: {
+                            Label("删除这台设备", systemImage: "trash")
+                        }
+                    }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.down) }
+                }
+            }
+            .glassList()
+            .navigationTitle(isNew ? "手动填 IRK" : "编辑设备")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button("保存") { Task { await save() } }
+                            .disabled(isNew && draft.irk.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog("删除「\(draft.name)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) { Task { await remove() } }
+            } message: {
+                Text("家庭 App 里它的传感器也会消失。以后想再用要重新录入。")
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        var body: [String: Any] = ["id": draft.did, "person": draft.person, "name": draft.name.trimmingCharacters(in: .whitespaces),
+                                   "type": draft.type, "ip": draft.ip.trimmingCharacters(in: .whitespaces)]
+        if isNew { body["irk"] = draft.irk.trimmingCharacters(in: .whitespacesAndNewlines) }
+        do {
+            let r = try await api.get("presence.device", body, as: PresenceResp.self)
+            done(r.msg)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func remove() async {
+        saving = true
+        defer { saving = false }
+        do {
+            let r = try await api.get("presence.device_del", ["id": draft.did], as: PresenceResp.self)
+            done(r.msg)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+// MARK: - 录入设备
+
+struct EnrollSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    let person: PresenceState.Person
+    let done: (String?) -> Void
+
+    @State private var type = "watch"
+    @State private var name = ""
+    @State private var started = false
+    @State private var enroll: PresenceState.Enroll?
+    @State private var error: String?
+    @State private var working = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !started {
+                    setup
+                } else {
+                    progress
+                }
+            }
+            .navigationTitle("给「\(person.name)」录入设备")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(started && enroll?.on != false ? "取消录入" : "关闭") {
+                        Task {
+                            if started && enroll?.on != false { await cancel() }
+                            done(enroll?.result.isEmpty == false ? enroll?.result : nil)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .interactiveDismissDisabled(started && enroll?.on != false)
+    }
+
+    private var setup: some View {
+        Form {
+            Section {
+                Picker("类型", selection: $type) {
+                    Label("手表", systemImage: "applewatch").tag("watch")
+                    Label("手机", systemImage: "iphone").tag("phone")
+                    Label("其他", systemImage: "dot.radiowaves.left.and.right").tag("other")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: { Text("录哪种设备") }
+            Section {
+                TextField(type == "phone" ? "例如：iPhone 17 Pro" : "例如：Apple Watch", text: $name)
+            } header: { Text("名字（可不填）") }
+            Section {
+                Button { Task { await start() } } label: {
+                    HStack {
+                        Spacer()
+                        if working { ProgressView() } else { Text("开始录入").font(.headline) }
+                        Spacer()
+                    }
+                }
+                .disabled(working)
+            } footer: {
+                Text("开始后 ESP32 会假装成一个心率带，2 分钟内在要录的设备上配对一下就行。录入期间蓝牙检测暂停，不会误报离家。")
+            }
+            if let error {
+                Section { Text(error).foregroundStyle(Theme.down) }
+            }
+        }
+        .glassList()
+    }
+
+    private var progress: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                if let e = enroll, !e.on {
+                    let ok = e.result.contains("成功") || e.result.contains("已更新")
+                    GradientIcon(symbol: ok ? "checkmark" : "xmark",
+                                 colors: ok ? (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)) : (Theme.down, Color(red: 0.8, green: 0.2, blue: 0.4)),
+                                 size: 72)
+                        .padding(.top, 30)
+                    Text(e.result.isEmpty ? "已结束" : e.result)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                    if ok {
+                        Text("最后一步：到这台设备的蓝牙列表里，把「阿波在家」点 ⓘ →「忽略此设备」，不影响检测。")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    PrimaryButton(title: "完成", symbol: "checkmark") {
+                        done(e.result.isEmpty ? nil : e.result)
+                        dismiss()
+                    }
+                    .padding(.top, 8)
+                } else {
+                    ZStack {
+                        Circle().stroke(Color.white.opacity(0.1), lineWidth: 8)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(enroll?.left ?? 120) / 120)
+                            .stroke(Theme.accent.gradient, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: 1), value: enroll?.left)
+                        VStack(spacing: 2) {
+                            Text("\(enroll?.left ?? 120)").font(.system(size: 40, weight: .bold, design: .rounded))
+                            Text("秒").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 150, height: 150)
+                    .padding(.top, 24)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("\(i + 1)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Color.black.opacity(0.85))
+                                    .frame(width: 22, height: 22)
+                                    .background(Theme.accent, in: Circle())
+                                Text(s).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(22)
+                }
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(Theme.down)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 40)
+        }
+        .background(AppBackground())
+        .task {
+            while !Task.isCancelled {
+                await poll()
+                if enroll?.on == false { return }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+    }
+
+    private var steps: [String] {
+        if type == "phone" {
+            return ["在要录的 iPhone 上打开「设置 → 蓝牙」",
+                    "在「其他设备」里找到「阿波在家」，点它",
+                    "弹出配对请求点「配对」",
+                    "列表里没有：装免费 App「nRF Connect」，扫描后连接「阿波在家」，同样会弹配对"]
+        }
+        return ["在手表上打开「设置 → 蓝牙」",
+                "在「健康设备」里找到「阿波在家」，点它",
+                "弹出配对请求点「配对」",
+                "30 秒还没出现：把手表蓝牙关了再开"]
+    }
+
+    private func start() async {
+        working = true
+        defer { working = false }
+        do {
+            _ = try await api.get("presence.enroll", ["person": person.id, "type": type, "name": name.trimmingCharacters(in: .whitespaces)],
+                                  as: PresenceResp.self)
+            error = nil
+            started = true
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func poll() async {
+        do {
+            let st = try await api.get("presence.state", as: PresenceState.self, timeout: 10)
+            enroll = st.enroll
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func cancel() async {
+        _ = try? await api.get("presence.enroll_cancel", as: PresenceResp.self)
+    }
+}
+
+// MARK: - ESP32 地址 / 密码
+
+struct PresenceConfigSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    let found: String
+    let done: (String) -> Void
+    @State private var auto = true
+    @State private var host = ""
+    @State private var pass = ""
+    @State private var passSet = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("自动查找", isOn: $auto)
+                    if !auto {
+                        TextField("例如 192.168.31.115", text: $host)
+                            .keyboardType(.numbersAndPunctuation)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                } header: { Text("ESP32 地址") } footer: {
+                    Text(auto ? "路由器从 DHCP 列表里自动找 ESP32\(found.isEmpty ? "" : "，现在找到的是 \(found)")。找不到时再关掉手动填。"
+                              : "建议在路由器里给 ESP32 绑定固定 IP，以后就不会变。")
+                }
+                Section {
+                    SecureField(passSet ? "已设置，不改就留空" : "ESP32 网页没设密码就留空", text: $pass)
+                } header: { Text("ESP32 网页密码") } footer: {
+                    Text("只有在 ESP32 管理网页里设了密码才需要填。")
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.down) }
+                }
+            }
+            .glassList()
+            .navigationTitle("连接 ESP32")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button("保存") { Task { await save() } }
+                            .disabled(!auto && host.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .task {
+                if let c = try? await api.get("presence.config", as: PresenceConfig.self) {
+                    auto = c.host.isEmpty
+                    host = c.host.isEmpty ? found : c.host
+                    passSet = c.passSet
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        var d: [String: Any] = ["save": true, "host": auto ? "" : host.trimmingCharacters(in: .whitespaces)]
+        if !pass.isEmpty { d["pass"] = pass }
+        do {
+            _ = try await api.get("presence.config", d, as: PresenceConfig.self)
+            done("已保存")
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}
