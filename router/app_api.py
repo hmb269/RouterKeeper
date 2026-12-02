@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.5"
+VERSION = "3.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1457,6 +1457,8 @@ def presence_settings(data):
         body["zh"] = max(0, min(600, int(data["zh"])))
     if "zs" in data:
         body["zs"] = max(5, min(600, int(data["zs"])))
+    if "scan" in data:
+        body["scan"] = max(0, min(2, int(data["scan"])))
     if "rssi" in data:
         body["rssi"] = max(-110, min(-30, int(data["rssi"])))
     if "lb" in data:

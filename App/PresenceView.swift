@@ -253,7 +253,7 @@ struct PresenceView: View {
 
     // MARK: - 设置
 
-    private static let awayOptions = [0, 10, 30, 60, 90, 120, 180, 300, 600, 900]
+    private static let awayOptions = [0, 5, 10, 15, 20, 30, 45, 60, 120, 180, 300, 600]
 
     private func awayText(_ s: Int) -> String {
         s % 60 == 0 ? "\(s / 60) 分钟" : (s > 60 ? "\(s / 60) 分 \(s % 60) 秒" : "\(s) 秒")
@@ -262,6 +262,8 @@ struct PresenceView: View {
     private func settingsCard(_ st: PresenceState) -> some View {
         CardSection(title: "检测设置") {
             awayRow(st)
+            RowDivider()
+            scanRow(st)
             RowDivider()
             rssiRow(st)
             RowDivider()
@@ -307,13 +309,44 @@ struct PresenceView: View {
                 }
                 .disabled(busy)
             }
-            if away < 60 {
-                Label(away == 0 ? "0 秒：一扫不到就算出门（实际约 1.5 秒）。手机锁屏、手表不动时蓝牙会隔几秒到十几秒才广播一次，在家也会频繁跳成「不在家」。"
-                                : "不到 1 分钟：手机锁屏、手表不动时蓝牙广播会变稀，在家也可能偶尔跳成「不在家」。",
-                      systemImage: "exclamationmark.triangle.fill")
+            let gaps = st.devices.filter { $0.here && $0.age >= 0 }.compactMap { $0.gap }.filter { $0 >= 0 }
+            if let worst = gaps.max(), worst > 0 {
+                let suggest = max(5, Int((worst * 2).rounded(.up)))
+                Label("实测：在家的设备最近最长 \(String(format: "%.1f", worst)) 秒没收到信号。离家判定设到 \(suggest) 秒以上基本不会误报。",
+                      systemImage: Double(away) < worst ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Double(away) < worst ? Color.orange : Theme.up)
+            } else if away == 0 {
+                Label("0 秒按 1.5 秒算：一次没扫到就算出门。", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func scanRow(_ st: PresenceState) -> some View {
+        let mode = st.s?.scan ?? 1
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("蓝牙扫描强度")
+                    Text(st.s?.scan == nil ? "要 ESP32 固件 v1.2.1" : "越强越不容易漏掉信号，离家判定可以设得越短")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            Picker("", selection: Binding(get: { mode }, set: { v in
+                Task { await saveSetting(["scan": v], ["省电", "均衡", "全力"][v] + "扫描") }
+            })) {
+                Text("省电 25%").tag(0)
+                Text("均衡 70%").tag(1)
+                Text("全力 100%").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .disabled(busy || st.s?.scan == nil)
+            Text("蓝牙和 Wi-Fi 共用一根天线。全力扫描反应最快；如果之后发现板子 Wi-Fi 掉线，就退回均衡。")
+                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(.vertical, 10)
     }

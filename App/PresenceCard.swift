@@ -21,6 +21,8 @@ struct PresenceState: Decodable {
         var wifi: Bool?
         var here: Bool
         var zone: Int?
+        var gap: Double?      // 最近 5~10 分钟最长多久没收到信号（秒）
+        var rate: Double?     // 每分钟收到几次
     }
 
     struct Zone: Decodable, Identifiable, Hashable {
@@ -59,7 +61,7 @@ struct PresenceState: Decodable {
 
     struct Mqtt: Decodable { var on: Bool }
     struct HK: Decodable { var paired: Bool; var code: String }
-    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int?; var zh: Int?; var zs: Int? }
+    struct Conf: Decodable { var away: Int; var rssi: Int?; var lb: Int?; var zh: Int?; var zs: Int?; var scan: Int? }
     struct Bridge: Decodable { var ok: Bool; var age: Int }
 
     var v: String
@@ -226,6 +228,7 @@ enum PresenceFmt {
         var parts: [String] = []
         if let zone { parts.append("在\(zone)") }
         parts.append(d.age < 0 ? "蓝牙未检测到" : "蓝牙 \(d.rssi) dBm · \(ago(d.age))")
+        if let g = d.gap, g >= 0, d.age >= 0 { parts.append("最长断 \(g < 10 ? String(format: "%.1f", g) : String(Int(g))) 秒") }
         if let w = d.wifi { parts.append(w ? "Wi-Fi 在线" : "Wi-Fi 离线") }
         return parts.joined(separator: " · ")
     }
