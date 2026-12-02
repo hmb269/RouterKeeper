@@ -436,7 +436,7 @@ struct BackupCard: View {
             Button {
                 Task { await exportAll() }
             } label: {
-                row("导出全部备份", sub: "连接设置、自动化、推送渠道、脚本、参数、电饭锅设置",
+                row("导出全部备份", sub: "连接设置、自动化、推送渠道、脚本、参数、电饭锅、在家检测（含 ESP32 配置）",
                     symbol: "square.and.arrow.up", color: Theme.accent)
             }
             .buttonStyle(.plain)
