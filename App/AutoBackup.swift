@@ -37,16 +37,130 @@ enum FullBackup {
     }
 }
 
-/// 打开 App 自动备份。存在 App 自己的文件夹里：「文件」App →「我的 iPhone」→「路由管家」→「自动备份」。
-/// （选外部文件夹要系统发访问凭证，用全能签这类重签名装的 App 拿不到，所以不用）
-/// 内容没变就不存新文件；最多留 20 份。
+// MARK: - 所有备份文件放在一个地方：「文件 › 我的 iPhone › 路由管家 › 备份」，全部用备份密码加密
+
+enum BackupStore {
+    static let place = "文件 › 我的 iPhone › 路由管家 › 备份"
+    static let setPrefix = "设置备份-"
+    static let migPrefix = "整机备份-"
+    static let ext = "rkbak"
+
+    static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    static var folder: URL { docs.appendingPathComponent("备份", isDirectory: true) }
+
+    static func files(_ prefix: String? = nil) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasSuffix("." + ext) && (prefix == nil || $0.hasPrefix(prefix!)) }
+            .map { folder.appendingPathComponent($0) }
+            .sorted { modDate($0) > modDate($1) }
+    }
+
+    static func modDate(_ u: URL) -> Date {
+        ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date) ?? .distantPast
+    }
+
+    static func size(_ u: URL) -> Int {
+        ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? Int) ?? 0
+    }
+
+    static func save(_ data: Data, prefix: String, keep: Int) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let url = folder.appendingPathComponent(prefix + f.string(from: Date()) + "." + ext)
+        try data.write(to: url, options: .atomic)
+        for old in files(prefix).dropFirst(keep) { try? FileManager.default.removeItem(at: old) }
+        return url
+    }
+
+    /// 以前的明文备份（自动备份/*.json）加密后搬进来，旧文件夹删掉；以前的整机备份文件夹也并进来
+    static func migrateLegacy(password: String) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let oldAuto = docs.appendingPathComponent("自动备份", isDirectory: true)
+        if let names = try? fm.contentsOfDirectory(atPath: oldAuto.path) {
+            for n in names where n.hasSuffix(".json") {
+                let src = oldAuto.appendingPathComponent(n)
+                guard let d = try? Data(contentsOf: src), let enc = try? MigrateCrypto.encrypt(d, password: password) else { continue }
+                let stamp = n.replacingOccurrences(of: "路由管家自动备份-", with: "").replacingOccurrences(of: ".json", with: "")
+                let dst = folder.appendingPathComponent(setPrefix + stamp + "." + ext)
+                if (try? enc.write(to: dst, options: .atomic)) != nil {
+                    if let date = (try? fm.attributesOfItem(atPath: src.path))?[.modificationDate] as? Date {
+                        try? fm.setAttributes([.modificationDate: date], ofItemAtPath: dst.path)
+                    }
+                    try? fm.removeItem(at: src)
+                }
+            }
+            if ((try? fm.contentsOfDirectory(atPath: oldAuto.path)) ?? []).isEmpty { try? fm.removeItem(at: oldAuto) }
+        }
+        let oldMig = docs.appendingPathComponent("整机备份", isDirectory: true)
+        if let names = try? fm.contentsOfDirectory(atPath: oldMig.path) {
+            for n in names where n.hasSuffix(".rkbak") {
+                try? fm.moveItem(at: oldMig.appendingPathComponent(n), to: folder.appendingPathComponent(n))
+            }
+            if ((try? fm.contentsOfDirectory(atPath: oldMig.path)) ?? []).isEmpty { try? fm.removeItem(at: oldMig) }
+        }
+    }
+
+    /// 以前留下的明文备份还有几份
+    static var legacyCount: Int {
+        let dir = docs.appendingPathComponent("自动备份", isDirectory: true)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".json") }.count
+    }
+
+    /// 解密并认出是哪种备份
+    enum Content {
+        case settings([String: Any])
+        case machine(Data)
+    }
+
+    static func open(_ data: Data, password: String) throws -> Content {
+        let plain: Data
+        if data.prefix(6) == MigrateCrypto.magic {
+            plain = try MigrateCrypto.decrypt(data, password: password)
+        } else {
+            plain = data          // 以前的明文 json 备份
+        }
+        if plain.prefix(2) == Data([0x1f, 0x8b]) { return .machine(plain) }
+        if let obj = try? JSONSerialization.jsonObject(with: plain) as? [String: Any], obj["kind"] as? String == "routerkeeper-full" {
+            return .settings(obj)
+        }
+        throw APIError.msg("这不是路由管家的备份文件")
+    }
+
+    /// 传一份到云端 Worker（只在家里 Wi-Fi 下能拿到 Worker 地址和密钥）
+    @MainActor
+    static func upload(_ data: Data, name: String, api: RouterAPI, info: [String: String], progress: ((Int, Int) -> Void)? = nil) async throws {
+        let cred = try await api.lan("migrate.cloud_cred", as: MigCred.self)
+        let part = 20 * 1024 * 1024
+        let parts = max(1, (data.count + part - 1) / part)
+        for i in 0..<parts {
+            progress?(i, parts)
+            let slice = data.subdata(in: (i * part)..<min(data.count, (i + 1) * part))
+            var req = URLRequest(url: URL(string: "\(cred.url)/blob/\(name)/\(i)")!, timeoutInterval: 180)
+            req.httpMethod = "PUT"
+            req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let (d, r) = try await URLSession.shared.upload(for: req, from: slice)
+            try MigrateRunner.checkCloud(d, r)
+        }
+        var req = URLRequest(url: URL(string: "\(cred.url)/blob/\(name)/done")!, timeoutInterval: 30)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["parts": parts, "size": data.count, "sha256": sha, "info": info])
+        let (d, r) = try await URLSession.shared.data(for: req)
+        try MigrateRunner.checkCloud(d, r)
+    }
+}
+
+/// 设置备份：打开 App 时自动做，内容没变就不存；最多留 20 份；全部用备份密码加密。
 @MainActor
 final class AutoBackup: ObservableObject {
     static let shared = AutoBackup()
 
-    static let prefix = "路由管家自动备份-"
     static let keep = 20
-    static let place = "文件 › 我的 iPhone › 路由管家 › 自动备份"
 
     @Published var enabled: Bool { didSet { ud.set(enabled, forKey: "autoBackupOn2") } }
     @Published private(set) var lastSaved: String?       // 上次真的存了新文件
@@ -60,24 +174,19 @@ final class AutoBackup: ObservableObject {
         lastSaved = ud.string(forKey: "autoBackupLastSaved")
     }
 
-    var count: Int { files().count }
-
-    private var folder: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("自动备份", isDirectory: true)
-    }
-
-    private func files() -> [String] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasPrefix(Self.prefix) && $0.hasSuffix(".json") }.sorted(by: >)
-    }
+    var count: Int { BackupStore.files(BackupStore.setPrefix).count }
 
     /// 连上路由器时调用。返回提示文字（存了新备份才有）
     @discardableResult
     func run(api: RouterAPI, force: Bool = false) async -> String? {
         guard enabled || force, api.isConnected, !running else { return nil }
+        guard let pw = MigKeychain.load(), !pw.isEmpty else {
+            lastError = "还没设备份密码，自动备份暂停了"
+            return nil
+        }
         running = true
         defer { running = false }
+        BackupStore.migrateLegacy(password: pw)
 
         // 路由器刚自动更新完会重启服务，读失败就等一下再试
         var obj: [String: Any]?
@@ -91,23 +200,25 @@ final class AutoBackup: ObservableObject {
         guard let obj else { lastError = "读路由器失败：\(err)"; return nil }
 
         let fp = FullBackup.fingerprint(obj)
-        if !force, fp == ud.string(forKey: "autoBackupHash"), !files().isEmpty {
+        if !force, fp == ud.string(forKey: "autoBackupHash"), count > 0 {
             lastError = nil
             return nil
         }
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let file = folder.appendingPathComponent(Self.prefix + Self.stamp("yyyyMMdd-HHmmss") + ".json")
-            try FullBackup.data(obj).write(to: file, options: .atomic)
-            for n in files().dropFirst(Self.keep) {
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent(n))
-            }
+            let plain = try FullBackup.data(obj)
+            let enc = try await Task.detached(priority: .utility) { try MigrateCrypto.encrypt(plain, password: pw) }.value
+            _ = try BackupStore.save(enc, prefix: BackupStore.setPrefix, keep: Self.keep)
             let now = Self.stamp("yyyy-MM-dd HH:mm")
             ud.set(fp, forKey: "autoBackupHash")
             ud.set(now, forKey: "autoBackupLastSaved")
             lastSaved = now
             lastError = nil
-            return "已自动备份"
+            if MigrateRunner.shared.uploadCloud {
+                // 不在家拿不到 Worker 密钥就算了，下次在家再传
+                try? await BackupStore.upload(enc, name: "set-" + Self.stamp("yyyyMMdd-HHmmss"), api: api,
+                                              info: ["kind": "settings"])
+            }
+            return "已自动备份设置"
         } catch {
             lastError = "写入失败：\(error.localizedDescription)"
             return nil

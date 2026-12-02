@@ -16,14 +16,14 @@
 //   POST /ack      打卡 {date, rule, channels:[...]}
 //   POST /beat     心跳
 //   GET  /status   最近心跳和补发记录
-//   整机备份（手机加密后上传，Worker 只存密文，保留最近 4 份）：
+//   备份（手机加密后上传，Worker 只存密文；整机备份 rk-* 留 4 份，设置备份 set-* 留 10 份）：
 //   PUT  /blob/<名字>/<序号>   上传一段（每段 ≤ 20MB）
 //   POST /blob/<名字>/done     {parts, size, sha256, info}  上传完登记
 //   GET  /blobs                列表
 //   GET  /blob/<名字>/<序号>   下载一段
 
 const VERSION = "1.2";
-const BLOB_KEEP = 4;
+const BLOB_KEEP = { "rk": 4, "set": 10 };     // 整机备份留 4 份，设置备份留 10 份
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
 const TTL = 3 * 24 * 3600;                // 打卡记录保留 3 天
@@ -62,14 +62,19 @@ async function handle(request, env, ctx) {
     const [, name, part] = bm;
     if (part === "done" && request.method === "POST") {
       const b = await request.json();
+      const kindOf = n => n.split("-")[0];
       const list = ((await env.RK.get("blobs", "json")) || []).filter(x => x.name !== name);
       list.unshift({ name, parts: Number(b.parts) || 1, size: Number(b.size) || 0, sha256: String(b.sha256 || ""),
                      info: b.info || {}, at: fmt(Date.now()).full });
-      for (const old of list.slice(BLOB_KEEP)) {
-        for (let i = 0; i < old.parts; i++) await env.RK.delete(`blob:${old.name}:${i}`);
+      const keep = [], count = {};
+      for (const x of list) {
+        const k = kindOf(x.name);
+        count[k] = (count[k] || 0) + 1;
+        if (count[k] <= (BLOB_KEEP[k] || 4)) { keep.push(x); continue; }
+        for (let i = 0; i < x.parts; i++) await env.RK.delete(`blob:${x.name}:${i}`);
       }
-      await env.RK.put("blobs", JSON.stringify(list.slice(0, BLOB_KEEP)));
-      return json({ ok: true, kept: Math.min(list.length, BLOB_KEEP) });
+      await env.RK.put("blobs", JSON.stringify(keep));
+      return json({ ok: true, kept: keep.length });
     }
     if (part !== "done" && request.method === "PUT") {
       const buf = await request.arrayBuffer();

@@ -159,7 +159,6 @@ enum MigKeychain {
 @MainActor
 final class MigrateRunner: ObservableObject {
     static let shared = MigrateRunner()
-    static let folderName = "整机备份"
     static let keepLocal = 6
 
     @Published var running = false
@@ -188,16 +187,7 @@ final class MigrateRunner: ObservableObject {
 
     func included(_ i: MigItem) -> Bool { overrides[i.id] ?? i.isDefault }
 
-    var folder: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent(Self.folderName, isDirectory: true)
-    }
-
-    func localFiles() -> [URL] {
-        let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasSuffix(".rkbak") }.sorted(by: >).map { folder.appendingPathComponent($0) }
-    }
+    func localFiles() -> [URL] { BackupStore.files(BackupStore.migPrefix) }
 
     /// 打包 → 分段下载 → 校验 → 加密 → 存手机 →（可选）传云端
     func run(api: RouterAPI, scan: MigScan, password: String, auto: Bool = false) async -> String {
@@ -232,19 +222,19 @@ final class MigrateRunner: ObservableObject {
             }.value
 
             let f = DateFormatter()
-            f.dateFormat = "yyyyMMdd-HHmm"
-            let name = "整机备份-\(f.string(from: Date())).rkbak"
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try enc.write(to: folder.appendingPathComponent(name), options: .atomic)
-            for old in localFiles().dropFirst(Self.keepLocal) { try? FileManager.default.removeItem(at: old) }
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            BackupStore.migrateLegacy(password: password)
+            _ = try BackupStore.save(enc, prefix: BackupStore.migPrefix, keep: Self.keepLocal)
             progress = 0.8
 
             var cloudNote = ""
             if uploadCloud {
                 do {
-                    let cred = try await api.lan("migrate.cloud_cred", as: MigCred.self)
-                    try await uploadToCloud(enc, name: "rk-\(f.string(from: Date()))", cred: cred,
-                                            info: ["model": ex.sysinfo["model"] ?? "", "created": ex.created])
+                    try await BackupStore.upload(enc, name: "rk-\(f.string(from: Date()))", api: api,
+                                                 info: ["kind": "machine", "model": ex.sysinfo["model"] ?? "", "created": ex.created]) { i, n in
+                        self.step = "上传云端 \(i + 1) / \(n)"
+                        self.progress = 0.8 + 0.18 * Double(i) / Double(n)
+                    }
                     cloudNote = "，云端也存了一份"
                 } catch {
                     cloudNote = "；云端没传上：\(error.localizedDescription)"
@@ -264,30 +254,6 @@ final class MigrateRunner: ObservableObject {
             lastOK = false
             return m
         }
-    }
-
-    private func uploadToCloud(_ data: Data, name: String, cred: MigCred, info: [String: String]) async throws {
-        let part = 20 * 1024 * 1024
-        let parts = max(1, (data.count + part - 1) / part)
-        for i in 0..<parts {
-            step = "上传云端 \(i + 1) / \(parts)"
-            progress = 0.8 + 0.18 * Double(i) / Double(parts)
-            let slice = data.subdata(in: (i * part)..<min(data.count, (i + 1) * part))
-            var req = URLRequest(url: URL(string: "\(cred.url)/blob/\(name)/\(i)")!, timeoutInterval: 180)
-            req.httpMethod = "PUT"
-            req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
-            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            let (d, r) = try await URLSession.shared.upload(for: req, from: slice)
-            try Self.checkCloud(d, r)
-        }
-        var req = URLRequest(url: URL(string: "\(cred.url)/blob/\(name)/done")!, timeoutInterval: 30)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["parts": parts, "size": data.count, "sha256": sha, "info": info])
-        let (d, r) = try await URLSession.shared.data(for: req)
-        try Self.checkCloud(d, r)
     }
 
     nonisolated static func checkCloud(_ d: Data, _ r: URLResponse) throws {
@@ -319,7 +285,7 @@ final class MigrateRunner: ObservableObject {
     }
 }
 
-// MARK: - 页面
+// MARK: - 页面：整机备份带哪些东西
 
 struct MigrateView: View {
     @EnvironmentObject var api: RouterAPI
@@ -327,22 +293,15 @@ struct MigrateView: View {
     @State private var scan: MigScan?
     @State private var scanning = false
     @State private var error: String?
-    @State private var pw1 = ""
-    @State private var pw2 = ""
-    @State private var remember = MigKeychain.load() != nil
-    @State private var savedPw = MigKeychain.load() != nil
-    @State private var files: [URL] = []
-    @State private var cloud: [CloudBlob]?
-    @State private var cloudErr: String?
     @State private var toast: String?
 
     private var totalSelected: Int { scan?.items.filter(runner.included).reduce(0) { $0 + $1.size } ?? 0 }
-    private var passwordOK: Bool { savedPw && pw1.isEmpty ? true : (pw1.count >= 6 && pw1 == pw2) }
+    private var hasPassword: Bool { MigKeychain.load() != nil }
 
     var body: some View {
         Form {
             Section {
-                Text("把路由器上自己装的东西（脚本、服务、定时任务、配置、软件清单）打成一个包，在手机上用你的密码加密后保存，换路由器时用来还原。要连家里 Wi-Fi。")
+                Text("把路由器上自己装的东西（脚本、服务、定时任务、配置、软件清单）打成一个包，用备份密码加密后存手机，换路由器时用来还原。要连家里 Wi-Fi。勾选会记住，每周自动备份也按这里的勾选。")
                     .font(.subheadline)
                 if let last = runner.lastDone {
                     Text("上次整机备份：\(last.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
@@ -352,13 +311,6 @@ struct MigrateView: View {
             scanSection
 
             if scan != nil {
-                passwordSection
-                Section {
-                    Toggle("同时传到云端（Cloudflare）", isOn: $runner.uploadCloud)
-                    Toggle("每周自动备份一次", isOn: $runner.autoWeekly)
-                } footer: {
-                    Text("云端用的是「云端兜底」那个 Worker，只存加密后的文件，保留最近 4 份。每周自动备份要「记住密码」，在家里 Wi-Fi 下打开 App 时进行。")
-                }
                 Section {
                     Button {
                         Task { await start() }
@@ -366,13 +318,16 @@ struct MigrateView: View {
                         HStack {
                             Spacer()
                             if runner.running { ProgressView().padding(.trailing, 6) }
-                            Text(runner.running ? runner.step : "开始整机备份（约 \(MigFmt.size(totalSelected))，压缩后更小）").font(.headline)
+                            Text(runner.running ? runner.step : "现在整机备份（约 \(MigFmt.size(totalSelected))，压缩后更小）").font(.headline)
                             Spacer()
                         }
                     }
-                    .disabled(runner.running || !passwordOK || totalSelected == 0)
+                    .disabled(runner.running || !hasPassword || totalSelected == 0)
                     if runner.running {
                         ProgressView(value: runner.progress)
+                    }
+                    if !hasPassword {
+                        Text("先回上一页设备份密码").font(.caption).foregroundStyle(.orange)
                     }
                     if let r = runner.lastResult, !runner.running {
                         Text(r).font(.caption).foregroundStyle(runner.lastOK ? Theme.up : Theme.down)
@@ -380,22 +335,16 @@ struct MigrateView: View {
                 }
             }
 
-            localSection
-            cloudSection
-
             if let error {
                 Section { Text(error).foregroundStyle(Theme.down) }
             }
         }
         .glassList()
-        .navigationTitle("整机备份")
+        .navigationTitle("整机备份内容")
         .navigationBarTitleDisplayMode(.inline)
         .toast($toast)
-        .onAppear { files = runner.localFiles() }
-        .onChange(of: runner.running) { _, r in if !r { files = runner.localFiles() } }
+        .task { if scan == nil { await doScan() } }
     }
-
-    // MARK: 扫描
 
     @ViewBuilder
     private var scanSection: some View {
@@ -458,89 +407,6 @@ struct MigrateView: View {
         HStack { Text(k); Spacer(); Text(v).foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
     }
 
-    // MARK: 密码
-
-    private var passwordSection: some View {
-        Section {
-            if savedPw {
-                HStack {
-                    Label("已记住密码", systemImage: "key.fill").foregroundStyle(Theme.up)
-                    Spacer()
-                    Button("忘掉", role: .destructive) {
-                        MigKeychain.delete()
-                        savedPw = false
-                        remember = false
-                    }
-                }
-                Text("想换密码就在下面输新的；留空就用记住的。").font(.caption).foregroundStyle(.secondary)
-            }
-            SecureField(savedPw ? "新密码（可留空）" : "密码，至少 6 位", text: $pw1)
-            SecureField("再输一次", text: $pw2)
-            Toggle("记住密码（存在这台 iPhone 的钥匙串）", isOn: $remember)
-        } header: {
-            Text("加密密码")
-        } footer: {
-            Text("还原时要用这个密码。**忘了密码，备份就打不开**，没有任何办法找回。记住的密码只在这台 iPhone 的钥匙串里，不在路由器、云端或备份文件里；换手机要自己记得。")
-        }
-    }
-
-    // MARK: 手机上的备份
-
-    private var localSection: some View {
-        Section {
-            if files.isEmpty {
-                Text("还没有").foregroundStyle(.secondary)
-            }
-            ForEach(files, id: \.self) { u in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(u.deletingPathExtension().lastPathComponent).font(.subheadline)
-                        Text(MigFmt.size((try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int) ?? 0))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    ShareLink(item: u) { Image(systemName: "square.and.arrow.up") }
-                }
-            }
-            .onDelete { idx in
-                for i in idx { try? FileManager.default.removeItem(at: files[i]) }
-                files = runner.localFiles()
-            }
-        } header: {
-            Text("手机上的整机备份")
-        } footer: {
-            Text("在「文件 › 我的 iPhone › 路由管家 › 整机备份」，留最近 \(MigrateRunner.keepLocal) 份。删 App 会一起删掉，点分享按钮可以存到 iCloud 云盘或发到电脑。")
-        }
-    }
-
-    // MARK: 云端
-
-    private var cloudSection: some View {
-        Section {
-            Button {
-                Task {
-                    do {
-                        cloud = try await runner.cloudList(api: api)
-                        cloudErr = nil
-                    } catch { cloudErr = error.localizedDescription }
-                }
-            } label: { Label("看看云端有哪些", systemImage: "icloud") }
-            if let cloud {
-                if cloud.isEmpty { Text("云端还没有").foregroundStyle(.secondary) }
-                ForEach(cloud) { b in
-                    HStack {
-                        Text(b.at).font(.subheadline.monospacedDigit())
-                        Spacer()
-                        Text(MigFmt.size(b.size)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if let cloudErr { Text(cloudErr).font(.caption).foregroundStyle(Theme.down) }
-        } header: { Text("云端的整机备份") }
-    }
-
-    // MARK: 动作
-
     private func doScan() async {
         scanning = true
         defer { scanning = false }
@@ -553,22 +419,7 @@ struct MigrateView: View {
     }
 
     private func start() async {
-        guard let scan else { return }
-        let pw: String
-        if !pw1.isEmpty {
-            guard pw1 == pw2, pw1.count >= 6 else { toast = "两次密码不一样，或者少于 6 位"; return }
-            pw = pw1
-        } else if let saved = MigKeychain.load() {
-            pw = saved
-        } else {
-            toast = "先设一个密码"
-            return
-        }
-        if remember { MigKeychain.save(pw); savedPw = true } else { MigKeychain.delete(); savedPw = false }
-        let m = await runner.run(api: api, scan: scan, password: pw)
-        pw1 = ""
-        pw2 = ""
-        toast = m
-        files = runner.localFiles()
+        guard let scan, let pw = MigKeychain.load() else { return }
+        toast = await runner.run(api: api, scan: scan, password: pw)
     }
 }

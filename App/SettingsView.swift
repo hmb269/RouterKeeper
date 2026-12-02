@@ -65,7 +65,7 @@ struct SettingsView: View {
                     PrimaryButton(title: "保存并重新连接", symbol: "arrow.triangle.2.circlepath") { saveAndConnect() }
                 }
 
-                BackupCard(current: api.settings) { restored in
+                BackupEntryCard { restored in
                     draft = restored
                     saveAndConnect()
                 }
@@ -421,50 +421,28 @@ struct BackupCard: View {
     let current: ConnSettings
     let onRestore: (ConnSettings) -> Void
 
+    init(current: ConnSettings, onRestore: @escaping (ConnSettings) -> Void) {
+        self.current = current
+        self.onRestore = onRestore
+    }
+
     @State private var message: String?
     @State private var ok = true
     @State private var busy = false
-    @State private var exportDoc: BackupFile?
-    @State private var exporting = false
+    @State private var pendingData: Data?
+    @State private var askPw = false
+    @State private var pwInput = ""
     @State private var pending: [String: Any]?
     @State private var pendingInfo = ""
     @ObservedObject private var auto = AutoBackup.shared
 
     var body: some View {
-        CardSection(title: "备份",
-                    footer: "自动备份存在手机的「文件」App 里（我的 iPhone › 路由管家 › 自动备份），最多留 20 份；删 App 会一起删掉，要长期留的话从那里拷一份到 iCloud 云盘。重装后先点「从相簿找回连接设置」，路由器上的东西都还在。备份文件里有 MQTT 密码、令牌、Webhook 地址和脚本代码，自己留着，别发给别人。恢复要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
-            Button {
-                Task { await exportAll() }
-            } label: {
-                row("导出全部备份", sub: "连接设置、自动化、推送渠道、脚本、参数、电饭锅、在家检测（含 ESP32 配置）",
-                    symbol: "square.and.arrow.up", color: Theme.accent)
-            }
-            .buttonStyle(.plain)
-            .disabled(busy || !api.isConnected)
-
-            RowDivider()
-
-            autoRow
-
-            RowDivider()
-
-            NavigationLink {
-                MigrateView()
-            } label: {
-                HStack {
-                    row("整机备份（换路由器用）", sub: "路由器上所有自己装的东西，加密存手机和云端，每周自动",
-                        symbol: "externaldrive.fill.badge.icloud", color: Color(red: 0.75, green: 0.50, blue: 1.0))
-                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            RowDivider()
-
+        CardSection(title: "恢复",
+                    footer: "重装 App 后先点「从相簿找回连接设置」，路由器上的东西都还在；或者从备份文件恢复（要备份密码）。恢复路由器上的内容要连家里 Wi-Fi，恢复前路由器会先把现在的内容另存一份。") {
             Button {
                 DocPicker.pickFile { url in readBackup(url) }
             } label: {
-                row("从备份文件恢复", sub: "重装 App 或换手机后用", symbol: "square.and.arrow.down",
+                row("从备份文件恢复", sub: "选一份「设置备份」：重装 App 或换手机后用", symbol: "square.and.arrow.down",
                     color: Color(red: 0.45, green: 0.75, blue: 1.0))
             }
             .buttonStyle(.plain)
@@ -526,52 +504,16 @@ struct BackupCard: View {
                 .padding(.vertical, 10)
             }
         }
-        .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .json,
-                      defaultFilename: "路由管家备份-" + Self.stamp()) { r in
-            if case .success = r { ok = true; message = "备份已保存" }
-        }
-    }
-
-    // MARK: - 自动备份
-
-    private var autoSub: String {
-        if let e = auto.lastError { return e }
-        guard auto.enabled else { return "打开 App 时自动存一份，内容没变就不重复存" }
-        var t = AutoBackup.place
-        if let s = auto.lastSaved { t += "\n上次 \(shortTime(s)) · 共 \(auto.count) 份" }
-        return t
-    }
-
-    private var autoRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath").font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.up).frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("打开 App 自动备份").font(.subheadline.weight(.semibold))
-                    Text(autoSub).font(.caption)
-                        .foregroundStyle(auto.lastError == nil ? Color.secondary : Color.orange)
-                        .lineLimit(3)
-                }
-                Spacer()
-                if auto.running { ProgressView().padding(.trailing, 4) }
-                Toggle("", isOn: $auto.enabled).labelsHidden()
+        .alert("输入备份密码", isPresented: $askPw) {
+            SecureField("备份密码", text: $pwInput)
+            Button("取消", role: .cancel) { pendingData = nil; pwInput = "" }
+            Button("解开") {
+                if let d = pendingData { openBackup(d, password: pwInput) }
+                pwInput = ""
             }
-            if auto.enabled {
-                Button("现在备份一次") {
-                    Task {
-                        if let m = await auto.run(api: api, force: true) { ok = true; message = m }
-                        else if let e = auto.lastError { ok = false; message = e }
-                    }
-                }
-                .disabled(!api.isConnected || auto.running)
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.accent)
-                .padding(.leading, 38)
-            }
+        } message: {
+            Text("这份备份是加密的")
         }
-        .padding(.vertical, 11)
     }
 
     // MARK: - 重装后从相簿找回连接设置
@@ -626,23 +568,6 @@ struct BackupCard: View {
         return f.string(from: Date())
     }
 
-    // MARK: - 导出
-
-    private func exportAll() async {
-        busy = true
-        message = "正在从路由器读取…"
-        defer { busy = false }
-        do {
-            let data = try FullBackup.data(try await FullBackup.build(api: api))
-            exportDoc = BackupFile(data: data)
-            message = nil
-            exporting = true
-        } catch {
-            ok = false
-            message = error.localizedDescription
-        }
-    }
-
     // MARK: - 恢复
 
     private func readBackup(_ url: URL) {
@@ -660,11 +585,27 @@ struct BackupCard: View {
             message = "读不了这个文件" + (coordErr.map { "：\($0.localizedDescription)" } ?? "")
             return
         }
-        guard
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["kind"] as? String == "routerkeeper-full" else {
+        if data.prefix(6) == MigrateCrypto.magic, MigKeychain.load() == nil {
+            pendingData = data
+            askPw = true
+            return
+        }
+        openBackup(data, password: MigKeychain.load() ?? "")
+    }
+
+    private func openBackup(_ data: Data, password: String) {
+        pendingData = nil
+        let content: BackupStore.Content
+        do {
+            content = try BackupStore.open(data, password: password)
+        } catch {
             ok = false
-            message = "这不是路由管家的备份文件"
+            message = error.localizedDescription
+            return
+        }
+        guard case .settings(let obj) = content else {
+            ok = false
+            message = "这是整机备份，换路由器时用「整机还原」（还在做）。这里选「设置备份」。"
             return
         }
         let r = obj["router"] as? [String: Any] ?? [:]
