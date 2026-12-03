@@ -214,7 +214,6 @@ struct BoardSettingsView: View {
             }
             if let info {
                 addressSection(info)
-                alarmSection(info)
                 themeSection(info)
                 messageSection
                 countdownSection
@@ -269,41 +268,6 @@ struct BoardSettingsView: View {
             2. 设置 → 显示与亮度 → 自动锁定 →「永不」。
             3. 设置 → 通用 → 辅助功能 →「引导式访问」打开，在看板上连按三下电源键锁定在这个页面。
             只在家里 Wi-Fi 下能打开。口令防止家里别的设备乱点，换了口令要在 iPad 上重新打开新地址。
-            """)
-        }
-    }
-
-    // MARK: 闹钟（快捷指令）
-
-    private func alarmURL(_ info: BoardInfo) -> String {
-        let host = api.settings.lanHost.trimmingCharacters(in: .whitespaces)
-        return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)/board/alarm?k=\(info.cfg.key)&set="
-    }
-
-    private func alarmSection(_ info: BoardInfo) -> some View {
-        Section {
-            Text(alarmURL(info)).font(.caption.monospaced()).textSelection(.enabled)
-            Button { UIPasteboard.general.string = alarmURL(info); toast = "已复制，到快捷指令里粘贴" } label: {
-                Label("复制同步闹钟用的网址", systemImage: "doc.on.doc")
-            }
-            Button(role: .destructive) { Task { await save(extra: ["clear_alarms": true]) } } label: {
-                Label("清掉看板上显示的闹钟", systemImage: "alarm")
-            }
-        } header: { Text("闹钟显示在看板右下角") } footer: {
-            Text("""
-            照常喊 Siri「两小时后的闹钟」就行，手机自动把开着的闹钟同步到看板。
-            ① 快捷指令 App 新建「同步闹钟到看板」，依次加 6 个动作：
-            1.「获取所有闹钟」
-            2.「过滤闹钟」：条件「已启用」是「是」
-            3.「获取闹钟的详细信息」：选「时间」
-            4.「格式化日期」：日期格式选「自定」，填 HH:mm
-            5.「合并文本」：分隔符选「自定」，填一个英文逗号 ,
-            6.「获取 URL 内容」：网址粘贴上面这串，在最后插入变量「合并的文本」
-            ② 快捷指令 →「自动化」→ 新建个人自动化，「立即运行」、关掉「运行时通知」，各建一个：
-            · 「App」→ 时钟 →「已关闭」（在时钟里改了闹钟就同步）
-            · 「充电器」→「已连接」（晚上插上充电就同步）
-            · 「无线局域网」→ 家里的 Wi-Fi →「加入」（回到家就同步）
-            自动化都用「运行快捷指令」→ 选「同步闹钟到看板」。只在家里 Wi-Fi 下能同步到看板。
             """)
         }
     }
