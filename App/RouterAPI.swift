@@ -170,7 +170,19 @@ final class RouterAPI: ObservableObject {
         do {
             return try dec.decode(T.self, from: d)
         } catch {
-            throw APIError.msg("路由器返回的数据看不懂，可能需要更新路由器端 app_api.py")
+            throw APIError.msg("路由器返回的数据看不懂，可能需要更新路由器端 app_api.py" + Self.decodeHint(error))
+        }
+    }
+
+    /// 解码失败时说一下是哪个字段，方便排查
+    static func decodeHint(_ e: Error) -> String {
+        guard let de = e as? DecodingError else { return "" }
+        func path(_ c: [CodingKey]) -> String { c.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".") }
+        switch de {
+        case .keyNotFound(let k, let ctx): return "\n（缺少 \(path(ctx.codingPath + [k]))）"
+        case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx): return "\n（\(path(ctx.codingPath)) 类型不对）"
+        case .dataCorrupted(let ctx): return "\n（\(path(ctx.codingPath)) 数据坏了）"
+        @unknown default: return ""
         }
     }
 
@@ -206,7 +218,7 @@ final class RouterAPI: ObservableObject {
         do {
             return try dec.decode(T.self, from: d)
         } catch {
-            throw APIError.msg("路由器返回的数据看不懂，可能需要更新路由器端 app_api.py")
+            throw APIError.msg("路由器返回的数据看不懂，可能需要更新路由器端 app_api.py" + Self.decodeHint(error))
         }
     }
 

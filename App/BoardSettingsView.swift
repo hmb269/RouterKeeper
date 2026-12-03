@@ -16,13 +16,35 @@ struct BoardCountdown: Codable, Hashable, Identifiable {
     var name: String
     var date: String
     var yearly: Bool?
+
+    init(name: String, date: String, yearly: Bool?) { self.name = name; self.date = date; self.yearly = yearly }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        date = (try? c.decode(String.self, forKey: .date)) ?? ""
+        yearly = try? c.decode(Bool.self, forKey: .yearly)
+    }
 }
 
 struct BoardNight: Codable, Hashable {
-    var on: Bool
-    var from: String
-    var to: String
-    var level: Double
+    var on: Bool = true
+    var from: String = "23:00"
+    var to: String = "06:30"
+    var level: Double = 0.35
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        on = (try? c.decode(Bool.self, forKey: .on)) ?? true
+        from = (try? c.decode(String.self, forKey: .from)) ?? "23:00"
+        to = (try? c.decode(String.self, forKey: .to)) ?? "06:30"
+        level = (try? c.decode(Double.self, forKey: .level)) ?? 0.35
+    }
+}
+
+/// 解码时某一项类型不对就用默认值，不让整个页面打不开
+private extension KeyedDecodingContainer {
+    func soft<T: Decodable>(_ t: T.Type, _ k: Key, _ def: T) -> T { (try? decode(T.self, forKey: k)) ?? def }
 }
 
 struct BoardCfg: Decodable {
@@ -41,15 +63,55 @@ struct BoardCfg: Decodable {
     var timerSpeak: Bool?
     var switches: [Int]
     var night: BoardNight
+
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, switches, night }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        key = c.soft(String.self, .key, "")
+        theme = c.soft(String.self, .theme, "midnight")
+        custom = c.soft(BoardTheme.self, .custom, BoardTheme(name: nil, bg1: "#0b0f1a", bg2: "#1f2940", accent: "#9ab8ff"))
+        glow = try? c.decode(Bool.self, forKey: .glow)
+        seconds = try? c.decode(Bool.self, forKey: .seconds)
+        city = try? c.decode(String.self, forKey: .city)
+        lat = c.soft(Double.self, .lat, 22.63)
+        lon = c.soft(Double.self, .lon, 110.15)
+        message = try? c.decode(String.self, forKey: .message)
+        countdowns = c.soft([BoardCountdown].self, .countdowns, [])
+        says = c.soft([String].self, .says, [])
+        timers = (c.soft([Double].self, .timers, [60, 120])).map { Int($0) }
+        timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
+        switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
+        night = c.soft(BoardNight.self, .night, BoardNight())
+    }
 }
 
 struct BoardInfo: Decodable {
-    struct V: Decodable, Hashable { var id: Int; var name: String; var type: Int? }
+    struct V: Decodable, Hashable {
+        var id: Int; var name: String; var type: Int?
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            id = Int(c.soft(Double.self, .id, 0))
+            name = c.soft(String.self, .name, "")
+            type = (try? c.decode(Double.self, forKey: .type)).map { Int($0) }
+        }
+        enum CodingKeys: String, CodingKey { case id, name, type }
+    }
     var cfg: BoardCfg
     var themes: [String: BoardTheme]
     var path: String
     var port: Int
     var virtual: [V]?
+
+    enum CodingKeys: String, CodingKey { case cfg, themes, path, port, virtual }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        cfg = try c.decode(BoardCfg.self, forKey: .cfg)
+        themes = c.soft([String: BoardTheme].self, .themes, [:])
+        path = c.soft(String.self, .path, "/board")
+        port = Int(c.soft(Double.self, .port, 8089))
+        virtual = try? c.decode([V].self, forKey: .virtual)
+    }
 }
 
 struct BoardSaveResp: Decodable { var msg: String; var path: String }
