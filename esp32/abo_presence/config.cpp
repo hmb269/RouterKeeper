@@ -117,6 +117,7 @@ String cfgToJson(bool forBackup) {
   for (auto& p : cfg.people) {
     JsonObject o = pa.add<JsonObject>();
     o["i"] = p.id; o["n"] = p.name; o["r"] = p.rule;
+    if (p.main) o["m"] = p.main;
   }
   JsonArray da = doc["d"].to<JsonArray>();
   for (auto& d : cfg.devices) {
@@ -183,7 +184,8 @@ bool cfgFromJson(const String& json, Config& out) {
 
   for (JsonObject o : doc["p"].as<JsonArray>()) {
     Person p;
-    p.id = o["i"]; p.name = o["n"] | "成员"; p.rule = o["r"] | 0;
+    p.id = o["i"]; p.name = o["n"] | "成员"; p.rule = o["r"] | 0; p.main = o["m"] | 0;
+    if (p.rule > RULE_DEV) p.rule = RULE_WATCH;
     if (p.id) out.people.push_back(p);
   }
   for (JsonObject o : doc["d"].as<JsonArray>()) {

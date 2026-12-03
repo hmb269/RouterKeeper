@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.4.0"
+#define FW_VERSION      "1.4.1"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -15,12 +15,13 @@
 #define WIFI_STALE_MS   (15UL * 60UL * 1000UL) // TR3000 超过 15 分钟没更新 Wi-Fi 状态就视为离线
 
 enum DevType : uint8_t { DEV_WATCH = 0, DEV_PHONE = 1, DEV_OTHER = 2 };
-enum Rule    : uint8_t { RULE_WATCH = 0, RULE_ANY = 1 };
+enum Rule    : uint8_t { RULE_WATCH = 0, RULE_ANY = 1, RULE_DEV = 2 };
 
 struct Person {
   uint8_t id;
   String  name;
-  uint8_t rule;          // RULE_WATCH：有手表时只看手表；RULE_ANY：任一设备
+  uint8_t rule;          // RULE_WATCH：有手表时只看手表；RULE_ANY：任一设备；RULE_DEV：只看 main 这台
+  uint8_t main = 0;      // RULE_DEV 时以哪台设备为准
 };
 
 struct Device {

@@ -38,6 +38,10 @@ bool devicePresent(const Device& d, uint32_t now) {
 
 static bool computeHome(const Person& p, uint32_t now) {
   bool hasWatch = false, watchHere = false, anyHere = false;
+  if (p.rule == RULE_DEV) {
+    Device* m = findDevice(p.main);
+    if (m && m->person == p.id) return devicePresent(*m, now);    // 那台设备删了就退回「任一设备」
+  }
   for (auto& d : cfg.devices) {
     if (d.person != p.id) continue;
     bool here = devicePresent(d, now);

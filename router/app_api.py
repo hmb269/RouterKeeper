@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.4"
+VERSION = "4.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1518,7 +1518,19 @@ def presence_state(data):
 
 def presence_person(data):
     name = str(data.get("name") or "").strip()[:20]
-    return _esp_post("/api/person", {"id": int(data.get("id") or 0), "name": name, "rule": 1 if data.get("rule") else 0})
+    rule = max(0, min(2, int(data.get("rule") or 0)))
+    return _esp_post("/api/person", {"id": int(data.get("id") or 0), "name": name, "rule": rule,
+                                     "main": int(data.get("main") or 0)})
+
+
+def presence_order(data):
+    body = {}
+    for k in ("people", "devices"):
+        if isinstance(data.get(k), list):
+            body[k] = [int(x) for x in data[k]][:64]
+    if not body:
+        raise ApiError("没有要排的")
+    return _esp_post("/api/order", body)
 
 
 def presence_person_del(data):
@@ -4795,6 +4807,7 @@ ACTIONS = {
     "speaker.master": speaker_master,
     "presence.state": presence_state,
     "presence.person": presence_person,
+    "presence.order": presence_order,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
     "presence.device_del": presence_device_del,

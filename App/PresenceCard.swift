@@ -7,6 +7,7 @@ struct PresenceState: Decodable {
         var id: Int
         var name: String
         var rule: Int
+        var main: Int?           // rule == 2 时以哪台设备为准（固件 1.4.1 起）
         var home: Bool
     }
 
@@ -119,6 +120,11 @@ struct PresenceState: Decodable {
     var bridge: Bridge?
 
     func devices(of p: Person) -> [Device] { devices.filter { $0.person == p.id } }
+
+    func ruleText(_ p: Person) -> String {
+        if p.rule == 2, let d = devices.first(where: { $0.id == p.main && $0.person == p.id }) { return "以「\(d.name)」为准" }
+        return PresenceFmt.rule(p.rule == 2 ? 1 : p.rule)
+    }
 
     /// 固件 1.2.0 起才有区域和自定义传感器
     var supportsRules: Bool { sensors != nil }

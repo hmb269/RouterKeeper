@@ -78,7 +78,7 @@ static void hState() {
   JsonArray pa = d["people"].to<JsonArray>();
   for (auto& p : cfg.people) {
     JsonObject o = pa.add<JsonObject>();
-    o["id"] = p.id; o["name"] = p.name; o["rule"] = p.rule; o["home"] = perRt[p.id].home;
+    o["id"] = p.id; o["name"] = p.name; o["rule"] = p.rule; o["main"] = p.main; o["home"] = perRt[p.id].home;
   }
   JsonArray da = d["devices"].to<JsonArray>();
   for (auto& x : cfg.devices) {
@@ -160,23 +160,57 @@ static void hPerson() {
   uint8_t id = d["id"] | 0;
   String name = d["name"] | "";
   name.trim();
-  uint8_t rule = d["rule"] | 0;
+  uint8_t rule = constrain((int)(d["rule"] | 0), 0, 2);
+  uint8_t mainDev = d["main"] | 0;
   if (!name.length()) return reply(false, "名字不能为空");
   if (id) {
     Person* p = findPerson(id);
     if (!p) return reply(false, "成员不存在");
-    p->name = name; p->rule = rule ? RULE_ANY : RULE_WATCH;
+    if (rule == RULE_DEV) {
+      Device* m = findDevice(mainDev);
+      if (!m || m->person != id) return reply(false, "选的设备不是这个人的");
+      p->main = mainDev;
+    }
+    p->name = name; p->rule = rule;
     cfgSave();
     mqttPublishPerson(*p);
     return reply(true, "已保存");
   }
   if (cfg.people.size() >= MAX_PEOPLE) return reply(false, "成员已满");
-  Person p; p.id = allocPersonId(); p.name = name; p.rule = rule ? RULE_ANY : RULE_WATCH;
+  Person p; p.id = allocPersonId(); p.name = name; p.rule = rule == RULE_ANY ? RULE_ANY : RULE_WATCH;
   if (!p.id) return reply(false, "成员编号用完了");
   cfg.people.push_back(p);
   cfgSave();
   scheduleReboot(1500);
   reply(true, "已添加，设备重启中…", true);
+}
+
+// 调整显示顺序：给出 id 列表，按这个顺序排，没列到的放后面
+static void hOrder() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  if (d["people"].is<JsonArray>()) {
+    std::vector<Person> out;
+    for (JsonVariant v : d["people"].as<JsonArray>())
+      for (auto& p : cfg.people) if (p.id == (uint8_t)(v | 0)) { out.push_back(p); break; }
+    for (auto& p : cfg.people) {
+      bool in = false; for (auto& q : out) if (q.id == p.id) in = true;
+      if (!in) out.push_back(p);
+    }
+    cfg.people = out;
+  }
+  if (d["devices"].is<JsonArray>()) {
+    std::vector<Device> out;
+    for (JsonVariant v : d["devices"].as<JsonArray>())
+      for (auto& x : cfg.devices) if (x.id == (uint8_t)(v | 0)) { out.push_back(x); break; }
+    for (auto& x : cfg.devices) {
+      bool in = false; for (auto& q : out) if (q.id == x.id) in = true;
+      if (!in) out.push_back(x);
+    }
+    cfg.devices = out;
+  }
+  cfgSave();
+  reply(true, "顺序已保存");
 }
 
 static void hPersonDel() {
@@ -556,6 +590,7 @@ void webBegin() {
   server.on("/", HTTP_GET, []() { if (!auth()) return; server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
   server.on("/api/state", HTTP_GET, hState);
   server.on("/api/person", HTTP_POST, hPerson);
+  server.on("/api/order", HTTP_POST, hOrder);
   server.on("/api/person/del", HTTP_POST, hPersonDel);
   server.on("/api/device", HTTP_POST, hDevice);
   server.on("/api/device/del", HTTP_POST, hDeviceDel);

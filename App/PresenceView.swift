@@ -18,6 +18,7 @@ struct PresenceView: View {
     @State private var lbDraft: Double?
     @State private var events: [PresenceEvent] = []
     @State private var showAllEvents = false
+    @State private var showOrder = false
     @State private var showAwayInput = false
     @State private var awayInput = ""
 
@@ -55,8 +56,14 @@ struct PresenceView: View {
             }
         }
         .sheet(item: $editPerson) { d in
-            PersonEditSheet(draft: d) { msg in toast = msg; Task { await load() } }
+            PersonEditSheet(draft: d, devices: st.map { s in s.devices.filter { $0.person == d.pid } } ?? [], fw: st?.v) { msg in toast = msg; Task { await load() } }
                 .environmentObject(api)
+        }
+        .sheet(isPresented: $showOrder) {
+            if let st {
+                PresenceOrderSheet(st: st) { msg in toast = msg; Task { await load() } }
+                    .environmentObject(api)
+            }
         }
         .sheet(item: $editDevice) { d in
             DeviceEditSheet(draft: d, people: st?.people ?? []) { msg in toast = msg; Task { await load() } }
@@ -158,7 +165,7 @@ struct PresenceView: View {
                 PersonAvatar(name: p.name, home: p.home, size: 46)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(p.name).font(.headline)
-                    Text((p.home ? "在家" : "不在家") + " · " + PresenceFmt.rule(p.rule))
+                    Text((p.home ? "在家" : "不在家") + " · " + st.ruleText(p))
                         .font(.caption)
                         .foregroundStyle(p.home ? Theme.up : .secondary)
                 }
@@ -238,15 +245,27 @@ struct PresenceView: View {
     }
 
     private var addPersonButton: some View {
-        Button { editPerson = PersonDraft() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "person.badge.plus")
-                Text("添加成员")
+        HStack(spacing: 12) {
+            Button { editPerson = PersonDraft() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.badge.plus")
+                    Text("添加成员")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .glassCard(18)
             }
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
-            .glassCard(18)
+            Button { showOrder = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.arrow.down")
+                    Text("调整顺序")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .glassCard(18)
+            }
         }
         .buttonStyle(.plain)
     }
@@ -673,15 +692,18 @@ struct PersonDraft: Identifiable {
     var pid = 0
     var name = ""
     var rule = 0
+    var main = 0
 
     init() {}
-    init(_ p: PresenceState.Person) { pid = p.id; name = p.name; rule = p.rule }
+    init(_ p: PresenceState.Person) { pid = p.id; name = p.name; rule = p.rule; main = p.main ?? 0 }
 }
 
 struct PersonEditSheet: View {
     @EnvironmentObject var api: RouterAPI
     @Environment(\.dismiss) private var dismiss
     @State var draft: PersonDraft
+    var devices: [PresenceState.Device] = []
+    var fw: String?
     let done: (String) -> Void
     @State private var saving = false
     @State private var error: String?
@@ -698,11 +720,28 @@ struct PersonEditSheet: View {
                     Picker("怎么算在家", selection: $draft.rule) {
                         Text("以手表为准").tag(0)
                         Text("任一设备在家就算").tag(1)
+                        if !devices.isEmpty { Text("以某一台设备为准").tag(2) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                    .onChange(of: draft.rule) { _, r in
+                        if r == 2, !devices.contains(where: { $0.id == draft.main }) { draft.main = devices.first?.id ?? 0 }
+                    }
+                    if draft.rule == 2 {
+                        Picker("以哪台为准", selection: $draft.main) {
+                            ForEach(devices) { d in Text(d.name).tag(d.id) }
+                        }
+                    }
+                    if draft.rule == 2, let fw, BundledFirmware.newer("1.4.1", than: fw) {
+                        NavigationLink { PresenceFirmwareView() } label: {
+                            Label("板子上的程序是 v\(fw)，「以某一台设备为准」要 v1.4.1，点这里升级（约 1 分钟）", systemImage: "arrow.up.circle.fill")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
                 } header: { Text("怎么算在家") } footer: {
-                    Text("以手表为准：有录手表时只看手表（手机落在家里不会误判在家）。没录手表时看任一设备。")
+                    Text(draft.rule == 2
+                         ? "只看选中的这台：它在就算在家，它不在就算不在家，其他设备都不管。"
+                         : "以手表为准：有录手表时只看手表（手机落在家里不会误判在家）。没录手表时看任一设备。" + (devices.isEmpty ? "" : "\n也可以选「以某一台设备为准」，比如只看手机。"))
                 }
                 if draft.pid == 0 {
                     Section { } footer: { Text("添加成员后 ESP32 会自动重启一下（大约 15 秒）。") }
@@ -732,7 +771,7 @@ struct PersonEditSheet: View {
         defer { saving = false }
         do {
             let r = try await api.get("presence.person",
-                                      ["id": draft.pid, "name": draft.name.trimmingCharacters(in: .whitespaces), "rule": draft.rule],
+                                      ["id": draft.pid, "name": draft.name.trimmingCharacters(in: .whitespaces), "rule": draft.rule, "main": draft.main],
                                       as: PresenceResp.self)
             done(r.msg)
             dismiss()
@@ -1109,6 +1148,87 @@ struct PresenceConfigSheet: View {
         do {
             _ = try await api.get("presence.config", d, as: PresenceConfig.self)
             done("已保存")
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+
+// MARK: - 调整成员、设备的显示顺序
+
+struct PresenceOrderSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    let done: (String) -> Void
+    @State private var people: [PresenceState.Person]
+    @State private var devs: [Int: [PresenceState.Device]]
+    @State private var saving = false
+    @State private var error: String?
+    private let fw: String
+
+    init(st: PresenceState, done: @escaping (String) -> Void) {
+        self.done = done
+        fw = st.v
+        _people = State(initialValue: st.people)
+        var m: [Int: [PresenceState.Device]] = [:]
+        for p in st.people { m[p.id] = st.devices(of: p) }
+        _devs = State(initialValue: m)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if BundledFirmware.newer("1.4.1", than: fw) {
+                    Section {
+                        NavigationLink { PresenceFirmwareView() } label: {
+                            Label("板子上的程序是 v\(fw)，调整顺序要 v1.4.1，点这里升级（约 1 分钟）", systemImage: "arrow.up.circle.fill")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                Section {
+                    ForEach(people) { p in
+                        Label(p.name, systemImage: "person.fill")
+                    }
+                    .onMove { people.move(fromOffsets: $0, toOffset: $1) }
+                } header: { Text("成员") } footer: { Text("按住右边的三条杠上下拖。") }
+
+                ForEach(people) { p in
+                    if let list = devs[p.id], list.count > 1 {
+                        Section("\(p.name)的设备") {
+                            ForEach(list) { d in
+                                Label(d.name, systemImage: d.type == "watch" ? "applewatch" : (d.type == "phone" ? "iphone" : "laptopcomputer"))
+                            }
+                            .onMove { devs[p.id]?.move(fromOffsets: $0, toOffset: $1) }
+                        }
+                    }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.down) }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .glassList()
+            .navigationTitle("调整顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else { Button("保存") { Task { await save() } } }
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        let pids = people.map(\.id)
+        let dids = people.flatMap { p in (devs[p.id] ?? []).map(\.id) }
+        do {
+            let r = try await api.get("presence.order", ["people": pids, "devices": dids], as: PresenceResp.self)
+            done(r.msg)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
