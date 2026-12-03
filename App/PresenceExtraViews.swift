@@ -302,6 +302,8 @@ struct PresenceAdvancedView: View {
     @State private var lp = "48"
     @State private var wp = ""
     @State private var clearWp = false
+    @State private var lat = ""
+    @State private var lon = ""
     @State private var saving = false
     @State private var message: String?
     @State private var ok = true
@@ -358,6 +360,19 @@ struct PresenceAdvancedView: View {
                 }
 
                 Section {
+                    LabeledContent("纬度") { TextField("22.63", text: $lat).multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation) }
+                    LabeledContent("经度") { TextField("110.15", text: $lon).multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation) }
+                    if let s = st.sun {
+                        Text(s.ok ? "今天日出 " + st.sunText("", base: s.rise, off: 0).trimmingCharacters(in: .whitespaces)
+                                    + "，日落 " + st.sunText("", base: s.set, off: 0).trimmingCharacters(in: .whitespaces)
+                                  : "板子还没对上网络时间，联网后自动对时")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: { Text("日出日落的位置") } footer: {
+                    Text("默认玉林（北纬 22.63、东经 110.15），在玉林不用改。地图 App 长按一个点就能看到经纬度。")
+                }
+
+                Section {
                     Button { Task { await save(st) } } label: {
                         HStack { Spacer(); if saving { ProgressView() } else { Text("保存").font(.headline) }; Spacer() }
                     }
@@ -401,6 +416,9 @@ struct PresenceAdvancedView: View {
         mu = s.mu ?? ""
         pre = s.pre ?? "abo"
         lp = String(s.lp ?? 48)
+        if let sun = live.st?.sun, let la = sun.lat, let lo = sun.lon {
+            lat = String(format: "%.2f", la); lon = String(format: "%.2f", lo)
+        }
     }
 
     private func save(_ st: PresenceState) async {
@@ -410,6 +428,7 @@ struct PresenceAdvancedView: View {
                                 "mu": mu.trimmingCharacters(in: .whitespaces), "pre": pre.trimmingCharacters(in: .whitespaces),
                                 "lp": Int(lp) ?? 48]
         if !mw.isEmpty { d["mw"] = mw }
+        if let la = Double(lat), let lo = Double(lon), st.sun != nil { d["lat"] = la; d["lon"] = lo }
         if clearWp { d["wp"] = " " } else if !wp.isEmpty { d["wp"] = wp }
         do {
             let r = try await api.get("presence.settings", d, as: PresenceResp.self)

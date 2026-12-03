@@ -38,6 +38,17 @@ struct PresenceState: Decodable {
         var target: Int
         var zone: Int
         var neg: Bool
+        var a: Int? = nil        // 日出日落：日出提前（负）/ 推后几分钟
+        var b: Int? = nil        // 日落提前（负）/ 推后几分钟
+    }
+
+    struct Sun: Decodable, Hashable {
+        var ok: Bool
+        var rise: Int
+        var set: Int
+        var now: Int?
+        var lat: Double?
+        var lon: Double?
     }
 
     struct VSensor: Decodable, Identifiable, Hashable {
@@ -78,6 +89,7 @@ struct PresenceState: Decodable {
         var on: Bool
     }
     struct Bridge: Decodable { var ok: Bool; var age: Int }
+    var sun: Sun?
 
     var v: String
     var node: String
@@ -130,8 +142,21 @@ struct PresenceState: Decodable {
         case 6: return zn + (c.neg ? "没人" : "有人")
         case 7: return "「" + (virtual?.first { $0.id == c.target }?.name ?? "?") + "」" + (c.neg ? "关着" : "开着")
         case 8: return "「" + (sensors?.first { $0.id == c.target }?.name ?? "?") + "」" + (c.neg ? "没触发" : "触发了")
+        case 9:
+            let r = sunText("日出", base: sun?.rise, off: c.a ?? 0), s = sunText("日落", base: sun?.set, off: c.b ?? 0)
+            return c.neg ? "天黑了（\(s) → \(r)）" : "天亮着（\(r) → \(s)）"
         default: return "?"
         }
+    }
+
+    /// 「日落前 10 分钟 17:44」
+    func sunText(_ name: String, base: Int?, off: Int) -> String {
+        var t = off == 0 ? name : (off < 0 ? "\(name)前 \(-off) 分钟" : "\(name)后 \(off) 分钟")
+        if let base, base >= 0, sun?.ok == true {
+            let m = ((base + off) % 1440 + 1440) % 1440
+            t += String(format: " %02d:%02d", m / 60, m % 60)
+        }
+        return t
     }
 
     var summary: String {

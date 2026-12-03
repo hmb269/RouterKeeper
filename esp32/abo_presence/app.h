@@ -52,12 +52,16 @@ enum CondKind : uint8_t {
   C_ANYONE = 5,          // 有人在家
   C_ZONE_OCC = 6,        // 区域 zone 里有人
   C_VIRTUAL = 7,         // 虚拟设备 target 开着
+  // 8 = 自定义传感器，只在路由管家的规则里用
+  C_SUN = 9,             // 天亮着：日出 + a 分钟 到 日落 + b 分钟（取反 = 天黑了）
 };
 struct Cond {
   uint8_t kind;
   uint8_t target;
   uint8_t zone;
   bool    neg;           // 取反：「不在家」「不在厨房」
+  int16_t a = 0;         // C_SUN：日出提前 / 推后几分钟（负数 = 提前）
+  int16_t b = 0;         // C_SUN：日落提前 / 推后几分钟
 };
 struct VSensor {
   uint8_t id;
@@ -95,6 +99,8 @@ struct Settings {
   uint8_t  ledBright = 10;               // 0~100，0 = 平时不亮
   String   webPass   = "";
   bool     xiaoai    = true;             // 小爱播报总开关
+  float    lat       = 22.63f;           // 算日出日落用的位置（默认玉林）
+  float    lon       = 110.15f;
 };
 
 struct Config {
@@ -164,7 +170,15 @@ bool devicePresent(const Device& d, uint32_t now);
 void presenceFreeze();       // 录入期间暂停扫描，结束时给在家的人续期
 uint32_t awayMs();
 bool sensorRaw(const VSensor& v);
-void sensorReset(uint8_t id);      // 新建 / 改了条件：重新取当前状态，不算一次变化
+void sensorReset(uint8_t id);
+
+// sun.cpp
+void sunBegin();
+bool sunReady();
+int  sunRiseMin();       // 当地时间离午夜多少分钟，没对时返回 -1
+int  sunSetMin();
+int  nowMin();
+bool sunDay(int a, int b);      // 新建 / 改了条件：重新取当前状态，不算一次变化
 
 // ble.cpp
 void bleInit();

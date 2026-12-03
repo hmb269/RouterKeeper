@@ -87,6 +87,7 @@ static void onStatus(HS_STATUS s) {
 static void onConnection(int count) {
   Serial.printf("[Wi-Fi] 已连接（第 %d 次），IP %s\n", count, WiFi.localIP().toString().c_str());
   webBegin();
+  sunBegin();
 }
 
 void setup() {

@@ -134,6 +134,7 @@ static bool condVal(const Cond& c) {
     case C_ANYONE:      v = hkAnyone; break;
     case C_ZONE_OCC:    v = hkZoneOcc[c.zone]; break;
     case C_VIRTUAL:     v = vState[c.target]; break;
+    case C_SUN:         v = sunDay(c.a, c.b); break;
   }
   return c.neg ? !v : v;
 }
@@ -148,8 +149,12 @@ bool sensorRaw(const VSensor& s) {
 static void sensorsLoop(uint32_t now) {
   // 刚开机时各种状态还在恢复（设备还没扫到、成员在家状态在恢复），这段时间的变化不算「触发一下」
   bool quiet = (now - bootMs) < (awayMs() + 15000UL);
+  bool timeOk = sunReady();
   for (auto& s : cfg.sensors) {
     uint8_t id = s.id;
+    bool usesSun = false;
+    for (auto& c : s.conds) if (c.kind == C_SUN) usesSun = true;
+    if (usesSun && !timeOk) continue;          // 还没对上时间：先不判断，免得一开机就当成「天黑了」
     bool raw = sensorRaw(s);
     bool edge = false;
     if (!sensSeen[id]) {

@@ -111,6 +111,8 @@ String cfgToJson(bool forBackup) {
   s["lb"]    = cfg.s.ledBright;
   s["wp"]    = cfg.s.webPass;
   s["xa"]    = cfg.s.xiaoai;
+  s["la"]    = cfg.s.lat;
+  s["lo"]    = cfg.s.lon;
   JsonArray pa = doc["p"].to<JsonArray>();
   for (auto& p : cfg.people) {
     JsonObject o = pa.add<JsonObject>();
@@ -137,6 +139,8 @@ String cfgToJson(bool forBackup) {
     for (auto& c : v.conds) {
       JsonObject co = ca.add<JsonObject>();
       co["k"] = c.kind; co["t"] = c.target; co["z"] = c.zone; co["x"] = c.neg;
+      if (c.a) co["a"] = c.a;
+      if (c.b) co["b"] = c.b;
     }
   }
   JsonArray va = doc["vd"].to<JsonArray>();
@@ -174,6 +178,8 @@ bool cfgFromJson(const String& json, Config& out) {
   out.s.ledBright = s["lb"]   | 10;
   out.s.webPass   = s["wp"]   | "";
   out.s.xiaoai    = s["xa"]   | true;
+  out.s.lat       = s["la"]   | 22.63f;
+  out.s.lon       = s["lo"]   | 110.15f;
 
   for (JsonObject o : doc["p"].as<JsonArray>()) {
     Person p;
@@ -207,6 +213,7 @@ bool cfgFromJson(const String& json, Config& out) {
     for (JsonObject co : o["c"].as<JsonArray>()) {
       Cond c;
       c.kind = co["k"] | 0; c.target = co["t"] | 0; c.zone = co["z"] | 0; c.neg = co["x"] | false;
+      c.a = co["a"] | 0; c.b = co["b"] | 0;
       if (c.kind && v.conds.size() < MAX_CONDS) v.conds.push_back(c);
     }
     if (v.id) out.sensors.push_back(v);

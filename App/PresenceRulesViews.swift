@@ -434,7 +434,7 @@ struct SensorEditSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(t.name).foregroundStyle(.primary)
                                     Text((t.trig == 0 ? "" : "触发一下：") + t.conds.map { c in st.describe(c) }.joined(separator: " 并且 ")
-                                         + (t.trig == 1 ? "（变成这样时）" : t.trig == 2 ? "（不再这样时）" : ""))
+                                         + (t.trig == 1 ? "（变成这样时）" : t.trig == 2 ? "（不再这样时）" : "（期间一直触发）"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -482,9 +482,13 @@ struct SensorEditSheet: View {
                             HStack { Text("触发一下持续"); Spacer(); Text(PresenceFmt.seconds(draft.pulse)).foregroundStyle(.secondary) }
                         }
                     }
-                    if draft.trig != 0, let st = live.st, BundledFirmware.newer("1.4.0", than: st.v) {
-                        Label("ESP32 固件是 v\(st.v)，要先升到 1.4.0 才支持「触发一下」（在家 → 进阶 → 固件升级）", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.orange)
+                    if draft.trig != 0 || draft.conds.contains(where: { $0.kind == 9 }), let st = live.st, BundledFirmware.newer("1.4.0", than: st.v) {
+                        NavigationLink {
+                            PresenceFirmwareView()
+                        } label: {
+                            Label("ESP32 板子上的程序是 v\(st.v)，「触发一下」和「日出日落」要 v1.4.0。App 里已经带了，点这里升级（约 1 分钟）", systemImage: "arrow.up.circle.fill")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 } header: { Text("触发方式") } footer: {
                     Text(draft.trig == 0
@@ -548,6 +552,9 @@ struct SensorEditSheet: View {
         var out: [Template] = [
             Template(name: "有人回家了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 1),
             Template(name: "全家都出门了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 2),
+            Template(name: "日落前10分钟", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: true, a: 0, b: -10)], trig: 1),
+            Template(name: "日出", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: false, a: 0, b: 0)], trig: 1),
+            Template(name: "天黑了", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: true, a: 0, b: 0)], trig: 0),
         ]
         for p in st.people {
             out.append(Template(name: "\(p.name)回家", conds: [PresenceState.Cond(kind: 2, target: p.id, zone: 0, neg: false)], trig: 1))
@@ -566,7 +573,7 @@ struct SensorEditSheet: View {
     private func save() async {
         saving = true
         defer { saving = false }
-        let conds: [[String: Any]] = draft.conds.map { ["kind": $0.kind, "target": $0.target, "zone": $0.zone, "neg": $0.neg] }
+        let conds: [[String: Any]] = draft.conds.map { ["kind": $0.kind, "target": $0.target, "zone": $0.zone, "neg": $0.neg, "a": $0.a ?? 0, "b": $0.b ?? 0] }
         do {
             let r = try await api.get("presence.sensor", ["id": draft.sid, "name": draft.name.trimmingCharacters(in: .whitespaces),
                                                          "mode": draft.mode, "on_delay": draft.onDelay, "off_delay": draft.offDelay,
@@ -608,6 +615,7 @@ struct CondEditSheet: View {
                                   (4, "某个人在不在某区域"), (6, "某区域有没有人"), (5, "家里有没有人")]
         if !(st.virtual ?? []).filter({ $0.type != "button" }).isEmpty { k.append((7, "某个虚拟设备开没开")) }
         if allowSensor && !(st.sensors ?? []).isEmpty { k.append((8, "某个自定义传感器触发没")) }
+        if !allowSensor { k.append((9, "日出日落（天亮着 / 天黑了）")) }
         return k
     }
     private var needsDevice: Bool { kind == 1 || kind == 3 }
@@ -624,7 +632,13 @@ struct CondEditSheet: View {
             && (!needsSensor || (st.sensors ?? []).contains { $0.id == target })
     }
 
-    private var preview: PresenceState.Cond { PresenceState.Cond(kind: kind, target: target, zone: zone, neg: neg) }
+    @State private var sunA = 0
+    @State private var sunB = 0
+
+    private var preview: PresenceState.Cond {
+        kind == 9 ? PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: neg, a: sunA, b: sunB)
+                  : PresenceState.Cond(kind: kind, target: target, zone: zone, neg: neg)
+    }
 
     var body: some View {
         NavigationStack {
@@ -676,6 +690,22 @@ struct CondEditSheet: View {
                         }
                     } header: { Text("哪个区域") }
                 }
+                if kind == 9 {
+                    Section {
+                        Stepper(value: $sunA, in: -180...180, step: 5) {
+                            HStack { Text("日出"); Spacer(); Text(offText(sunA)).foregroundStyle(.secondary) }
+                        }
+                        Stepper(value: $sunB, in: -180...180, step: 5) {
+                            HStack { Text("日落"); Spacer(); Text(offText(sunB)).foregroundStyle(.secondary) }
+                        }
+                        if let s = st.sun, s.ok {
+                            Text("今天：" + st.sunText("日出", base: s.rise, off: sunA) + "　" + st.sunText("日落", base: s.set, off: sunB))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } header: { Text("提前 / 推后") } footer: {
+                        Text("例：日落调到「提前 10 分钟」，选「天黑了」，传感器触发方式选「变成满足时触发一下」= 每天日落前 10 分钟触发一次。日出日落每天按你家的位置自动算（位置在「HomeKit 与高级设置」里改）。")
+                    }
+                }
                 Section {
                     Picker("", selection: $neg) {
                         Text(positiveText).tag(false)
@@ -707,6 +737,7 @@ struct CondEditSheet: View {
         case 6: return "有人"
         case 7: return "开着"
         case 8: return "触发了"
+        case 9: return "天亮着"
         default: return "有人在家"
         }
     }
@@ -718,9 +749,12 @@ struct CondEditSheet: View {
         case 6: return "没人"
         case 7: return "关着"
         case 8: return "没触发"
+        case 9: return "天黑了"
         default: return "家里没人"
         }
     }
+
+    private func offText(_ m: Int) -> String { m == 0 ? "准点" : (m < 0 ? "提前 \(-m) 分钟" : "推后 \(m) 分钟") }
 
     private func resetTarget() {
         if needsDevice, st.device(target) == nil { target = st.devices.first?.id ?? 0 }

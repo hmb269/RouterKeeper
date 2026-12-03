@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.3"
+VERSION = "4.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1576,6 +1576,9 @@ def presence_settings(data):
         body["rssi"] = max(-110, min(-30, int(data["rssi"])))
     if "lb" in data:
         body["lb"] = max(0, min(100, int(data["lb"])))
+    if "lat" in data and "lon" in data:
+        body["lat"] = max(-66.0, min(66.0, float(data["lat"])))
+        body["lon"] = max(-180.0, min(180.0, float(data["lon"])))
     if not body:
         raise ApiError("没有要改的")
     r = _esp_post("/api/settings", body)
@@ -1775,7 +1778,8 @@ def presence_sensor(data):
     conds = []
     for c in data.get("conds") or []:
         conds.append({"kind": int(c.get("kind") or 0), "target": int(c.get("target") or 0),
-                      "zone": int(c.get("zone") or 0), "neg": bool(c.get("neg"))})
+                      "zone": int(c.get("zone") or 0), "neg": bool(c.get("neg")),
+                      "a": max(-240, min(240, int(c.get("a") or 0))), "b": max(-240, min(240, int(c.get("b") or 0)))})
     body = {"id": int(data.get("id") or 0), "name": str(data.get("name") or "").strip()[:24],
             "mode": 1 if data.get("mode") else 0,
             "on_delay": max(0, min(3600, int(data.get("on_delay") or 0))),

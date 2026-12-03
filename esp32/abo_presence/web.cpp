@@ -61,6 +61,11 @@ static void hState() {
   d["kicks"]  = netKickCount;
   d["anyone"] = hkAnyone;
   d["xiaoai"] = cfg.s.xiaoai;
+  {
+    JsonObject sun = d["sun"].to<JsonObject>();
+    sun["ok"] = sunReady(); sun["rise"] = sunRiseMin(); sun["set"] = sunSetMin(); sun["now"] = sunReady() ? nowMin() : -1;
+    sun["lat"] = cfg.s.lat; sun["lon"] = cfg.s.lon;
+  }
   JsonObject m = d["mqtt"].to<JsonObject>();
   m["on"] = mqttConnected(); m["host"] = cfg.s.mqttHost;
   JsonObject hk = d["hk"].to<JsonObject>();
@@ -110,6 +115,7 @@ static void hState() {
     for (auto& c : v.conds) {
       JsonObject co = ca.add<JsonObject>();
       co["kind"] = c.kind; co["target"] = c.target; co["zone"] = c.zone; co["neg"] = c.neg;
+      if (c.kind == C_SUN) { co["a"] = c.a; co["b"] = c.b; }
     }
   }
   JsonArray va = d["virtual"].to<JsonArray>();
@@ -281,6 +287,8 @@ static void hSettings() {
   if (d["lb"].is<int>()) cfg.s.ledBright = constrain((int)d["lb"], 0, 100);
   if (d["lp"].is<int>()) { uint8_t v = constrain((int)d["lp"], 0, 48); if (v != cfg.s.ledPin) { cfg.s.ledPin = v; ledPinChanged = true; } }
   if (d["wp"].is<const char*>()) cfg.s.webPass = d["wp"].as<String>();
+  if (d["lat"].is<float>() || d["lat"].is<int>()) cfg.s.lat = constrain(d["lat"].as<float>(), -66.0f, 66.0f);
+  if (d["lon"].is<float>() || d["lon"].is<int>()) cfg.s.lon = constrain(d["lon"].as<float>(), -180.0f, 180.0f);
   cfgSave();
   if (scanChanged) bleApplyScan();
   if (mqttChanged) mqttReconnectNow();
@@ -366,7 +374,8 @@ static void hSensor() {
   for (JsonObject co : d["conds"].as<JsonArray>()) {
     Cond c;
     c.kind = co["kind"] | 0; c.target = co["target"] | 0; c.zone = co["zone"] | 0; c.neg = co["neg"] | false;
-    if (c.kind < C_DEV_HERE || c.kind > C_VIRTUAL) return reply(false, "条件类型不对");
+    c.a = constrain((int)(co["a"] | 0), -240, 240); c.b = constrain((int)(co["b"] | 0), -240, 240);
+    if ((c.kind < C_DEV_HERE || c.kind > C_VIRTUAL) && c.kind != C_SUN) return reply(false, "条件类型不对");
     if (c.kind == C_VIRTUAL && !findVirtual(c.target)) return reply(false, "条件里的虚拟设备不存在");
     if ((c.kind == C_DEV_HERE || c.kind == C_DEV_ZONE) && !findDevice(c.target)) return reply(false, "条件里的设备不存在");
     if ((c.kind == C_PERSON_HOME || c.kind == C_PERSON_ZONE) && !findPerson(c.target)) return reply(false, "条件里的成员不存在");
