@@ -1,0 +1,579 @@
+// 管理网页 + JSON 接口 + 网页升级固件
+#include "app.h"
+#include "HomeSpan.h"
+#include "webui.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+
+static WebServer server(80);
+static bool started = false;
+static bool otaAuthOk = false;
+static char pendingCmd = 0;          // 'U' 解除配对 / 'X' 清 Wi-Fi，在回复发出后执行
+static uint32_t pendingAt = 0;
+
+static bool auth() {
+  if (cfg.s.webPass.length() == 0) return true;
+  if (server.authenticate("admin", cfg.s.webPass.c_str())) return true;
+  server.requestAuthentication(BASIC_AUTH, "abo-presence");
+  return false;
+}
+
+static void reply(bool ok, const String& msg = "", bool reboot = false) {
+  JsonDocument d;
+  d["ok"] = ok;
+  if (msg.length()) d["msg"] = msg;
+  if (reboot) d["reboot"] = true;
+  String s; serializeJson(d, s);
+  server.send(ok ? 200 : 400, "application/json", s);
+}
+
+static bool body(JsonDocument& d) {
+  if (deserializeJson(d, server.arg("plain"))) { reply(false, "请求格式不对"); return false; }
+  return true;
+}
+
+static void fmtCode(char* out) {
+  const char* c = HK_PAIR_CODE;
+  sprintf(out, "%.3s-%.2s-%.3s", c, c + 3, c + 5);
+}
+
+static void hState() {
+  if (!auth()) return;
+  uint32_t now = millis();
+  JsonDocument d;
+  d["v"]      = FW_VERSION;
+  d["node"]   = nodeId;
+  d["up"]     = now / 1000;
+  d["heap"]   = ESP.getFreeHeap();
+  d["psram"]  = ESP.getFreePsram();
+  d["ip"]     = WiFi.localIP().toString();
+  d["wrssi"]  = WiFi.RSSI();
+  d["adv"]    = bleAdvCount();
+  d["rpa"]    = bleRpaCount();
+  d["hit"]    = bleHitCount();
+  d["maxdev"] = MAX_DEVICES;
+  d["rst"]    = resetReasonText();
+  d["drops"]  = wifiDropCount;
+  d["reason"] = wifiLastReason;
+  d["kicks"]  = netKickCount;
+  d["anyone"] = hkAnyone;
+  d["xiaoai"] = cfg.s.xiaoai;
+  JsonObject m = d["mqtt"].to<JsonObject>();
+  m["on"] = mqttConnected(); m["host"] = cfg.s.mqttHost;
+  JsonObject hk = d["hk"].to<JsonObject>();
+  char code[16]; fmtCode(code);
+  hk["paired"] = hkPaired(); hk["code"] = code;
+  JsonObject e = d["enroll"].to<JsonObject>();
+  e["on"] = bleEnrolling(); e["left"] = bleEnrollRemainSec(); e["person"] = bleEnrollPerson();
+  e["type"] = typeName(bleEnrollType()); e["result"] = bleEnrollResult();
+
+  JsonArray pa = d["people"].to<JsonArray>();
+  for (auto& p : cfg.people) {
+    JsonObject o = pa.add<JsonObject>();
+    o["id"] = p.id; o["name"] = p.name; o["rule"] = p.rule; o["home"] = perRt[p.id].home;
+  }
+  JsonArray da = d["devices"].to<JsonArray>();
+  for (auto& x : cfg.devices) {
+    JsonObject o = da.add<JsonObject>();
+    uint32_t last = devRt[x.id].lastBleMs;
+    o["id"] = x.id; o["person"] = x.person; o["name"] = x.name; o["type"] = typeName(x.type); o["ip"] = x.ip;
+    o["age"]  = last ? ((int32_t)(now - last) > 0 ? (int32_t)(now - last) / 1000 : 0) : -1;
+    o["rssi"] = devRt[x.id].rssi;
+    if (devRt[x.id].wifiUpdMs && (int32_t)(now - devRt[x.id].wifiUpdMs) < (int32_t)WIFI_STALE_MS) o["wifi"] = devRt[x.id].wifiOnline;
+    else o["wifi"] = nullptr;
+    o["here"] = devicePresent(x, now);
+    o["zone"] = devZone[x.id];
+    {
+      const DevRuntime& r = devRt[x.id];
+      uint32_t g = r.gapCur > r.gapPrev ? r.gapCur : r.gapPrev;
+      o["gap"]  = last ? (float)((g + 50) / 100) / 10.0f : -1;     // 最近 5~10 分钟最长多久没收到（秒）
+      uint32_t span = r.gapStart ? (now - r.gapStart) : 0;
+      float mins = (r.hitsPrev ? 5.0f : 0.0f) + span / 60000.0f;
+      o["rate"] = mins > 0.2f ? (float)((int)((r.hitsPrev + r.hitsCur) / mins * 10)) / 10.0f : 0;   // 每分钟收到几次
+    }
+  }
+  JsonArray za = d["zones"].to<JsonArray>();
+  for (auto& z : cfg.zones) {
+    JsonObject o = za.add<JsonObject>();
+    o["id"] = z.id; o["name"] = z.name; o["hi"] = z.rmax; o["lo"] = z.rmin; o["occ"] = hkZoneOcc[z.id];
+  }
+  JsonArray sa = d["sensors"].to<JsonArray>();
+  for (auto& v : cfg.sensors) {
+    JsonObject o = sa.add<JsonObject>();
+    o["id"] = v.id; o["name"] = v.name; o["mode"] = v.mode; o["on_delay"] = v.onDelay; o["off_delay"] = v.offDelay;
+    o["state"] = hkSensor[v.id]; o["raw"] = sensorRaw(v);
+    JsonArray ca = o["conds"].to<JsonArray>();
+    for (auto& c : v.conds) {
+      JsonObject co = ca.add<JsonObject>();
+      co["kind"] = c.kind; co["target"] = c.target; co["zone"] = c.zone; co["neg"] = c.neg;
+    }
+  }
+  JsonArray va = d["virtual"].to<JsonArray>();
+  for (auto& v : cfg.vdevs) {
+    JsonObject o = va.add<JsonObject>();
+    o["id"] = v.id; o["name"] = v.name; o["type"] = vTypeName(v.type); o["auto_off"] = v.autoOff;
+    o["persist"] = v.persist; o["on"] = vState[v.id];
+  }
+  JsonObject s = d["s"].to<JsonObject>();
+  s["away"] = cfg.s.awaySec; s["rssi"] = cfg.s.rssiMin; s["zh"] = cfg.s.zoneHold; s["zs"] = cfg.s.zoneStale; s["scan"] = cfg.s.scanMode; s["mh"] = cfg.s.mqttHost; s["mp"] = cfg.s.mqttPort;
+  s["mu"] = cfg.s.mqttUser; s["mwset"] = cfg.s.mqttPass.length() > 0; s["pre"] = cfg.s.prefix;
+  s["lp"] = cfg.s.ledPin; s["lb"] = cfg.s.ledBright; s["wpset"] = cfg.s.webPass.length() > 0;
+
+  String out; serializeJson(d, out);
+  server.send(200, "application/json", out);
+}
+
+// 删掉成员 / 设备后，把自定义传感器里引用它们的条件也去掉
+static void pruneConds() {
+  for (auto& v : cfg.sensors)
+    for (size_t j = 0; j < v.conds.size();) {
+      Cond& c = v.conds[j];
+      bool bad = ((c.kind == C_DEV_HERE || c.kind == C_DEV_ZONE) && !findDevice(c.target)) ||
+                 ((c.kind == C_PERSON_HOME || c.kind == C_PERSON_ZONE) && !findPerson(c.target)) ||
+                 (c.kind == C_VIRTUAL && !findVirtual(c.target));
+      if (bad) v.conds.erase(v.conds.begin() + j); else j++;
+    }
+}
+
+static uint8_t allocPersonId() {
+  for (int tries = 0; tries < 255; tries++) {
+    uint8_t id = cfg.nextPid++;
+    if (cfg.nextPid == 0 || cfg.nextPid >= 60) cfg.nextPid = 1;     // aid = 100 + id*2，控制在合理范围
+    if (id != 0 && id < 60 && !findPerson(id)) return id;
+  }
+  return 0;
+}
+
+static void hPerson() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  String name = d["name"] | "";
+  name.trim();
+  uint8_t rule = d["rule"] | 0;
+  if (!name.length()) return reply(false, "名字不能为空");
+  if (id) {
+    Person* p = findPerson(id);
+    if (!p) return reply(false, "成员不存在");
+    p->name = name; p->rule = rule ? RULE_ANY : RULE_WATCH;
+    cfgSave();
+    mqttPublishPerson(*p);
+    return reply(true, "已保存");
+  }
+  if (cfg.people.size() >= MAX_PEOPLE) return reply(false, "成员已满");
+  Person p; p.id = allocPersonId(); p.name = name; p.rule = rule ? RULE_ANY : RULE_WATCH;
+  if (!p.id) return reply(false, "成员编号用完了");
+  cfg.people.push_back(p);
+  cfgSave();
+  scheduleReboot(1500);
+  reply(true, "已添加，设备重启中…", true);
+}
+
+static void hPersonDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  if (!findPerson(id)) return reply(false, "成员不存在");
+  for (size_t i = 0; i < cfg.devices.size();) {
+    if (cfg.devices[i].person == id) cfg.devices.erase(cfg.devices.begin() + i); else i++;
+  }
+  for (size_t i = 0; i < cfg.people.size(); i++) if (cfg.people[i].id == id) { cfg.people.erase(cfg.people.begin() + i); break; }
+  pruneConds();
+  cfgSave();
+  mqttClearPerson(id);
+  mqttPublishDevices();
+  scheduleReboot(1500);
+  reply(true, "已删除，设备重启中…", true);
+}
+
+static void hDevice() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  uint8_t person = d["person"] | 0;
+  if (!findPerson(person)) return reply(false, "成员不存在");
+  String name = d["name"] | "";
+  name.trim();
+  String ip = d["ip"] | "";
+  ip.trim();
+  uint8_t type = typeFromName(d["type"] | "watch");
+
+  if (id) {
+    Device* x = findDevice(id);
+    if (!x) return reply(false, "设备不存在");
+    if (name.length()) x->name = name;
+    x->person = person; x->type = type; x->ip = ip;
+    cfgSave();
+    mqttPublishDevices();
+    hkAddDevice(id);
+    return reply(true, "已保存");
+  }
+  if (cfg.devices.size() >= MAX_DEVICES) return reply(false, "设备已满");
+  Device x;
+  if (!parseIrk(d["irk"] | "", x.irk)) return reply(false, "IRK 格式不对：要 32 位十六进制或 base64");
+  for (auto& o : cfg.devices) if (memcmp(o.irk, x.irk, 16) == 0) return reply(false, "这个 IRK 已经录过了");
+  x.id = 0;
+  for (int tries = 0; tries < 255 && !x.id; tries++) {
+    uint8_t c = cfg.nextDid++;
+    if (cfg.nextDid == 0 || cfg.nextDid == 255) cfg.nextDid = 1;
+    if (c && c != 255 && !findDevice(c)) x.id = c;
+  }
+  if (!x.id) return reply(false, "设备编号用完了");
+  x.person = person; x.type = type; x.ip = ip; x.orderKnown = false;
+  x.name = name.length() ? name : String(type == DEV_WATCH ? "手表" : type == DEV_PHONE ? "手机" : "设备");
+  cfg.devices.push_back(x);
+  cfgSave();
+  bleRebuildIrks();
+  mqttPublishDevices();
+  hkAddDevice(x.id);
+  reply(true, "已添加");
+}
+
+static void hDeviceDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  for (size_t i = 0; i < cfg.devices.size(); i++) {
+    if (cfg.devices[i].id == id) {
+      cfg.devices.erase(cfg.devices.begin() + i);
+      devRt[id] = DevRuntime();
+      devZone[id] = 0;
+      pruneConds();
+      cfgSave();
+      bleRebuildIrks();
+      mqttPublishDevices();
+      hkRemoveDevice(id);
+      return reply(true, "已删除");
+    }
+  }
+  reply(false, "设备不存在");
+}
+
+static void hEnroll() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  bool ok = bleStartEnroll(d["person"] | 0, typeFromName(d["type"] | "watch"), d["name"] | "");
+  if (ok) reply(true); else reply(false, bleEnrollResult().length() ? bleEnrollResult() : String("现在不能录入"));
+}
+
+static void hEnrollCancel() { if (!auth()) return; bleCancelEnroll(); reply(true); }
+
+static void hSettings() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  bool mqttChanged = false;
+  if (d["away"].is<int>()) cfg.s.awaySec = constrain((int)d["away"], 0, 3600);
+  if (d["zh"].is<int>()) cfg.s.zoneHold = constrain((int)d["zh"], 0, 600);
+  if (d["zs"].is<int>()) cfg.s.zoneStale = constrain((int)d["zs"], 5, 600);
+  bool scanChanged = false;
+  if (d["scan"].is<int>()) { uint8_t v = constrain((int)d["scan"], 0, 2); if (v != cfg.s.scanMode) { cfg.s.scanMode = v; scanChanged = true; } }
+  if (d["rssi"].is<int>()) cfg.s.rssiMin = constrain((int)d["rssi"], -110, -30);
+  if (d["mh"].is<const char*>()) { String v = d["mh"].as<String>(); v.trim(); if (v != cfg.s.mqttHost) { cfg.s.mqttHost = v; mqttChanged = true; } }
+  if (d["mp"].is<int>()) { uint16_t v = constrain((int)d["mp"], 1, 65535); if (v != cfg.s.mqttPort) { cfg.s.mqttPort = v; mqttChanged = true; } }
+  if (d["mu"].is<const char*>()) { String v = d["mu"].as<String>(); if (v != cfg.s.mqttUser) { cfg.s.mqttUser = v; mqttChanged = true; } }
+  if (d["mw"].is<const char*>()) { cfg.s.mqttPass = d["mw"].as<String>(); mqttChanged = true; }
+  if (d["pre"].is<const char*>()) { String v = d["pre"].as<String>(); v.trim(); while (v.endsWith("/")) v.remove(v.length() - 1); if (v.length() && v != cfg.s.prefix) { cfg.s.prefix = v; mqttChanged = true; } }
+  bool ledPinChanged = false;
+  if (d["lb"].is<int>()) cfg.s.ledBright = constrain((int)d["lb"], 0, 100);
+  if (d["lp"].is<int>()) { uint8_t v = constrain((int)d["lp"], 0, 48); if (v != cfg.s.ledPin) { cfg.s.ledPin = v; ledPinChanged = true; } }
+  if (d["wp"].is<const char*>()) cfg.s.webPass = d["wp"].as<String>();
+  cfgSave();
+  if (scanChanged) bleApplyScan();
+  if (mqttChanged) mqttReconnectNow();
+  if (ledPinChanged) { scheduleReboot(1500); return reply(true, "已保存，换了指示灯引脚，重启中…", true); }
+  reply(true, "已保存");
+}
+
+static void hXiaoai() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  setXiaoai(d["on"] | true, "网页");
+  reply(true);
+}
+
+// ---------- 区域 ----------
+static void hZone() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  String name = d["name"] | ""; name.trim();
+  if (!name.length()) return reply(false, "名字不能为空");
+  int hi = d["hi"] | -40, lo = d["lo"] | -60;
+  if (hi < lo) { int t = hi; hi = lo; lo = t; }
+  hi = constrain(hi, -120, 0); lo = constrain(lo, -120, 0);
+  Zone* z = id ? findZone(id) : nullptr;
+  if (id && !z) return reply(false, "区域不存在");
+  if (!z) {
+    if (cfg.zones.size() >= MAX_ZONES) return reply(false, "区域最多 " + String(MAX_ZONES) + " 个");
+    Zone nz; nz.id = 0;
+    for (int tries = 0; tries < 255 && !nz.id; tries++) {
+      uint8_t c = cfg.nextZid++;
+      if (cfg.nextZid == 0 || cfg.nextZid > 200) cfg.nextZid = 1;
+      if (c && c <= 200 && !findZone(c)) nz.id = c;
+    }
+    if (!nz.id) return reply(false, "区域编号用完了");
+    cfg.zones.push_back(nz);
+    z = &cfg.zones.back();
+  }
+  z->name = name; z->rmax = hi; z->rmin = lo;
+  if (d["index"].is<int>()) {                  // 调整顺序：重叠时排前面的优先
+    int to = constrain((int)d["index"], 0, (int)cfg.zones.size() - 1);
+    Zone copy = *z;
+    for (size_t i = 0; i < cfg.zones.size(); i++) if (cfg.zones[i].id == copy.id) { cfg.zones.erase(cfg.zones.begin() + i); break; }
+    cfg.zones.insert(cfg.zones.begin() + to, copy);
+    z = findZone(copy.id);
+  }
+  uint8_t zid = z->id;
+  cfgSave();
+  hkAddZone(zid);
+  reply(true, "已保存");
+}
+
+static void hZoneDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  for (size_t i = 0; i < cfg.zones.size(); i++) {
+    if (cfg.zones[i].id == id) {
+      cfg.zones.erase(cfg.zones.begin() + i);
+      for (auto& v : cfg.sensors)
+        for (size_t j = 0; j < v.conds.size();) {
+          Cond& c = v.conds[j];
+          if ((c.kind == C_DEV_ZONE || c.kind == C_PERSON_ZONE || c.kind == C_ZONE_OCC) && c.zone == id) v.conds.erase(v.conds.begin() + j); else j++;
+        }
+      for (int k = 0; k < 256; k++) if (devZone[k] == id) devZone[k] = 0;
+      hkZoneOcc[id] = false;
+      cfgSave();
+      hkRemoveZone(id);
+      return reply(true, "已删除");
+    }
+  }
+  reply(false, "区域不存在");
+}
+
+// ---------- 自定义传感器 ----------
+static void hSensor() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  String name = d["name"] | ""; name.trim();
+  if (!name.length()) return reply(false, "名字不能为空");
+  std::vector<Cond> conds;
+  for (JsonObject co : d["conds"].as<JsonArray>()) {
+    Cond c;
+    c.kind = co["kind"] | 0; c.target = co["target"] | 0; c.zone = co["zone"] | 0; c.neg = co["neg"] | false;
+    if (c.kind < C_DEV_HERE || c.kind > C_VIRTUAL) return reply(false, "条件类型不对");
+    if (c.kind == C_VIRTUAL && !findVirtual(c.target)) return reply(false, "条件里的虚拟设备不存在");
+    if ((c.kind == C_DEV_HERE || c.kind == C_DEV_ZONE) && !findDevice(c.target)) return reply(false, "条件里的设备不存在");
+    if ((c.kind == C_PERSON_HOME || c.kind == C_PERSON_ZONE) && !findPerson(c.target)) return reply(false, "条件里的成员不存在");
+    if ((c.kind == C_DEV_ZONE || c.kind == C_PERSON_ZONE || c.kind == C_ZONE_OCC) && !findZone(c.zone)) return reply(false, "条件里的区域不存在");
+    conds.push_back(c);
+  }
+  if (conds.empty()) return reply(false, "至少要一个条件");
+  if (conds.size() > MAX_CONDS) return reply(false, "条件最多 " + String(MAX_CONDS) + " 个");
+  VSensor* v = id ? findSensor(id) : nullptr;
+  if (id && !v) return reply(false, "传感器不存在");
+  if (!v) {
+    if (cfg.sensors.size() >= MAX_SENSORS) return reply(false, "自定义传感器最多 " + String(MAX_SENSORS) + " 个");
+    VSensor nv; nv.id = 0;
+    for (int tries = 0; tries < 255 && !nv.id; tries++) {
+      uint8_t c = cfg.nextSid++;
+      if (cfg.nextSid == 0 || cfg.nextSid > 200) cfg.nextSid = 1;
+      if (c && c <= 200 && !findSensor(c)) nv.id = c;
+    }
+    if (!nv.id) return reply(false, "传感器编号用完了");
+    cfg.sensors.push_back(nv);
+    v = &cfg.sensors.back();
+  }
+  v->name = name;
+  v->mode = (d["mode"] | 0) ? 1 : 0;
+  v->onDelay = constrain((int)(d["on_delay"] | 0), 0, 3600);
+  v->offDelay = constrain((int)(d["off_delay"] | 0), 0, 3600);
+  v->conds = conds;
+  uint8_t sid = v->id;
+  cfgSave();
+  hkAddSensor(sid);
+  reply(true, "已保存");
+}
+
+static void hSensorDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  for (size_t i = 0; i < cfg.sensors.size(); i++) {
+    if (cfg.sensors[i].id == id) {
+      cfg.sensors.erase(cfg.sensors.begin() + i);
+      hkSensor[id] = false;
+      cfgSave();
+      hkRemoveSensor(id);
+      return reply(true, "已删除");
+    }
+  }
+  reply(false, "传感器不存在");
+}
+
+// ---------- 虚拟设备 ----------
+static void hVirtual() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  String name = d["name"] | ""; name.trim();
+  if (!name.length()) return reply(false, "名字不能为空");
+  uint8_t type = vTypeFromName(d["type"] | "switch");
+  VDev* v = id ? findVirtual(id) : nullptr;
+  if (id && !v) return reply(false, "设备不存在");
+  if (!v) {
+    if (cfg.vdevs.size() >= MAX_VIRTUAL) return reply(false, "虚拟设备最多 " + String(MAX_VIRTUAL) + " 个");
+    VDev nv; nv.id = 0;
+    for (int tries = 0; tries < 255 && !nv.id; tries++) {
+      uint8_t c = cfg.nextVid++;
+      if (cfg.nextVid == 0 || cfg.nextVid > 200) cfg.nextVid = 1;
+      if (c && c <= 200 && !findVirtual(c)) nv.id = c;
+    }
+    if (!nv.id) return reply(false, "编号用完了");
+    cfg.vdevs.push_back(nv);
+    v = &cfg.vdevs.back();
+  }
+  bool typeChanged = v->type != type;
+  v->name = name;
+  v->type = type;
+  v->autoOff = constrain((int)(d["auto_off"] | 0), 0, 65535);
+  v->persist = d["persist"] | true;
+  uint8_t vid = v->id;
+  if (typeChanged) vState[vid] = false;
+  cfgSave();
+  hkAddVirtual(vid);
+  mqttPublishVirtual(vid);
+  reply(true, "已保存");
+}
+
+static void hVirtualDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  for (size_t i = 0; i < cfg.vdevs.size(); i++) {
+    if (cfg.vdevs[i].id == id) {
+      cfg.vdevs.erase(cfg.vdevs.begin() + i);
+      vState[id] = false;
+      pruneConds();
+      cfgSave();
+      hkRemoveVirtual(id);
+      return reply(true, "已删除");
+    }
+  }
+  reply(false, "设备不存在");
+}
+
+static void hVirtualSet() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  VDev* v = findVirtual(id);
+  if (!v) return reply(false, "设备不存在");
+  if (v->type == V_BUTTON) { virtPress(id, d["press"] | 0); return reply(true, "已按下"); }
+  bool on = d["toggle"] | false ? !vState[id] : (bool)(d["on"] | false);
+  virtSet(id, on, "路由管家");
+  reply(true, on ? "已打开" : "已关闭");
+}
+
+// ---------- 备份 / 恢复（含 IRK，换板子时用） ----------
+static void hBackup() {
+  if (!auth()) return;
+  server.send(200, "application/json", cfgToJson(true));
+}
+
+static void hRestore() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  String json;
+  if (d["backup"].is<JsonObject>()) serializeJson(d["backup"], json);
+  else if (d["backup"].is<const char*>()) json = d["backup"].as<String>();
+  else return reply(false, "没有备份内容");
+  Config c;
+  if (!cfgFromJson(json, c)) return reply(false, "备份格式不对");
+  bool keepNet = d["keep_net"] | true;           // 默认保留这块板子自己的 MQTT 设置
+  if (keepNet) {
+    c.s.mqttHost = cfg.s.mqttHost; c.s.mqttPort = cfg.s.mqttPort;
+    c.s.mqttUser = cfg.s.mqttUser; c.s.mqttPass = cfg.s.mqttPass;
+    c.s.ledPin = cfg.s.ledPin; c.s.webPass = cfg.s.webPass;
+  }
+  cfg = c;
+  cfgSave();
+  Preferences pr; pr.begin("abo", false); pr.remove("home"); pr.end();
+  scheduleReboot(1500);
+  reply(true, "已恢复 " + String(cfg.people.size()) + " 个成员、" + String(cfg.devices.size()) + " 台设备，重启中…", true);
+}
+
+static void hRestart()   { if (!auth()) return; reply(true, "重启中…"); scheduleReboot(800); }
+static void hUnpair()    { if (!auth()) return; reply(true, "已解除，请在家庭 App 里重新添加"); pendingCmd = 'U'; pendingAt = millis() + 500; }
+static void hWifiReset() { if (!auth()) return; reply(true, "已清除 Wi-Fi，请连热点 ABO-Setup 重新配网"); pendingCmd = 'X'; pendingAt = millis() + 800; }
+
+static void hUpdateDone() {
+  if (!otaAuthOk) { if (!auth()) return; }
+  bool ok = !Update.hasError() && otaAuthOk;
+  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  scheduleReboot(1000);
+}
+
+static void hUpdateUpload() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    otaAuthOk = cfg.s.webPass.length() == 0 || server.authenticate("admin", cfg.s.webPass.c_str());
+    if (!otaAuthOk) return;
+    Serial.printf("[升级] 开始：%s\n", up.filename.c_str());
+    bleStopAll();
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (otaAuthOk && Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (otaAuthOk) {
+      if (Update.end(true)) Serial.printf("[升级] 完成 %u 字节\n", up.totalSize);
+      else Update.printError(Serial);
+    }
+  }
+}
+
+void webBegin() {
+  if (started) return;
+  started = true;
+  server.on("/", HTTP_GET, []() { if (!auth()) return; server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
+  server.on("/api/state", HTTP_GET, hState);
+  server.on("/api/person", HTTP_POST, hPerson);
+  server.on("/api/person/del", HTTP_POST, hPersonDel);
+  server.on("/api/device", HTTP_POST, hDevice);
+  server.on("/api/device/del", HTTP_POST, hDeviceDel);
+  server.on("/api/enroll", HTTP_POST, hEnroll);
+  server.on("/api/enroll/cancel", HTTP_POST, hEnrollCancel);
+  server.on("/api/settings", HTTP_POST, hSettings);
+  server.on("/api/xiaoai", HTTP_POST, hXiaoai);
+  server.on("/api/restart", HTTP_POST, hRestart);
+  server.on("/api/zone", HTTP_POST, hZone);
+  server.on("/api/zone/del", HTTP_POST, hZoneDel);
+  server.on("/api/sensor", HTTP_POST, hSensor);
+  server.on("/api/sensor/del", HTTP_POST, hSensorDel);
+  server.on("/api/backup", HTTP_GET, hBackup);
+  server.on("/api/virtual", HTTP_POST, hVirtual);
+  server.on("/api/virtual/del", HTTP_POST, hVirtualDel);
+  server.on("/api/virtual/set", HTTP_POST, hVirtualSet);
+  server.on("/api/restore", HTTP_POST, hRestore);
+  server.on("/api/unpair", HTTP_POST, hUnpair);
+  server.on("/api/wifireset", HTTP_POST, hWifiReset);
+  server.on("/api/update", HTTP_POST, hUpdateDone, hUpdateUpload);
+  server.onNotFound([]() { server.send(404, "text/plain", "not found"); });
+  server.begin();
+  Serial.printf("[网页] http://%s/  或  http://abo-presence.local/\n", WiFi.localIP().toString().c_str());
+}
+
+void webLoop() {
+  if (!started) return;
+  server.handleClient();
+  if (pendingCmd && (int32_t)(millis() - pendingAt) >= 0) {
+    char c = pendingCmd;
+    pendingCmd = 0;
+    char cmd[2] = {c, 0};
+    homeSpan.processSerialCommand(cmd);
+  }
+}

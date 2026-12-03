@@ -475,6 +475,12 @@ struct PresenceView: View {
             }
             .disabled(st.virtual == nil)
             RowDivider()
+            navRow(symbol: "cpu.fill", colors: (Color(red: 0.40, green: 0.80, blue: 0.95), Color(red: 0.25, green: 0.55, blue: 0.95)),
+                   title: "固件升级",
+                   sub: BundledFirmware.version.map { b in BundledFirmware.newer(b, than: st.v) ? "有新版本：v\(st.v) → v\(b)" : "已是最新 v\(st.v)" } ?? "v\(st.v)") {
+                PresenceFirmwareView()
+            }
+            RowDivider()
             navRow(symbol: "homekit", colors: (Color(red: 1.0, green: 0.75, blue: 0.25), Color(red: 1.0, green: 0.55, blue: 0.2)),
                    title: "HomeKit 与高级设置",
                    sub: st.hk.map { $0.paired ? "已加入家庭 · MQTT \(st.mqtt?.on == true ? "已连接" : "没连上")" : "未加入家庭 · 配对码 \($0.code)" } ?? "") {
@@ -547,7 +553,7 @@ struct PresenceView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
                     .padding(.vertical, 10)
             } else {
-                ForEach(Array(events.prefix(showAllEvents ? 100 : 6).enumerated()), id: \.offset) { i, e in
+                ForEach(Array(events.prefix(6).enumerated()), id: \.offset) { i, e in
                     if i > 0 { RowDivider() }
                     HStack(spacing: 10) {
                         Image(systemName: e.icon)
@@ -560,16 +566,19 @@ struct PresenceView: View {
                     }
                     .padding(.vertical, 8)
                 }
-                if events.count > 6 {
-                    RowDivider()
-                    Button {
-                        withAnimation { showAllEvents.toggle() }
-                    } label: {
-                        Text(showAllEvents ? "收起" : "查看全部 \(events.count) 条")
+                RowDivider()
+                NavigationLink {
+                    PresenceEventsView()
+                } label: {
+                    HStack {
+                        Text("按天查看（保留 30 天）").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
                     }
-                    .font(.subheadline.weight(.semibold))
                     .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -626,7 +635,7 @@ struct PresenceView: View {
         } catch {
             self.error = error.localizedDescription
         }
-        if let e = try? await api.get("presence.log", ["limit": 100], as: PresenceEventsResp.self) { events = e.events }
+        if let e = try? await api.get("presence.log", ["limit": 6], as: PresenceEventsResp.self) { events = e.events }
     }
 
     private func saveSetting(_ d: [String: Any], _ okMsg: String) async {

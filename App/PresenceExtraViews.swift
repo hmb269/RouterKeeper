@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 // MARK: - 虚拟设备
 
@@ -433,5 +434,233 @@ struct PresenceAdvancedView: View {
             message = error.localizedDescription
         }
         await live.load(api)
+    }
+}
+
+// MARK: - 固件升级（App 内置最新固件，也可以从「文件」选）
+
+enum BundledFirmware {
+    static var url: URL? { Bundle.main.url(forResource: "abo-presence", withExtension: "bin") }
+    static var version: String? {
+        guard let u = Bundle.main.url(forResource: "abo-presence", withExtension: "version"),
+              let s = try? String(contentsOf: u, encoding: .utf8) else { return nil }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// a 比 b 新
+    static func newer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").compactMap { Int($0) }, y = b.split(separator: ".").compactMap { Int($0) }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+}
+
+struct PresenceFirmwareView: View {
+    @EnvironmentObject var api: RouterAPI
+    @StateObject private var live = PresenceLive()
+    @State private var working = false
+    @State private var step = ""
+    @State private var progress: Double = 0
+    @State private var message: String?
+    @State private var ok = true
+    @State private var confirmData: (Data, String)?
+    @State private var showConfirm = false
+
+    private var current: String { live.st?.v ?? "?" }
+    private var bundled: String { BundledFirmware.version ?? "?" }
+    private var canUpgrade: Bool {
+        guard let b = BundledFirmware.version, let c = live.st?.v else { return false }
+        return BundledFirmware.newer(b, than: c)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("板子上", value: "v\(current)")
+                LabeledContent("App 里带的", value: "v\(bundled)")
+            } footer: {
+                Text(canUpgrade ? "有新版本，可以升级。" : (live.st == nil ? "正在读 ESP32…" : "已经是最新。"))
+            }
+
+            Section {
+                Button {
+                    guard let u = BundledFirmware.url, let d = try? Data(contentsOf: u) else { return }
+                    confirmData = (d, "v\(bundled)")
+                    showConfirm = true
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.up.circle.fill")
+                        Text(canUpgrade ? "升级到 v\(bundled)" : "重新刷一遍 v\(bundled)")
+                    }
+                }
+                .disabled(working || live.st == nil || BundledFirmware.url == nil)
+
+                Button {
+                    DocPicker.pickFile { url in
+                        let ok = url.startAccessingSecurityScopedResource()
+                        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                        guard let d = try? Data(contentsOf: url) else { message = "读不到这个文件"; self.ok = false; return }
+                        confirmData = (d, url.lastPathComponent)
+                        showConfirm = true
+                    }
+                } label: {
+                    HStack { Image(systemName: "doc.badge.arrow.up"); Text("从「文件」里选固件（.bin）…") }
+                }
+                .disabled(working || live.st == nil)
+
+                if working {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(step).font(.subheadline)
+                        ProgressView(value: progress)
+                    }
+                    .padding(.vertical, 4)
+                }
+                if let message {
+                    Text(message).font(.caption).foregroundStyle(ok ? Theme.up : Theme.down)
+                }
+            } footer: {
+                Text("要连家里 Wi-Fi：手机 → 路由器 → ESP32。升级时 ESP32 会重启（约 20 秒），成员、设备、配对、设置都保留。选别的文件时只接受「阿波在家」的固件。")
+            }
+        }
+        .glassList()
+        .navigationTitle("固件升级")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: api.connectGeneration) { await live.load(api) }
+        .confirmationDialog("把 \(confirmData?.1 ?? "") 刷进 ESP32？", isPresented: $showConfirm, titleVisibility: .visible) {
+            Button("升级") { if let c = confirmData { Task { await flash(c.0) } } }
+        } message: {
+            Text("升级大约 1 分钟，期间家庭 App 里的配件会显示「未响应」。")
+        }
+    }
+
+    private func flash(_ data: Data) async {
+        working = true
+        message = nil
+        defer { working = false }
+        let old = live.st?.v ?? ""
+        do {
+            let part = 900 * 1024
+            var off = 0
+            while off < data.count {
+                step = "传到路由器 \(MigFmt.size(off)) / \(MigFmt.size(data.count))"
+                progress = Double(off) / Double(data.count) * 0.6
+                let chunk = data.subdata(in: off..<min(data.count, off + part))
+                _ = try await api.lan("presence.ota_chunk", ["offset": off, "data": chunk.base64EncodedString()], as: EmptyResp.self, timeout: 60)
+                off += chunk.count
+            }
+            step = "路由器正在写进 ESP32…"
+            progress = 0.7
+            let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            _ = try await api.lan("presence.ota_flash", ["sha256": sha], as: PresenceResp.self, timeout: 180)
+            step = "ESP32 重启中…"
+            for i in 0..<30 {
+                progress = 0.75 + 0.25 * Double(i) / 30
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if let st = try? await api.get("presence.state", as: PresenceState.self, timeout: 8) {
+                    live.st = st
+                    if i > 2 {
+                        ok = true
+                        message = st.v == old ? "ESP32 已重启，版本还是 v\(st.v)（刷的是同一个版本）" : "升级好了：v\(old) → v\(st.v)"
+                        return
+                    }
+                }
+            }
+            ok = false
+            message = "固件已写入，但 1 分钟内没等到 ESP32 回来。看一下板子的灯；如果一直黄灯，用电脑刷 usb-0xe000 版本救回来。"
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 最近动态（保留 30 天）
+
+struct PresenceEventsView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var events: [PresenceEvent] = []
+    @State private var filter = ""
+    @State private var people: [String] = []
+    @State private var loading = true
+
+    private var shown: [PresenceEvent] { filter.isEmpty ? events : events.filter { $0.name == filter || (filter == "家里" && $0.name.isEmpty) } }
+
+    private var days: [(String, [PresenceEvent])] {
+        var order: [String] = []
+        var map: [String: [PresenceEvent]] = [:]
+        for e in shown {
+            let d = String(e.at.prefix(10))
+            if map[d] == nil { order.append(d) }
+            map[d, default: []].append(e)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                Picker("", selection: $filter) {
+                    Text("全部").tag("")
+                    ForEach(people, id: \.self) { p in Text(p).tag(p) }
+                    Text("家里").tag("家里")
+                }
+                .pickerStyle(.segmented)
+                .padding(.top, 8)
+
+                if loading {
+                    ProgressView().padding(.top, 30)
+                } else if shown.isEmpty {
+                    Text("最近 30 天没有记录").foregroundStyle(.secondary).padding(.top, 30)
+                }
+                ForEach(days, id: \.0) { day in
+                    CardSection(title: dayTitle(day.0) + "（\(day.1.count) 条）") {
+                        ForEach(Array(day.1.enumerated()), id: \.offset) { i, e in
+                            if i > 0 { RowDivider() }
+                            HStack(spacing: 10) {
+                                Image(systemName: e.icon).font(.system(size: 14, weight: .bold)).foregroundStyle(e.color).frame(width: 22)
+                                Text(e.text).font(.subheadline)
+                                Spacer()
+                                Text(String(e.at.dropFirst(11).prefix(5))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
+                Text("记录保留最近 30 天，存在路由器 /root/routerkeeper/presence_log.json。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 110)
+        }
+        .background(AppBackground())
+        .navigationTitle("最近动态")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task(id: api.connectGeneration) { await load() }
+    }
+
+    private func dayTitle(_ d: String) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        guard let date = f.date(from: d) else { return d }
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "今天" }
+        if cal.isDateInYesterday(date) { return "昨天" }
+        let wd = ["日", "一", "二", "三", "四", "五", "六"][cal.component(.weekday, from: date) - 1]
+        f.dateFormat = "M月d日"
+        return f.string(from: date) + " 周" + wd
+    }
+
+    private func load() async {
+        defer { loading = false }
+        if let e = try? await api.get("presence.log", ["limit": 5000, "days": 30], as: PresenceEventsResp.self) {
+            events = e.events
+        }
+        if let st = try? await api.get("presence.state", as: PresenceState.self, timeout: 15) {
+            people = st.people.map(\.name)
+        }
     }
 }

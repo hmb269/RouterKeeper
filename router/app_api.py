@@ -52,10 +52,10 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.0"
+VERSION = "4.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1648,10 +1648,16 @@ def _in_quiet(n, now=None):
     return (a <= cur < b) if a <= b else (cur >= a or cur < b)
 
 
+PRESENCE_LOG_DAYS = 30
+PRESENCE_LOG_MAX = 5000
+
+
 def _presence_log_add(ev):
     lg = _read_json(PRESENCE_LOG_FILE, {"events": []})
-    ev["at"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
-    lg["events"] = ([ev] + lg.get("events", []))[:100]
+    now = datetime.now()
+    ev["at"] = f"{now:%Y-%m-%d %H:%M:%S}"
+    cut = f"{now - timedelta(days=PRESENCE_LOG_DAYS):%Y-%m-%d}"
+    lg["events"] = [e for e in ([ev] + lg.get("events", [])) if str(e.get("at", "")) >= cut][:PRESENCE_LOG_MAX]
     _write_json(PRESENCE_LOG_FILE, lg)
 
 
@@ -1737,7 +1743,13 @@ def presence_notify_test(data):
 
 
 def presence_log(data):
-    return {"events": _read_json(PRESENCE_LOG_FILE, {"events": []}).get("events", [])[:int(data.get("limit") or 30)]}
+    evs = _read_json(PRESENCE_LOG_FILE, {"events": []}).get("events", [])
+    if data.get("days"):
+        cut = f"{datetime.now() - timedelta(days=int(data['days'])):%Y-%m-%d}"
+        evs = [e for e in evs if str(e.get("at", "")) >= cut]
+    if data.get("name"):
+        evs = [e for e in evs if e.get("name") == data["name"]]
+    return {"events": evs[:int(data.get("limit") or 30)], "total": len(evs), "keep_days": PRESENCE_LOG_DAYS}
 
 
 # ---------- 区域 / 自定义传感器 ----------
@@ -2132,6 +2144,345 @@ def rules_events_status(data):
             "types": EVENT_TYPES}
 
 
+# ---------- ESP32 固件升级(App 传固件 → 路由器 → ESP32) ----------
+
+ESP_OTA = "/tmp/esp_ota.bin"
+
+
+def presence_ota_chunk(data):
+    off = int(data.get("offset") or 0)
+    blk = base64.b64decode(str(data.get("data") or ""))
+    if off == 0:
+        open(ESP_OTA, "wb").close()
+    if os.path.getsize(ESP_OTA) != off:
+        raise ApiError("固件传输顺序乱了,重新来")
+    with open(ESP_OTA, "ab") as f:
+        f.write(blk)
+    return {"size": os.path.getsize(ESP_OTA)}
+
+
+def _multipart(field, filename, content):
+    b = "----rk" + hashlib.md5(os.urandom(8)).hexdigest()
+    head = (f"--{b}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n").encode()
+    return head + content + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
+
+
+def presence_ota_flash(data):
+    if not os.path.exists(ESP_OTA):
+        raise ApiError("还没收到固件")
+    raw = open(ESP_OTA, "rb").read()
+    want = str(data.get("sha256") or "")
+    if want and hashlib.sha256(raw).hexdigest() != want:
+        raise ApiError("固件传输出错(校验不对),重新来")
+    if len(raw) < 100 * 1024 or raw[0] != 0xE9:
+        raise ApiError("这不是 ESP32 固件(.bin)")
+    if b"ABO-Presence" not in raw and "阿波在家".encode() not in raw:
+        raise ApiError("这不是「阿波在家」的固件,没有上传")
+    with _presence_lock:
+        host = _presence_cache["host"] or _esp_host()[0]
+    body, ctype = _multipart("firmware", "firmware.bin", raw)
+    req = urllib.request.Request(f"http://{host}/api/update", data=body, method="POST")
+    req.add_header("Content-Type", ctype)
+    c = _presence_cfg()
+    if c["pass"]:
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{c['pass']}".encode()).decode())
+    try:
+        with _no_proxy.open(req, timeout=120) as r:
+            res = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:
+        raise ApiError("ESP32 网页密码不对" if e.code == 401 else f"ESP32 返回 HTTP {e.code}")
+    except Exception as e:
+        raise ApiError(f"上传到 ESP32 失败:{e}")
+    finally:
+        try:
+            os.remove(ESP_OTA)
+        except Exception:
+            pass
+    if not res.get("ok"):
+        raise ApiError("ESP32 没能写入固件(可能文件不对),板子还是原来的版本")
+    log(f"[在家] ESP32 固件已升级({len(raw) // 1024} KB),正在重启")
+    return {"msg": "固件已写入,ESP32 正在重启(约 20 秒)"}
+
+
+# ---------- 整机还原 ----------
+#
+# 手机把解密后的整机包传上来(分段)→ restore_plan 看包里有什么、跟现在的路由器比 →
+# restore_apply 在后台:先备份要被覆盖的文件 → 装软件包 → 装 pip 库 → 放文件 → 定时任务 → 开机自启 → 重启服务。
+# 路由管家自己的 app_api.py 不覆盖(App 会自动推最新版)。
+
+RESTORE_DIR = "/tmp/rkrestore"
+RESTORE_TAR = os.path.join(RESTORE_DIR, "backup.tar.gz")
+_restore = {"running": False, "done": False, "ok": False, "step": "", "log": [], "reboot": False}
+CONFIG_RISKY = ("network", "wireless")          # 跟硬件绑定,默认不还原
+RESTORE_SKIP = ("/root/routerkeeper/app_api.py",)
+
+
+def migrate_restore_chunk(data):
+    off = int(data.get("offset") or 0)
+    blk = base64.b64decode(str(data.get("data") or ""))
+    if off == 0:
+        if _restore["running"]:
+            raise ApiError("正在还原,等它做完")
+        shutil.rmtree(RESTORE_DIR, ignore_errors=True)
+        os.makedirs(RESTORE_DIR, exist_ok=True)
+        open(RESTORE_TAR, "wb").close()
+    if os.path.getsize(RESTORE_TAR) != off:
+        raise ApiError("传输顺序乱了,重新来")
+    with open(RESTORE_TAR, "ab") as f:
+        f.write(blk)
+    return {"size": os.path.getsize(RESTORE_TAR)}
+
+
+def _restore_manifest():
+    import tarfile
+    if not os.path.exists(RESTORE_TAR):
+        raise ApiError("还没收到整机包")
+    try:
+        tf = tarfile.open(RESTORE_TAR, "r:gz")
+    except Exception:
+        raise ApiError("整机包打不开(密码不对或文件坏了)")
+    try:
+        mf = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
+    except Exception:
+        tf.close()
+        raise ApiError("包里没有 manifest.json,不是路由管家的整机备份")
+    return tf, mf
+
+
+def migrate_restore_plan(data):
+    want = str(data.get("sha256") or "")
+    if want:
+        h = hashlib.sha256()
+        with open(RESTORE_TAR, "rb") as f:
+            for blk in iter(lambda: f.read(1048576), b""):
+                h.update(blk)
+        if h.hexdigest() != want:
+            raise ApiError("整机包传输出错(校验不对),重新来")
+    tf, mf = _restore_manifest()
+    names = tf.getnames()
+    tf.close()
+    now = _mig_sysinfo()
+    old = mf.get("sysinfo") or {}
+    status = _opkg_status("/usr/lib/opkg/status")
+    installed = {n for n, v in status.items() if v["installed"]}
+    pkgs_missing = [p for p in mf.get("packages", []) if p not in installed]
+    pip_now = set()
+    try:
+        r = subprocess.run(["python3", "-m", "pip", "list", "--format=freeze", "--disable-pip-version-check"],
+                           capture_output=True, text=True, timeout=60)
+        pip_now = {x.split("==")[0].lower() for x in r.stdout.splitlines() if "==" in x}
+    except Exception:
+        pass
+    pip_missing = [x for x in mf.get("pip", []) if x.split("==")[0].lower() not in pip_now]
+    items = []
+    for it in mf.get("items", []):
+        items.append({"id": it["id"], "label": it["label"], "group": it["group"], "path": it["path"],
+                      "size": it.get("size", 0), "exists": os.path.exists(it["path"]),
+                      "default": not it["id"].startswith("etc:config")})
+    configs = sorted({n.split("/")[-1] for n in names if n.startswith("files/etc/config/") and n.count("/") == 3})
+    same_board = bool(old.get("board")) and old.get("board") == now.get("board")
+    same_arch = old.get("arch") == now.get("arch")
+    return {
+        "created": mf.get("created", ""), "from": old, "now": now, "same_board": same_board, "same_arch": same_arch,
+        "items": items, "configs": [{"name": c, "default": c not in CONFIG_RISKY} for c in configs],
+        "packages_missing": pkgs_missing, "pip_missing": pip_missing,
+        "services": mf.get("services", []), "changed": mf.get("changed", []),
+        "running": _restore["running"],
+    }
+
+
+def _rlog(msg):
+    _restore["step"] = msg
+    _restore["log"].append(f"{datetime.now():%H:%M:%S} {msg}")
+    _restore["log"] = _restore["log"][-300:]
+    log(f"[整机还原] {msg}")
+
+
+def _sh(cmd, timeout=900):
+    try:
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)
+        out = (r.stdout + r.stderr).strip().splitlines()
+        return r.returncode == 0, out[-6:]
+    except subprocess.TimeoutExpired:
+        return False, ["超时"]
+    except Exception as e:
+        return False, [str(e)]
+
+
+def _restore_job(opts):
+    import tarfile
+    errors = []
+    try:
+        tf, mf = _restore_manifest()
+        items = {it["id"]: it for it in mf.get("items", [])}
+        chosen = [items[i] for i in opts.get("items", []) if i in items]
+        prefixes = [c["path"].rstrip("/") for c in chosen if not c["id"].startswith("etc:config")]
+        configs = set(opts.get("configs") or [])
+
+        def wanted(path):
+            if path in RESTORE_SKIP:
+                return False
+            if path.startswith("/etc/config/"):
+                return "etc:config" in opts.get("items", []) and path.split("/")[-1] in configs
+            if path in (mf.get("changed") or []):
+                return True
+            return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+        members = [m for m in tf.getmembers() if m.name.startswith("files/") and wanted("/" + m.name[6:])]
+
+        # 1. 先备份要被覆盖的文件
+        _rlog(f"备份现在的文件({len(members)} 个要放回去)")
+        bak = f"/root/还原前备份-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+        try:
+            with tarfile.open(bak, "w:gz") as bt:
+                for m in members:
+                    p = "/" + m.name[6:]
+                    if m.isfile() and os.path.isfile(p):
+                        bt.add(p, arcname=p.lstrip("/"))
+            _rlog(f"已备份到 {bak}")
+        except Exception as e:
+            errors.append(f"备份现有文件失败:{e}")
+
+        # 2. 软件包
+        if opts.get("packages"):
+            status = _opkg_status("/usr/lib/opkg/status")
+            installed = {n for n, v in status.items() if v["installed"]}
+            missing = [p for p in mf.get("packages", []) if p not in installed]
+            if missing:
+                _rlog(f"更新软件源…")
+                ok, out = _sh("opkg update", 300)
+                if not ok:
+                    errors.append("opkg update 失败:" + " ".join(out[-2:]))
+                for i in range(0, len(missing), 10):
+                    part = missing[i:i + 10]
+                    _rlog(f"安装软件包 {i + 1}-{i + len(part)} / {len(missing)}:{' '.join(part)}")
+                    ok, out = _sh(["opkg", "install"] + part, 900)
+                    if not ok:
+                        for p in part:            # 一起装失败就一个个装,看是哪个不行
+                            ok1, out1 = _sh(["opkg", "install", p], 300)
+                            if not ok1:
+                                errors.append(f"软件包 {p} 没装上:{' '.join(out1[-1:])}")
+            else:
+                _rlog("软件包都已经有了")
+
+        # 3. pip
+        if opts.get("pip") and mf.get("pip"):
+            _rlog(f"安装 {len(mf['pip'])} 个 Python 库…")
+            ok, out = _sh(["python3", "-m", "pip", "install", "--disable-pip-version-check"] + mf["pip"], 1200)
+            if not ok:
+                ok2, _ = _sh(["python3", "-m", "pip", "install", "--break-system-packages", "--disable-pip-version-check"] + mf["pip"], 1200)
+                if not ok2:
+                    errors.append("pip 库没装全:" + " ".join(out[-2:]))
+
+        # 4. 放文件
+        _rlog("放回文件…")
+        n = 0
+        for m in members:
+            dst = "/" + m.name[6:]
+            try:
+                if m.isdir():
+                    os.makedirs(dst, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if m.issym():
+                    if os.path.lexists(dst):
+                        os.remove(dst)
+                    os.symlink(m.linkname, dst)
+                elif m.isfile():
+                    src = tf.extractfile(m)
+                    tmp = dst + ".rktmp"
+                    with open(tmp, "wb") as f:
+                        shutil.copyfileobj(src, f)
+                    os.chmod(tmp, m.mode & 0o7777)
+                    os.replace(tmp, dst)
+                n += 1
+            except Exception as e:
+                errors.append(f"{dst}:{e}")
+        tf.close()
+        _rlog(f"放回了 {n} 个文件")
+        if any(m.name.startswith("files/etc/config/") and m.name.split("/")[-1] in CONFIG_RISKY for m in members):
+            _restore["reboot"] = True
+
+        # 5. 定时任务
+        if any(m.name.startswith("files/etc/crontabs/") for m in members):
+            _sh("/etc/init.d/cron restart", 30)
+            _rlog("定时任务已生效")
+
+        # 6. 开机自启 + 重启服务
+        restart_self = False
+        if opts.get("services"):
+            for name in mf.get("services", []):
+                if os.path.exists(f"/etc/init.d/{name}"):
+                    _sh(["/etc/init.d/" + name, "enable"], 30)
+            custom = [it["path"].split("/")[-1] for it in chosen if it["id"].startswith("init:")]
+            for name in custom:
+                if name == "task-trigger":
+                    restart_self = True
+                    continue
+                _rlog(f"启动服务 {name}")
+                ok, out = _sh(["/etc/init.d/" + name, "restart"], 60)
+                if not ok:
+                    errors.append(f"服务 {name} 没启动起来:{' '.join(out[-1:])}")
+        if any(m.name == "files/root/task_trigger.py" for m in members):
+            restart_self = True
+
+        _restore["ok"] = not errors
+        _rlog("完成" + ("" if not errors else f",有 {len(errors)} 处要看一下"))
+        for e in errors[:30]:
+            _restore["log"].append("⚠️ " + e)
+        if restart_self:
+            _restore["log"].append("路由管家服务 5 秒后重启,加载还原回来的 task_trigger.py")
+            subprocess.Popen("sleep 5; /etc/init.d/task-trigger restart", shell=True, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        _restore["ok"] = False
+        _rlog(f"还原出错:{e}")
+    finally:
+        _restore["running"] = False
+        _restore["done"] = True
+
+
+def migrate_restore_apply(data):
+    if _restore["running"]:
+        raise ApiError("正在还原")
+    _restore.update({"running": True, "done": False, "ok": False, "step": "开始", "log": [], "reboot": False})
+    threading.Thread(target=_restore_job, args=(data,), daemon=True).start()
+    return {"msg": "开始还原"}
+
+
+def migrate_restore_status(data):
+    return {k: _restore[k] for k in ("running", "done", "ok", "step", "log", "reboot")}
+
+
+def migrate_reboot(data):
+    subprocess.Popen("sleep 3; reboot", shell=True, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"msg": "路由器 3 秒后重启"}
+
+
+MIG_BOOTSTRAP = r"""#!/bin/sh
+# 新路由器第一步:把路由管家最基本的东西装起来,之后用 App 的「整机还原」装其余的。
+# 用法:把解密后的整机包传到路由器 /tmp/,然后
+#   mkdir -p /tmp/r && tar xzf /tmp/整机包.tar.gz -C /tmp/r && sh /tmp/r/bootstrap.sh
+D=$(cd "$(dirname "$0")" && pwd)
+echo "== 装 Python 和 MQTT 库(要能上网)"
+opkg update
+opkg install python3 python3-pip python3-paho-mqtt python3-requests 2>/dev/null || opkg install python3 python3-pip
+python3 -c "import paho.mqtt" 2>/dev/null || python3 -m pip install paho-mqtt requests
+echo "== 放回路由管家"
+for f in root/task_trigger.py etc/init.d/task-trigger; do
+  [ -e "$D/files/$f" ] && mkdir -p "/$(dirname $f)" && cp -a "$D/files/$f" "/$f"
+done
+[ -d "$D/files/root/routerkeeper" ] && mkdir -p /root/routerkeeper && cp -a "$D/files/root/routerkeeper/." /root/routerkeeper/
+[ -d "$D/files/root/speaker" ] && cp -a "$D/files/root/speaker" /root/
+chmod +x /etc/init.d/task-trigger 2>/dev/null
+/etc/init.d/task-trigger enable
+/etc/init.d/task-trigger restart
+echo "== 好了。手机连这台路由器的 Wi-Fi,打开路由管家 → 设置里把内网地址改成这台路由器 → 备份与恢复 → 整机还原"
+"""
+
+
 def presence_config(data):
     c = _read_json(PRESENCE_FILE, {})
     if data.get("save"):
@@ -2163,6 +2514,8 @@ SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
 LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
             "migrate.export", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
+            "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
+            "presence.ota_chunk", "presence.ota_flash",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
@@ -4069,6 +4422,13 @@ def migrate_export(data):
             for path in scan["changed"]:
                 if not any(path == i["path"] or path.startswith(i["path"].rstrip("/") + "/") for i in chosen):
                     tf.add(path, arcname="files" + path, filter=filt)
+            bs = MIG_BOOTSTRAP.encode("utf-8")
+            import io as _io
+            bi = tarfile.TarInfo("bootstrap.sh")
+            bi.size = len(bs)
+            bi.mode = 0o755
+            bi.mtime = int(time.time())
+            tf.addfile(bi, _io.BytesIO(bs))
             manifest["skipped"] = skipped[:500]
             raw = json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8")
             import io
@@ -4395,6 +4755,13 @@ ACTIONS = {
     "migrate.chunk": migrate_chunk,
     "migrate.done": migrate_done,
     "migrate.cloud_cred": migrate_cloud_cred,
+    "migrate.restore_chunk": migrate_restore_chunk,
+    "migrate.restore_plan": migrate_restore_plan,
+    "migrate.restore_apply": migrate_restore_apply,
+    "migrate.restore_status": migrate_restore_status,
+    "migrate.reboot": migrate_reboot,
+    "presence.ota_chunk": presence_ota_chunk,
+    "presence.ota_flash": presence_ota_flash,
     "speaker.say": speaker_say,
     "speaker.voice_part": speaker_voice_part,
     "backup.export": backup_export,

@@ -61,6 +61,7 @@ struct BackupCenterView: View {
                 autoCard
                 filesCard
                 BackupCard(current: api.settings, onRestore: onRestore)
+                restoreCard
                 cloudCard
                 espNote
             }
@@ -237,6 +238,29 @@ struct BackupCenterView: View {
                 }
                 .padding(.vertical, 8)
             }
+        }
+    }
+
+    // MARK: 整机还原
+
+    private var restoreCard: some View {
+        CardSection(title: "整机还原") {
+            NavigationLink {
+                MigrateRestoreView()
+            } label: {
+                HStack(spacing: 12) {
+                    GradientIcon(symbol: "arrow.down.to.line.circle.fill", colors: (Color(red: 0.75, green: 0.5, blue: 1.0), Color(red: 0.5, green: 0.35, blue: 0.95)), size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("用整机备份装回路由器").foregroundStyle(.primary)
+                        Text("换路由器、重刷系统后用：脚本、服务、定时任务、配置、软件一次装回").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

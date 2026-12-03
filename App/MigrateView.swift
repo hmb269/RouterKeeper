@@ -449,3 +449,371 @@ struct MigrateView: View {
         toast = await runner.run(api: api, scan: scan, password: pw)
     }
 }
+
+// MARK: - 整机还原
+
+struct RestorePlan: Decodable {
+    struct Item: Decodable, Identifiable, Hashable {
+        var id: String
+        var label: String
+        var group: String
+        var path: String
+        var size: Int
+        var exists: Bool
+        var isDefault: Bool
+        enum CodingKeys: String, CodingKey { case id, label, group, path, size, exists; case isDefault = "default" }
+    }
+    struct Conf: Decodable, Hashable {
+        var name: String
+        var isDefault: Bool
+        enum CodingKeys: String, CodingKey { case name; case isDefault = "default" }
+    }
+    var created: String
+    var from: [String: String]
+    var now: [String: String]
+    var sameBoard: Bool
+    var sameArch: Bool
+    var items: [Item]
+    var configs: [Conf]
+    var packagesMissing: [String]
+    var pipMissing: [String]
+    var services: [String]
+}
+
+struct RestoreStatus: Decodable {
+    var running: Bool
+    var done: Bool
+    var ok: Bool
+    var step: String
+    var log: [String]
+    var reboot: Bool
+}
+
+struct MigrateRestoreView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var files: [URL] = BackupStore.files(BackupStore.migPrefix)
+    @State private var plain: Data?
+    @State private var plainName = ""
+    @State private var askPw = false
+    @State private var pwInput = ""
+    @State private var pending: (Data, String)?
+    @State private var busy = false
+    @State private var step = ""
+    @State private var progress: Double = 0
+    @State private var plan: RestorePlan?
+    @State private var selItems: Set<String> = []
+    @State private var selConfigs: Set<String> = []
+    @State private var doPackages = true
+    @State private var doPip = true
+    @State private var doServices = true
+    @State private var status: RestoreStatus?
+    @State private var error: String?
+    @State private var exportURL: URL?
+    @State private var confirmApply = false
+
+    var body: some View {
+        Form {
+            if plain == nil {
+                chooseSection
+            } else if let status {
+                statusSection(status)
+            } else if let plan {
+                planSections(plan)
+            } else {
+                loadedSection
+            }
+            if busy {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(step).font(.subheadline)
+                        ProgressView(value: progress)
+                    }
+                }
+            }
+            if let error {
+                Section { Text(error).foregroundStyle(Theme.down) }
+            }
+        }
+        .glassList()
+        .navigationTitle("整机还原")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("输入备份密码", isPresented: $askPw) {
+            SecureField("备份密码", text: $pwInput)
+            Button("取消", role: .cancel) { pending = nil; pwInput = "" }
+            Button("解开") {
+                if let p = pending { Task { await open(p.0, name: p.1, password: pwInput) } }
+                pwInput = ""
+            }
+        }
+        .confirmationDialog("开始还原到这台路由器？", isPresented: $confirmApply, titleVisibility: .visible) {
+            Button("开始还原", role: .destructive) { Task { await apply() } }
+        } message: {
+            Text("会先把要被覆盖的文件备份到路由器 /root/还原前备份-*.tar.gz。装软件包要能上网，可能要几分钟。")
+        }
+    }
+
+    // MARK: 选备份
+
+    private var chooseSection: some View {
+        Group {
+            Section {
+                Text("换了新路由器，或者路由器重刷了系统，用整机备份把脚本、服务、定时任务、配置、软件一次装回去。")
+                    .font(.subheadline)
+            }
+            Section("选一份整机备份") {
+                if files.isEmpty { Text("手机上还没有整机备份").foregroundStyle(.secondary) }
+                ForEach(files, id: \.self) { u in
+                    Button {
+                        Task { await pick(u) }
+                    } label: {
+                        HStack {
+                            Image(systemName: "externaldrive.fill").foregroundStyle(Color(red: 0.75, green: 0.5, blue: 1.0))
+                            VStack(alignment: .leading) {
+                                Text(MigFmt.time(BackupStore.modDate(u))).foregroundStyle(.primary)
+                                Text(MigFmt.size(BackupStore.size(u))).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(busy)
+                }
+                Button {
+                    DocPicker.pickFile { url in
+                        let ok = url.startAccessingSecurityScopedResource()
+                        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                        guard let d = try? Data(contentsOf: url) else { error = "读不到这个文件"; return }
+                        Task { await decrypt(d, name: url.deletingPathExtension().lastPathComponent) }
+                    }
+                } label: { Label("从「文件」里选（iCloud 云盘、电脑传来的）…", systemImage: "folder") }
+                .disabled(busy)
+            }
+            Section {
+                Text("""
+                1. 新路由器刷好 ImmortalWrt，设好网络，能上网，开 SSH。
+                2. 在这里选备份 →「导出给新路由器」，把解密后的包用 WinSCP 传到路由器 /tmp/。
+                3. SSH 里运行：
+                   mkdir -p /tmp/r && tar xzf /tmp/整机包.tar.gz -C /tmp/r && sh /tmp/r/bootstrap.sh
+                4. App「设置」里把内网地址改成新路由器，再回到这页点「还原到这台路由器」，其余的全部自动装回。
+                """)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+            } header: { Text("全新的路由器怎么弄") } footer: {
+                Text("同一台路由器重装、或者路由管家还能连上的，直接「还原到这台路由器」就行，不用前三步。bootstrap.sh 只在今天以后的整机备份里有。")
+            }
+        }
+    }
+
+    // MARK: 解开之后
+
+    private var loadedSection: some View {
+        Group {
+            Section {
+                LabeledContent("备份", value: plainName)
+                LabeledContent("大小", value: MigFmt.size(plain?.count ?? 0))
+            } footer: { Text("已经用密码解开了。") }
+            Section {
+                Button { Task { await upload() } } label: {
+                    Label("还原到现在这台路由器", systemImage: "arrow.down.to.line.circle.fill")
+                }
+                .disabled(busy || !api.isConnected)
+                if let exportURL {
+                    ShareLink(item: exportURL) { Label("导出给新路由器（解密后的包）", systemImage: "square.and.arrow.up") }
+                } else {
+                    Button { makeExport() } label: { Label("导出给新路由器（解密后的包）", systemImage: "square.and.arrow.up") }
+                }
+                Button("换一份", role: .cancel) { plain = nil; plan = nil; exportURL = nil }
+            } footer: {
+                Text("先传上去、看清楚要装哪些，再确认，不会马上动手。导出的包没有加密，用完删掉。")
+            }
+        }
+    }
+
+    // MARK: 还原计划
+
+    @ViewBuilder
+    private func planSections(_ p: RestorePlan) -> some View {
+        Section {
+            LabeledContent("备份来自", value: (p.from["model"] ?? "?") + " · " + p.created)
+            LabeledContent("这台路由器", value: p.now["model"] ?? "?")
+            if !p.sameArch {
+                Label("CPU 架构不一样（\(p.from["arch"] ?? "?") → \(p.now["arch"] ?? "?")）：mihomo、ffmpeg 这类程序本体用不了，要重新下载对应版本。脚本和配置照常。", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if !p.sameBoard {
+                Label("不是同一型号：网络、无线设置默认不还原（跟硬件绑定）。", systemImage: "info.circle.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: { Text("还原计划") }
+
+        Section {
+            Toggle("装缺的软件包（\(p.packagesMissing.count) 个）", isOn: $doPackages)
+            if !p.packagesMissing.isEmpty {
+                Text(p.packagesMissing.joined(separator: "  ")).font(.caption2.monospaced()).foregroundStyle(.secondary)
+            }
+            Toggle("装缺的 Python 库（\(p.pipMissing.count) 个）", isOn: $doPip)
+            Toggle("恢复开机自启（\(p.services.count) 个服务）", isOn: $doServices)
+        } header: { Text("软件") } footer: { Text("装软件要路由器能上网，可能要几分钟。") }
+
+        let groups = Dictionary(grouping: p.items, by: \.group)
+        ForEach(groups.keys.sorted(), id: \.self) { g in
+            Section(g) {
+                ForEach(groups[g] ?? []) { it in
+                    Toggle(isOn: Binding(get: { selItems.contains(it.id) }, set: { on in
+                        if on { selItems.insert(it.id) } else { selItems.remove(it.id) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(it.label).font(.subheadline).lineLimit(2)
+                            Text(MigFmt.size(it.size) + (it.exists ? " · 会覆盖现有的" : " · 新放")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if selItems.contains("etc:config") {
+            Section {
+                ForEach(p.configs, id: \.name) { c in
+                    Toggle(isOn: Binding(get: { selConfigs.contains(c.name) }, set: { on in
+                        if on { selConfigs.insert(c.name) } else { selConfigs.remove(c.name) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.name)
+                            if !c.isDefault {
+                                Text("跟硬件绑定，换了型号别开；开了还原完要重启路由器").font(.caption).foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+            } header: { Text("/etc/config 里还原哪些") } footer: {
+                Text("dhcp = 固定 IP 绑定，firewall = 端口转发，system = 主机名和时区。")
+            }
+        }
+
+        Section {
+            Button { confirmApply = true } label: {
+                HStack { Spacer(); Text("开始还原").font(.headline); Spacer() }
+            }
+            .disabled(busy)
+        }
+    }
+
+    // MARK: 进度
+
+    @ViewBuilder
+    private func statusSection(_ s: RestoreStatus) -> some View {
+        Section {
+            HStack {
+                if s.running { ProgressView().padding(.trailing, 6) }
+                else { Image(systemName: s.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(s.ok ? Theme.up : .orange) }
+                Text(s.running ? s.step : (s.ok ? "还原完成" : "还原完成，有几处要看一下")).font(.headline)
+            }
+            ForEach(Array(s.log.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.caption.monospaced()).foregroundStyle(line.hasPrefix("⚠️") ? Color.orange : Color.secondary)
+            }
+        } header: { Text("还原进度") }
+        if s.done && s.reboot {
+            Section {
+                Button(role: .destructive) {
+                    Task { _ = try? await api.lan("migrate.reboot", as: MsgResp.self); error = "路由器正在重启，1~2 分钟后再连" }
+                } label: { Label("重启路由器（网络 / 无线设置要重启才生效）", systemImage: "restart.circle") }
+            }
+        }
+    }
+
+    // MARK: 动作
+
+    private func pick(_ u: URL) async {
+        guard let d = try? Data(contentsOf: u) else { error = "读不到这个文件"; return }
+        await decrypt(d, name: u.deletingPathExtension().lastPathComponent)
+    }
+
+    private func decrypt(_ d: Data, name: String) async {
+        if let pw = MigKeychain.load() {
+            await open(d, name: name, password: pw)
+        } else {
+            pending = (d, name)
+            askPw = true
+        }
+    }
+
+    private func open(_ d: Data, name: String, password: String) async {
+        busy = true
+        step = "解密中…"
+        progress = 0.1
+        defer { busy = false }
+        do {
+            let content = try await Task.detached(priority: .userInitiated) { try BackupStore.open(d, password: password) }.value
+            guard case .machine(let tar) = content else { error = "这是「设置备份」，整机还原要选「整机备份」"; return }
+            plain = tar
+            plainName = name
+            error = nil
+        } catch {
+            if MigKeychain.load() == password, d.prefix(6) == MigrateCrypto.magic {
+                pending = (d, name)            // 记住的密码打不开（可能是旧密码加密的），让用户自己输
+                askPw = true
+            }
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func makeExport() {
+        guard let plain else { return }
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("整机包-\(plainName).tar.gz")
+        do {
+            try plain.write(to: u, options: .atomic)
+            exportURL = u
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func upload() async {
+        guard let plain else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let part = 1024 * 1024
+            var off = 0
+            while off < plain.count {
+                step = "传到路由器 \(MigFmt.size(off)) / \(MigFmt.size(plain.count))"
+                progress = Double(off) / Double(plain.count)
+                let chunk = plain.subdata(in: off..<min(plain.count, off + part))
+                _ = try await api.lan("migrate.restore_chunk", ["offset": off, "data": chunk.base64EncodedString()], as: EmptyResp.self, timeout: 60)
+                off += chunk.count
+            }
+            step = "路由器在看包里有什么…"
+            progress = 1
+            let sha = SHA256.hash(data: plain).map { String(format: "%02x", $0) }.joined()
+            let p = try await api.lan("migrate.restore_plan", ["sha256": sha], as: RestorePlan.self, timeout: 120)
+            var sel = Set(p.items.filter(\.isDefault).map(\.id))
+            if p.sameBoard, p.items.contains(where: { $0.id == "etc:config" }) { sel.insert("etc:config") }   // 同型号默认还原 DHCP 绑定、防火墙等
+            selItems = sel
+            selConfigs = Set(p.configs.filter(\.isDefault).map(\.name))
+            doPackages = !p.packagesMissing.isEmpty
+            doPip = !p.pipMissing.isEmpty
+            plan = p
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func apply() async {
+        do {
+            _ = try await api.lan("migrate.restore_apply", ["items": Array(selItems), "configs": Array(selConfigs),
+                                                             "packages": doPackages, "pip": doPip, "services": doServices],
+                                  as: MsgResp.self)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        var misses = 0
+        while true {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if let s = try? await api.lan("migrate.restore_status", as: RestoreStatus.self, timeout: 10) {
+                status = s
+                misses = 0
+                if s.done { break }
+            } else {
+                misses += 1                  // 路由管家服务重启时会连不上一会
+                if misses > 40 { error = "很久没连上路由器，到路由器上看 logread 确认一下"; break }
+            }
+        }
+    }
+}

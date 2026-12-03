@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "8.0"
+    MARKETING_VERSION: "8.1"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -19,6 +19,11 @@ targets:
       - Shared
       # 路由器端文件打包进 App，设置里可以一键发给路由器
       - path: router/app_api.py
+        buildPhase: resources
+      # ESP32「阿波在家」固件，App 里一键升级
+      - path: firmware/abo-presence.bin
+        buildPhase: resources
+      - path: firmware/abo-presence.version
         buildPhase: resources
     info:
       path: App/Info.plist
