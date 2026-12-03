@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.1"
+VERSION = "4.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2513,7 +2513,7 @@ SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
 LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
-            "migrate.export", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
+            "migrate.export", "migrate.export_status", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
@@ -4371,12 +4371,56 @@ def _mig_cleanup_later():
     threading.Thread(target=job, daemon=True).start()
 
 
+_mig_job = {"running": False, "key": "", "result": None, "error": "", "started": 0.0, "done_at": 0.0}
+
+
 def migrate_export(data):
+    """bg=true:后台打包,马上返回,App 轮询 migrate.export_status。
+    手机切到后台、连接断了都不要紧,包在路由器上照样打完;再点一次会接着上次的。"""
+    if not data.get("bg"):
+        return _migrate_export_sync(data)
+    want = sorted(set(str(x) for x in (data.get("include") or [])))
+    if not want:
+        raise ApiError("至少选一项")
+    key = hashlib.sha1(json.dumps(want).encode()).hexdigest()
+    if _mig_job["running"]:
+        return migrate_export_status({})
+    r = _mig_job.get("result")
+    if (r and _mig_job["key"] == key and os.path.exists(MIG_TAR)
+            and time.time() - _mig_job["done_at"] < 900):
+        return migrate_export_status({})       # 刚打好的还在,直接接着下载
+    _mig_job.update(running=True, key=key, result=None, error="", started=time.time(), done_at=0.0)
+
+    def job():
+        try:
+            res = _migrate_export_sync({"include": want}, wait=True)
+            _mig_job.update(result=res, done_at=time.time())
+        except ApiError as e:
+            _mig_job["error"] = str(e)
+        except Exception as e:
+            _mig_job["error"] = f"打包出错:{e}"
+        finally:
+            _mig_job["running"] = False
+    threading.Thread(target=job, daemon=True).start()
+    return migrate_export_status({})
+
+
+def migrate_export_status(data):
+    if _mig_job["running"]:
+        return {"state": "running", "since": int(time.time() - _mig_job["started"])}
+    if _mig_job["error"]:
+        return {"state": "error", "msg": _mig_job["error"]}
+    if _mig_job["result"] and os.path.exists(MIG_TAR):
+        return dict(_mig_job["result"], state="done")
+    return {"state": "idle"}
+
+
+def _migrate_export_sync(data, wait=False):
     import tarfile
     want = set(data.get("include") or [])
     if not want:
         raise ApiError("至少选一项")
-    if not _mig_lock.acquire(blocking=False):
+    if not _mig_lock.acquire(blocking=wait, timeout=900 if wait else -1):
         raise ApiError("正在打包,等一会")
     try:
         scan = _mig_scan_all()
@@ -4464,6 +4508,7 @@ def migrate_chunk(data):
 
 
 def migrate_done(data):
+    _mig_job.update(result=None, error="")
     shutil.rmtree(MIG_DIR, ignore_errors=True)
     return {"msg": "路由器上的临时包已删除"}
 
@@ -4752,6 +4797,7 @@ ACTIONS = {
     "presence.restore": presence_restore,
     "migrate.scan": migrate_scan,
     "migrate.export": migrate_export,
+    "migrate.export_status": migrate_export_status,
     "migrate.chunk": migrate_chunk,
     "migrate.done": migrate_done,
     "migrate.cloud_cred": migrate_cloud_cred,

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import CryptoKit
 import CommonCrypto
 import Security
@@ -61,6 +62,27 @@ struct MigExport: Decodable {
     var pip: Int
     var sysinfo: [String: String]
     var created: String
+}
+
+struct MigExportState: Decodable {
+    var state: String
+    var since: Int?
+    var msg: String?
+    var size: Int?
+    var sha256: String?
+    var items: Int?
+    var skipped: [String]?
+    var skippedCount: Int?
+    var packages: Int?
+    var pip: Int?
+    var sysinfo: [String: String]?
+    var created: String?
+
+    var export: MigExport? {
+        guard state == "done", let size, let sha256 else { return nil }
+        return MigExport(size: size, sha256: sha256, items: items ?? 0, skipped: skipped ?? [], skippedCount: skippedCount ?? 0,
+                         packages: packages ?? 0, pip: pip ?? 0, sysinfo: sysinfo ?? [:], created: created ?? "")
+    }
 }
 
 struct MigChunk: Decodable { var offset: Int; var data: String; var total: Int }
@@ -219,8 +241,26 @@ final class MigrateRunner: ObservableObject {
         defer { running = false; step = "" }
         do {
             let include = scan.items.filter(included).map(\.id)
+            // 切到别的 App 时多要一点后台时间；真被挂起也没关系，路由器照样打包，回来接着等
+            let bg = UIApplication.shared.beginBackgroundTask(withName: "整机备份")
+            defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
+
             step = "路由器正在打包…"
-            let ex = try await api.lan("migrate.export", ["include": include], as: MigExport.self, timeout: 300)
+            var st = try await api.lan("migrate.export", ["include": include, "bg": true], as: MigExportState.self, timeout: 30)
+            var misses = 0
+            while st.state == "running" {
+                step = "路由器正在打包…（\(st.since ?? 0) 秒，大的要一两分钟）"
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                do {
+                    st = try await api.lan("migrate.export_status", as: MigExportState.self, timeout: 15)
+                    misses = 0
+                } catch {
+                    misses += 1
+                    if misses > 30 { throw error }
+                }
+            }
+            if st.state == "error" { throw APIError.msg(st.msg ?? "路由器打包失败") }
+            guard let ex = st.export else { throw APIError.msg("路由器上的包不见了，再点一次") }
 
             var buf = Data()
             buf.reserveCapacity(ex.size)
@@ -228,7 +268,12 @@ final class MigrateRunner: ObservableObject {
             while off < ex.size {
                 step = "下载 \(MigFmt.size(off)) / \(MigFmt.size(ex.size))"
                 progress = Double(off) / Double(max(1, ex.size)) * 0.7
-                let c = try await api.lan("migrate.chunk", ["offset": off, "size": 1_400_000], as: MigChunk.self, timeout: 60)
+                var got: MigChunk?
+                for i in 0..<4 {           // 一块下坏了重试，不用整个重来
+                    do { got = try await api.lan("migrate.chunk", ["offset": off, "size": 1_400_000], as: MigChunk.self, timeout: 60); break }
+                    catch { if i == 3 { throw error }; try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                }
+                guard let c = got else { throw APIError.msg("下载出错，重新试一次") }
                 guard let d = Data(base64Encoded: c.data), !d.isEmpty else { throw APIError.msg("下载出错，重新试一次") }
                 buf.append(d)
                 off += d.count
