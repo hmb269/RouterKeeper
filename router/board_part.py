@@ -8,7 +8,9 @@
 BOARD_FILE = os.path.join(BASE_DIR, "board.json")
 _board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
                 "lunar_try": 0, "cooker": None, "cooker_at": 0}
-_board_lock = threading.Lock()
+_board_lock = threading.RLock()
+PUSH_RECENT_FILE = os.path.join(BASE_DIR, "push_recent.json")
+_push_local = threading.local()
 
 BOARD_THEMES = {
     "midnight": {"name": "午夜蓝", "bg1": "#060a18", "bg2": "#152448", "accent": "#8fb4ff"},
@@ -28,7 +30,8 @@ BOARD_DEFAULT = {
     "message": "",
     "countdowns": [],                   # [{"name": "春节", "date": "2027-02-06"}]
     "says": ["吃饭了", "饭煮好了，快来吃", "该睡觉了"],
-    "timers": [5, 10, 20],
+    "timers": [60, 120],
+    "timer_speak": True,                # 计时到了让小爱也说一声
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -38,7 +41,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
     if not out.get("key"):
         import random
         out["key"] = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
@@ -64,6 +67,11 @@ def board_get(data):
 
 
 def board_save(data):
+    with _board_lock:
+        return _board_save(data)
+
+
+def _board_save(data):
     c = _read_json(BOARD_FILE, {})
     cur = _board_cfg()
     if "theme" in data:
@@ -98,7 +106,9 @@ def board_save(data):
     if isinstance(data.get("says"), list):
         c["says"] = [str(s).strip()[:40] for s in data["says"] if str(s).strip()][:8]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(180, int(t))) for t in data["timers"]})[:4]
+        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"]})[:4]
+    if "timer_speak" in data:
+        c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
         c["switches"] = [int(x) for x in data["switches"]][:6]
     if isinstance(data.get("night"), dict):
@@ -108,6 +118,7 @@ def board_save(data):
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
     if data.get("new_key"):
         c.pop("key", None)
+    c["rev"] = int(c.get("rev") or 0) + 1
     _write_json(BOARD_FILE, c)
     c = _board_cfg()
     return {"msg": "看板设置已保存，iPad 上几秒内自动更新", "cfg": c, "path": f"/board?k={c['key']}"}
@@ -269,8 +280,13 @@ def _board_data():
     out["city"] = c.get("city") or ""
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
-    out["says"] = c.get("says") or []
     out["timers"] = c.get("timers") or []
+    out["rev"] = c.get("rev") or 0
+    t = c.get("timer")
+    if isinstance(t, dict) and t.get("end"):
+        out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
+    lst = _read_json(PUSH_RECENT_FILE, [])
+    out["push"] = lst[-1] if lst else None
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -313,6 +329,22 @@ def _board_act(body):
         r = presence_virtual_set({"id": vid, "toggle": True})
         _board_cache["virt_at"] = 0
         return r if isinstance(r, dict) else {"msg": "好了"}
+    if act == "timer_start":
+        m = max(1, min(1440, int(body.get("min") or 0)))
+        now = int(time.time())
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c["timer"] = {"start": now, "end": now + m * 60, "min": m}
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"msg": f"开始倒计时 {_dur_cn(m)}"}
+    if act in ("timer_stop", "timer_ack"):
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c.pop("timer", None)
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"msg": "计时已取消" if act == "timer_stop" else "好的"}
     if act == "theme":
         t = str(body.get("theme") or "")
         if t not in BOARD_THEMES and t != "custom":
@@ -356,6 +388,8 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/rev" and method == "GET":
+            js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
             with _board_lock:
                 js(200, _board_data())
@@ -375,3 +409,63 @@ def _board_http(handler, method):
         except Exception:
             pass
     return True
+
+
+def _dur_cn(m):
+    m = int(m or 0)
+    if m < 60:
+        return f"{m} 分钟"
+    return f"{m // 60} 小时" + (f" {m % 60} 分钟" if m % 60 else "")
+
+
+# ---------- 最近推送:记下发出去的每一条,看板上显示最新一条 ----------
+
+def _push_record(title, text):
+    try:
+        title, text = str(title or "").strip(), str(text or "").strip()
+        if not (title or text):
+            return
+        with _board_lock:
+            lst = _read_json(PUSH_RECENT_FILE, [])
+            lst.append({"t": int(time.time()), "title": title[:40], "text": text[:300]})
+            _write_json(PUSH_RECENT_FILE, lst[-20:])
+    except Exception:
+        pass
+
+
+def _push_patch():
+    """task_trigger 里的 wecom_push(摄像头、电饭锅提醒等走这里)包一层,顺便记下来。"""
+    f = _g.get("wecom_push")
+    if not f or getattr(f, "_rk_wrapped", False):
+        return
+
+    def wrapped(text, *a, **k):
+        if not getattr(_push_local, "busy", False):
+            _push_record("", text)
+        return f(text, *a, **k)
+    wrapped._rk_wrapped = True
+    _g["wecom_push"] = wrapped
+
+
+def _board_loop():
+    time.sleep(8)
+    try:
+        _push_patch()
+    except Exception as e:
+        log(f"推送记录挂钩失败: {e}")
+    while True:
+        try:
+            with _board_lock:
+                c = _read_json(BOARD_FILE, {})
+                t = c.get("timer")
+                due = isinstance(t, dict) and not t.get("spoken") and time.time() >= (t.get("end") or 0)
+                if due:
+                    t["spoken"] = True
+                    c["timer"] = t
+                    _write_json(BOARD_FILE, c)
+            if due and c.get("timer_speak", True):
+                _speak_call({"from": "家庭看板", "text": f"倒计时{_dur_cn(t.get('min'))}到了".replace(" ", ""), "app": "sms"},
+                            source="家庭看板", bypass=True)
+        except Exception as e:
+            log(f"看板计时出错: {e}")
+        time.sleep(3)

@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.6"
+VERSION = "4.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -388,6 +388,16 @@ def _send_one_webhook(w, title, content):
 
 def send_to(channel_ids, title, content):
     """发到一组渠道。返回 [{"name","ok","msg"}]。"""
+    if channel_ids:
+        _push_record(title, content)
+        _push_local.busy = True          # 里面再走 wecom_push 时不重复记
+    try:
+        return _send_to(channel_ids, title, content)
+    finally:
+        _push_local.busy = False
+
+
+def _send_to(channel_ids, title, content):
     results = []
     apps = None
     hooks = {w["id"]: w for w in _webhooks()}
@@ -3222,7 +3232,9 @@ def _start_lan_server():
 BOARD_FILE = os.path.join(BASE_DIR, "board.json")
 _board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
                 "lunar_try": 0, "cooker": None, "cooker_at": 0}
-_board_lock = threading.Lock()
+_board_lock = threading.RLock()
+PUSH_RECENT_FILE = os.path.join(BASE_DIR, "push_recent.json")
+_push_local = threading.local()
 
 BOARD_THEMES = {
     "midnight": {"name": "午夜蓝", "bg1": "#060a18", "bg2": "#152448", "accent": "#8fb4ff"},
@@ -3242,7 +3254,8 @@ BOARD_DEFAULT = {
     "message": "",
     "countdowns": [],                   # [{"name": "春节", "date": "2027-02-06"}]
     "says": ["吃饭了", "饭煮好了，快来吃", "该睡觉了"],
-    "timers": [5, 10, 20],
+    "timers": [60, 120],
+    "timer_speak": True,                # 计时到了让小爱也说一声
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -3252,7 +3265,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
     if not out.get("key"):
         import random
         out["key"] = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
@@ -3278,6 +3291,11 @@ def board_get(data):
 
 
 def board_save(data):
+    with _board_lock:
+        return _board_save(data)
+
+
+def _board_save(data):
     c = _read_json(BOARD_FILE, {})
     cur = _board_cfg()
     if "theme" in data:
@@ -3312,7 +3330,9 @@ def board_save(data):
     if isinstance(data.get("says"), list):
         c["says"] = [str(s).strip()[:40] for s in data["says"] if str(s).strip()][:8]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(180, int(t))) for t in data["timers"]})[:4]
+        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"]})[:4]
+    if "timer_speak" in data:
+        c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
         c["switches"] = [int(x) for x in data["switches"]][:6]
     if isinstance(data.get("night"), dict):
@@ -3322,6 +3342,7 @@ def board_save(data):
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
     if data.get("new_key"):
         c.pop("key", None)
+    c["rev"] = int(c.get("rev") or 0) + 1
     _write_json(BOARD_FILE, c)
     c = _board_cfg()
     return {"msg": "看板设置已保存，iPad 上几秒内自动更新", "cfg": c, "path": f"/board?k={c['key']}"}
@@ -3483,8 +3504,13 @@ def _board_data():
     out["city"] = c.get("city") or ""
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
-    out["says"] = c.get("says") or []
     out["timers"] = c.get("timers") or []
+    out["rev"] = c.get("rev") or 0
+    t = c.get("timer")
+    if isinstance(t, dict) and t.get("end"):
+        out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
+    lst = _read_json(PUSH_RECENT_FILE, [])
+    out["push"] = lst[-1] if lst else None
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -3527,6 +3553,22 @@ def _board_act(body):
         r = presence_virtual_set({"id": vid, "toggle": True})
         _board_cache["virt_at"] = 0
         return r if isinstance(r, dict) else {"msg": "好了"}
+    if act == "timer_start":
+        m = max(1, min(1440, int(body.get("min") or 0)))
+        now = int(time.time())
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c["timer"] = {"start": now, "end": now + m * 60, "min": m}
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"msg": f"开始倒计时 {_dur_cn(m)}"}
+    if act in ("timer_stop", "timer_ack"):
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c.pop("timer", None)
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"msg": "计时已取消" if act == "timer_stop" else "好的"}
     if act == "theme":
         t = str(body.get("theme") or "")
         if t not in BOARD_THEMES and t != "custom":
@@ -3570,6 +3612,8 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/rev" and method == "GET":
+            js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
             with _board_lock:
                 js(200, _board_data())
@@ -3591,6 +3635,66 @@ def _board_http(handler, method):
     return True
 
 
+def _dur_cn(m):
+    m = int(m or 0)
+    if m < 60:
+        return f"{m} 分钟"
+    return f"{m // 60} 小时" + (f" {m % 60} 分钟" if m % 60 else "")
+
+
+# ---------- 最近推送:记下发出去的每一条,看板上显示最新一条 ----------
+
+def _push_record(title, text):
+    try:
+        title, text = str(title or "").strip(), str(text or "").strip()
+        if not (title or text):
+            return
+        with _board_lock:
+            lst = _read_json(PUSH_RECENT_FILE, [])
+            lst.append({"t": int(time.time()), "title": title[:40], "text": text[:300]})
+            _write_json(PUSH_RECENT_FILE, lst[-20:])
+    except Exception:
+        pass
+
+
+def _push_patch():
+    """task_trigger 里的 wecom_push(摄像头、电饭锅提醒等走这里)包一层,顺便记下来。"""
+    f = _g.get("wecom_push")
+    if not f or getattr(f, "_rk_wrapped", False):
+        return
+
+    def wrapped(text, *a, **k):
+        if not getattr(_push_local, "busy", False):
+            _push_record("", text)
+        return f(text, *a, **k)
+    wrapped._rk_wrapped = True
+    _g["wecom_push"] = wrapped
+
+
+def _board_loop():
+    time.sleep(8)
+    try:
+        _push_patch()
+    except Exception as e:
+        log(f"推送记录挂钩失败: {e}")
+    while True:
+        try:
+            with _board_lock:
+                c = _read_json(BOARD_FILE, {})
+                t = c.get("timer")
+                due = isinstance(t, dict) and not t.get("spoken") and time.time() >= (t.get("end") or 0)
+                if due:
+                    t["spoken"] = True
+                    c["timer"] = t
+                    _write_json(BOARD_FILE, c)
+            if due and c.get("timer_speak", True):
+                _speak_call({"from": "家庭看板", "text": f"倒计时{_dur_cn(t.get('min'))}到了".replace(" ", ""), "app": "sms"},
+                            source="家庭看板", bypass=True)
+        except Exception as e:
+            log(f"看板计时出错: {e}")
+        time.sleep(3)
+
+
 BOARD_HTML = r'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -3603,9 +3707,9 @@ BOARD_HTML = r'''<!doctype html>
 <style>
 :root{--bg1:#060a18;--bg2:#152448;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.62);--fg3:rgba(243,245,250,.36);--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--acc12:rgba(143,180,255,.12);--acc22:rgba(143,180,255,.22);--warn:#ffb45e;--ok:#7be0a6}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
-html,body{height:100%;overflow:hidden;background:var(--bg1)}
+html,body{height:100%;overflow:hidden;background:var(--bg2)}
 body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
-#bg{position:fixed;left:0;top:0;right:0;bottom:0;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
+#bg{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
 #glow{position:fixed;left:-20%;top:-20%;width:140%;height:140%;pointer-events:none;opacity:.9;transition:opacity 1s}
 #glow i{position:absolute;border-radius:50%;display:block}
 #glow .g1{width:62vw;height:62vw;left:2%;top:4%;background:radial-gradient(circle,var(--acc22) 0%,rgba(0,0,0,0) 68%);-webkit-animation:drift1 48s ease-in-out infinite alternate;animation:drift1 48s ease-in-out infinite alternate}
@@ -3673,13 +3777,27 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .btn svg{width:17px;height:17px;vertical-align:-3px;margin-right:6px}
 .tmr{-webkit-flex:1;flex:1;text-align:center;min-width:0}
 .tmr.run{background:var(--acc12);border-color:var(--acc);color:var(--acc)}
+.push{padding:16px 20px;margin-top:14px}
+.push .pt{font-size:16px;color:var(--fg);margin-top:8px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.push .px{font-size:15px;color:var(--fg2);margin-top:4px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+.tmcard{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:14px 18px 14px 22px;background:var(--acc12);border-color:var(--acc22)}
+.tmL{font-size:44px;font-weight:200;color:var(--acc);line-height:1}
+.tmS{font-size:14px;color:var(--fg2);margin-top:6px}
+.tmcard .btn{margin:0 0 0 auto}
+.big{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;margin:8px 0 22px}
+.big .unit{text-align:center;margin:0 18px}
+.big .v{font-size:84px;font-weight:200;line-height:1.1;min-width:120px}
+.big .u{font-size:15px;color:var(--fg2)}
+.big .pm{display:-webkit-flex;display:flex;-webkit-justify-content:center;justify-content:center;margin-top:10px}
+.big .pm .btn{margin:0 6px;padding:10px 22px;font-size:22px}
+.go{display:block;text-align:center;font-size:20px;padding:16px;border-radius:18px;background:var(--acc);color:var(--bg1);margin-top:6px}
 .foot{height:46px;margin-top:14px;border-top:1px solid var(--line);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;font-size:16px;color:var(--fg2)}
 #tick{-webkit-flex:1;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .6s}
 #tick b{color:var(--fg);font-weight:500}
 #tick .t{color:var(--acc);margin-right:10px;font-size:13px;letter-spacing:.12em}
 #conn{font-size:12px;color:var(--fg3);margin-left:18px;white-space:nowrap}
 #gear{width:38px;height:38px;margin-left:10px;opacity:.45;padding:9px}
-#night{position:fixed;left:0;top:0;right:0;bottom:0;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
+#night{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #ov{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
 #ov.show{display:-webkit-flex;display:flex}
 .panel{width:640px;background:var(--bg2);border:1px solid var(--line);border-radius:28px;padding:28px}
@@ -3693,7 +3811,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 #alarm{position:fixed;left:0;top:0;right:0;bottom:0;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;background:var(--bg2)}
 #alarm.show{display:-webkit-flex;display:flex;-webkit-animation:flash 1.2s ease-in-out infinite;animation:flash 1.2s ease-in-out infinite}
 #alarm b{font-size:120px;font-weight:200;color:var(--acc)}
-#alarm span{font-size:22px;color:var(--fg2);margin-top:10px}
+#alarm span{font-size:22px;color:var(--fg2);margin-top:12px}#alarm em{font-style:normal;font-size:16px;color:var(--fg3);margin-top:28px}
 @-webkit-keyframes flash{50%{background:var(--bg1)}}@keyframes flash{50%{background:var(--bg1)}}
 #toast{position:fixed;left:50%;bottom:90px;-webkit-transform:translateX(-50%);transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:12px 22px;border-radius:99px;font-size:16px;opacity:0;transition:opacity .4s;pointer-events:none}
 .steam path{-webkit-animation:steam 2.6s ease-in-out infinite;animation:steam 2.6s ease-in-out infinite}
@@ -3726,13 +3844,14 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
   <div class="foot"><div id="tick"></div><div id="conn">连接中…</div><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
 </div>
 <div id="night"></div>
-<div id="ov"><div class="panel"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="sw" id="swatches"></div></div></div>
-<div id="alarm"><b id="alarmT"></b><span>点一下关掉</span></div>
+<div id="ov"><div class="panel" data-keep="1"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="sw" id="swatches"></div></div></div>
+<div id="ov2" class="ovx" style="position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center"><div class="panel" data-keep="1" style="width:560px"><h3>自定义倒计时</h3><div class="big"><div class="unit"><div class="v" id="cH">1</div><div class="u">小时</div><div class="pm"><div class="btn" data-adj="h-1">−</div><div class="btn" data-adj="h1">＋</div></div></div><div class="unit"><div class="v" id="cM">00</div><div class="u">分钟</div><div class="pm"><div class="btn" data-adj="m-5">−</div><div class="btn" data-adj="m5">＋</div></div></div></div><div class="go" data-go="1">开始倒计时</div></div></div>
+<div id="alarm"><b id="alarmT"></b><span id="alarmS"></span><em>点一下关掉</em></div>
 <div id="toast"></div>
 <script>
 (function(){
 var K=(location.search.match(/[?&]k=([^&]+)/)||[])[1]||"";
-var D=null,lastOk=0,wakeUntil=0,timer=null,shiftN=0,tickI=0,tickItems=[];
+var D=null,off=0,rev=-1,cH=1,cM=0,acked=0,lastOk=0,wakeUntil=0,timer=null,shiftN=0,tickI=0,tickItems=[];
 var WK=["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
 var THEMES={midnight:["午夜蓝","#060a18","#152448","#8fb4ff"],obsidian:["曜石金","#050505","#1c1a17","#d9b65d"],aurora:["极光","#03100f","#0d2a33","#5ee6c1"],dusk:["暮色","#140a16","#3a1d36","#ffb38a"],forest:["深林","#04110b","#113022","#a6e3b8"],ember:["炭火","#120806","#33140c","#ff8a5c"],mist:["晨雾","#eef1f6","#d9e0ea","#2f5bea"]};
 function $(i){return document.getElementById(i)}
@@ -3824,22 +3943,30 @@ function renderCooker(){
   $("cooker").innerHTML='<div class="ckh"><span>'+esc(C.name||"电饭锅")+'</span><span><i class="dot'+(C.online===false?" off":"")+'"></i>'+(C.online===false?"离线":"在线")+'</span></div><div class="ckm">'+pot(st)+'<div><div class="cks" style="color:'+(st==="miss"?"var(--warn)":(st==="cook"||st==="warm"?"var(--acc)":"var(--fg)"))+'">'+esc(big)+'</div><div class="ckd">'+sub+'</div></div></div>'+(mh?'<div class="meals">'+mh+'</div>':"")+((C.today&&C.today.length)?'<div class="ckf">今天煮过　'+C.today.join(" · ")+'</div>':'<div class="ckf">今天还没煮过</div>');
 }
 var actsKey="";
+function fmtT(ts){var d=new Date(ts*1000);return pad(d.getHours())+":"+pad(d.getMinutes())}
+function durCn(m){m=+m;if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小时"+(m%60?" "+(m%60)+" 分钟":"")}
+function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚刚":(a<60?a+" 分钟前":(a<1440?Math.floor(a/60)+" 小时前":Math.floor(a/1440)+" 天前"))}
 function renderActs(){
-  var key=JSON.stringify([D.says,D.timers,D.switches,timer?timer.end:0]);if(key===actsKey)return;actsKey=key;
-  var h="";
-  if(D.switches&&D.switches.length){h+='<div class="lbl">开关</div><div class="row">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
-  if(D.says&&D.says.length){h+='<div class="lbl">让小爱说</div><div class="row">';for(var j=0;j<D.says.length;j++){h+='<div class="btn" data-say="'+esc(D.says[j])+'">'+icon("speak")+esc(D.says[j])+'</div>'}h+='</div>'}
-  if(D.timers&&D.timers.length){h+='<div class="lbl">计时</div><div class="row">';
-    if(timer){h+='<div class="btn tmr run" data-stop="1" id="tmrRun">'+icon("timer")+'<span id="tmrLeft"></span>　点一下取消</div>'}
-    else{for(var k=0;k<D.timers.length;k++){h+='<div class="btn tmr" data-tm="'+D.timers[k]+'">'+D.timers[k]+' 分钟</div>'}}
-    h+='</div>'}
+  var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
+  var key=JSON.stringify([D.timers,D.switches,T,D.push,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
+  var h="",P=D.push;
+  h+='<div class="card push"><div class="ckh"><span>最近推送</span><span>'+(P?ago(P.t)+"　"+fmtT(P.t):"")+'</span></div>';
+  if(P){var tt=P.title||"",tx=P.text||"";if(!tt){var nl=tx.indexOf("\n");if(nl>0&&nl<40){tt=tx.substr(0,nl);tx=tx.substr(nl+1)}}
+    h+=(tt?'<div class="pt">'+esc(tt)+'</div>':"")+'<div class="px">'+esc(tx).replace(/\n/g," ")+'</div>'}
+  else h+='<div class="px" style="margin-top:8px">还没有推送记录（路由器更新后发出的推送会显示在这里）</div>';
+  h+='</div><div style="height:14px"></div>';
+  if(D.switches&&D.switches.length){h+='<div class="row">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
+  if(T){h+='<div class="card tmcard"><div><div class="tmL" id="tmrLeft"></div><div class="tmS">倒计时 '+esc(T.label)+'　·　'+fmtT(T.end)+' 到</div></div><div class="btn" data-stop="1">取消</div></div>'}
+  else{h+='<div class="lbl">倒计时</div><div class="row">';var ts=D.timers||[];for(var k=0;k<ts.length;k++){h+='<div class="btn tmr" data-tm="'+ts[k]+'">'+icon("timer")+durCn(ts[k])+'</div>'}h+='<div class="btn tmr" data-custom="1">自定义…</div></div>'}
   $("acts").innerHTML=h;tmrTick();
 }
 function tmrTick(){
-  if(!timer)return;var left=Math.max(0,Math.round((timer.end-Date.now())/1000));
-  var el=$("tmrLeft");if(el)el.textContent=Math.floor(left/60)+":"+pad(left%60);
-  if(left<=0){var mins=timer.min;timer=null;actsKey="";renderActs();$("alarmT").textContent=mins+" 分钟到了";$("alarm").className="show";wakeUntil=Date.now()+120000;act({act:"say",text:"计时"+mins+"分钟到了"})}
+  var T=D&&D.timer;if(!T)return;var left=Math.round((T.end*1000-now())/1000);
+  if(left>0){var el=$("tmrLeft");if(el){var hh=Math.floor(left/3600),mm=Math.floor(left%3600/60),ss=left%60;el.textContent=(hh?hh+":"+pad(mm):mm)+":"+pad(ss)}return}
+  if(acked===T.end)return;
+  if($("alarm").className!=="show"){$("alarmT").textContent=T.label.replace(/ /g,"")+"到了";$("alarmS").textContent="开始 "+fmtT(T.start)+"　·　到点 "+fmtT(T.end);$("alarm").className="show";wakeUntil=Date.now()+300000;night(new Date());actsKey="";renderActs()}
 }
+function showCustom(){$("cH").textContent=cH;$("cM").textContent=pad(cM);$("ov2").style.display="-webkit-flex";$("ov2").style.display="flex"}
 function buildTicker(){
   var it=[];
   if(D.message){var ago=D.message_at?Math.max(0,Math.round((Date.now()/1000-D.message_at)/60)):0;it.push('<span class="t">留言</span><b>'+esc(D.message)+'</b>　<span style="color:var(--fg3);font-size:13px">'+(ago<60?ago+" 分钟前":(ago<1440?Math.floor(ago/60)+" 小时前":Math.floor(ago/1440)+" 天前"))+'</span>')}
@@ -3854,27 +3981,34 @@ setInterval(function(){if(tickItems.length<2)return;var t=$("tick");t.style.opac
 function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"?":"&")+"k="+encodeURIComponent(K),true);x.timeout=15000;
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
-function load(){req("GET","board/data",null,function(j){if(j&&j.ok){D=j;lastOk=Date.now();render();clock()}conn()})}
+function load(){req("GET","board/data",null,function(j){if(j&&j.ok){D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
+function poll(){req("GET","board/rev",null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
+function now(){return Date.now()+off}
 function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())}else c.textContent="连不上路由器，重试中…"}
 function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}
 function act(b,ok){req("POST","board/act",b,function(j,raw){var r=j||raw;if(r&&r.ok){if(ok)toast(ok);setTimeout(load,600)}else toast((r&&r.msg)||"没连上路由器")})}
 document.addEventListener("click",function(e){
   wakeUntil=Date.now()+30000;night(new Date());
-  var t=e.target;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.id==="gear"||t.id==="ov"||t.id==="alarm")))t=t.parentNode;
+  var t=e.target;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
+  if(t&&t.getAttribute&&t.getAttribute("data-keep"))return;
   if(!t||t===document.body)return;
-  if(t.id==="alarm"){t.className="";return}
+  if(t.id==="alarm"){t.className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}return}
+  if(t.id==="ov2"){t.style.display="none";return}
+  if(t.getAttribute("data-custom")){showCustom();return}
+  if((v0=t.getAttribute("data-adj"))){var n=parseInt(v0.substr(1),10);if(v0[0]==="h")cH=Math.max(0,Math.min(23,cH+n));else{cM+=n;if(cM>=60){cM=0;cH=Math.min(23,cH+1)}if(cM<0){if(cH>0){cM=55;cH--}else cM=0}}$("cH").textContent=cH;$("cM").textContent=pad(cM);return}
+  if(t.getAttribute("data-go")){var mins=cH*60+cM;if(mins<1){toast("至少 1 分钟");return}$("ov2").style.display="none";act({act:"timer_start",min:mins},"开始倒计时 "+durCn(mins));return}
   if(t.id==="gear"){showThemes();return}
   if(t.id==="ov"){t.className="";return}
-  var v;
+  var v,v0;
   if((v=t.getAttribute("data-say"))){act({act:"say",text:v},"小爱：「"+v+"」");return}
   if((v=t.getAttribute("data-sw"))){t.className=t.className.indexOf(" on")>=0?"btn":"btn on";act({act:"switch",id:+v});return}
-  if((v=t.getAttribute("data-tm"))){timer={min:+v,end:Date.now()+v*60000};actsKey="";renderActs();toast("开始计时 "+v+" 分钟");return}
-  if(t.getAttribute("data-stop")){timer=null;actsKey="";renderActs();toast("计时取消了");return}
+  if((v=t.getAttribute("data-tm"))){act({act:"timer_start",min:+v},"开始倒计时 "+durCn(+v));return}
+  if(t.getAttribute("data-stop")){act({act:"timer_stop"},"倒计时取消了");return}
   if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className="";e.stopPropagation()}
 },false);
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
 setInterval(function(){clock();tmrTick()},1000);
-setInterval(load,5000);setInterval(conn,2000);
+setInterval(load,10000);setInterval(poll,1500);setInterval(conn,2000);
 clock();load();
 })();
 </script>
@@ -5654,6 +5788,7 @@ def start(g):
     threading.Thread(target=_cooker_patch_loop, daemon=True).start()
     threading.Thread(target=_presence_watch_loop, daemon=True).start()
     threading.Thread(target=_rule_event_loop, daemon=True).start()
+    threading.Thread(target=_board_loop, daemon=True).start()
     try:
         _ensure_script_files()
         _register_scripts()

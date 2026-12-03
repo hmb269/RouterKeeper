@@ -38,6 +38,7 @@ struct BoardCfg: Decodable {
     var countdowns: [BoardCountdown]
     var says: [String]
     var timers: [Int]
+    var timerSpeak: Bool?
     var switches: [Int]
     var night: BoardNight
 }
@@ -128,6 +129,19 @@ struct BoardSettingsView: View {
     @State private var cdDate = Date()
     @State private var cdYearly = false
     @State private var newSay = ""
+    @State private var timerSpeak = true
+    @State private var savedMessage = ""
+    @State private var ready = false
+    @State private var lastSaved = ""
+    @State private var saveTask: Task<Void, Never>?
+
+    /// 所有设置拼成一串：变了就自动保存（iPad 上一两秒内跟着变）
+    private var snapshot: String {
+        [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message,
+         countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|"),
+         timersText, "\(timerSpeak)", switches.sorted().map(String.init).joined(separator: ","),
+         "\(nightOn)", hmStr(nightFrom), hmStr(nightTo), "\(nightLevel)"].joined(separator: "§")
+    }
 
     private static let order = ["midnight", "obsidian", "aurora", "dusk", "forest", "ember", "mist"]
 
@@ -144,12 +158,7 @@ struct BoardSettingsView: View {
                 buttonsSection(info)
                 placeSection
                 nightSection
-                Section {
-                    Button { Task { await save() } } label: {
-                        HStack { Spacer(); if saving { ProgressView() } else { Text("保存").font(.headline) }; Spacer() }
-                    }
-                    .disabled(saving)
-                } footer: { Text("保存后 iPad 上几秒内自动更新，不用刷新。") }
+                Section {} footer: { Text(saving ? "正在同步到看板…" : "改了就自动保存，iPad 上一两秒内跟着变，不用点保存。") }
             } else if error == nil {
                 Section { HStack { ProgressView(); Text("读取中…").foregroundStyle(.secondary) } }
             }
@@ -159,6 +168,15 @@ struct BoardSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toast($toast)
         .task { await load() }
+        .onChange(of: snapshot) { _, v in
+            guard ready, v != lastSaved else { return }
+            saveTask?.cancel()
+            saveTask = Task {
+                try? await Task.sleep(nanoseconds: 700_000_000)      // 拖颜色、打字时等手停下再存
+                if Task.isCancelled { return }
+                await save(quiet: true)
+            }
+        }
         .refreshable { await load() }
         .fullScreenCover(item: $preview) { site in
             NavigationStack { WebConsoleView(site: site) }.preferredColorScheme(.dark)
@@ -289,22 +307,9 @@ struct BoardSettingsView: View {
     private func buttonsSection(_ info: BoardInfo) -> some View {
         Group {
             Section {
-                ForEach(says.indices, id: \.self) { i in
-                    TextField("一句话", text: Binding(get: { i < says.count ? says[i] : "" }, set: { if i < says.count { says[i] = $0 } }))
-                }
-                .onDelete { says.remove(atOffsets: $0) }
-                if says.count < 8 {
-                    HStack {
-                        TextField("加一句，例如：吃饭了", text: $newSay)
-                        Button("添加") { let t = newSay.trimmingCharacters(in: .whitespaces); if !t.isEmpty { says.append(t); newSay = "" } }
-                            .disabled(newSay.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-            } header: { Text("让小爱说（按钮）") } footer: { Text("点一下家里的小爱音箱就念出来。左滑删除，最多 8 个。") }
-
-            Section {
-                TextField("5, 10, 20", text: $timersText).keyboardType(.numbersAndPunctuation)
-            } header: { Text("计时按钮（分钟）") } footer: { Text("用逗号隔开，最多 4 个。时间到了看板闪烁，小爱也会提醒。") }
+                TextField("60, 120", text: $timersText).keyboardType(.numbersAndPunctuation)
+                Toggle("时间到了让小爱也说一声", isOn: $timerSpeak)
+            } header: { Text("倒计时快捷按钮（分钟）") } footer: { Text("用逗号隔开，最多 4 个，比如 60, 120 就是「1 小时」「2 小时」。看板上还有「自定义…」可以现场选时间。时间到了看板全屏提示「2 小时到了」和到点的时间。") }
 
             Section {
                 let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
@@ -384,19 +389,24 @@ struct BoardSettingsView: View {
             glow = c.glow ?? true; seconds = c.seconds ?? true
             city = c.city ?? ""; lat = c.lat; lon = c.lon
             message = c.message ?? ""
+            savedMessage = message
             countdowns = c.countdowns
             says = c.says
             timersText = c.timers.map(String.init).joined(separator: ", ")
+            timerSpeak = c.timerSpeak ?? true
             switches = Set(c.switches)
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
             info = i
             error = nil
+            lastSaved = snapshot
+            ready = true
         } catch {
             self.error = error.localizedDescription + "\n路由器端要 4.6 以上（连一次家里 Wi-Fi 会自动更新）。"
         }
     }
 
-    private func save(extra: [String: Any] = [:]) async {
+    private func save(extra: [String: Any] = [:], quiet: Bool = false) async {
+        let snap = snapshot
         saving = true
         defer { saving = false }
         var d: [String: Any] = [
@@ -405,17 +415,21 @@ struct BoardSettingsView: View {
             "glow": glow, "seconds": seconds,
             "city": city, "lat": lat, "lon": lon,
             "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
-            "says": says.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
+            "timer_speak": timerSpeak,
             "timers": timersText.split(whereSeparator: { ",， ".contains($0) }).compactMap { Int($0) },
             "switches": Array(switches),
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
         ]
-        if message != (info?.cfg.message ?? "") { d["message"] = message }
+        if message != savedMessage { d["message"] = message }
         for (k, v) in extra { d[k] = v }
         do {
             let r = try await api.get("board.save", d, as: BoardSaveResp.self)
-            toast = r.msg
-            await load()
+            lastSaved = snap
+            savedMessage = (d["message"] as? String) ?? savedMessage
+            if !quiet || !extra.isEmpty {
+                toast = r.msg
+                await load()
+            }
         } catch {
             toast = error.localizedDescription
         }
