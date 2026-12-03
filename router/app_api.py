@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote, quote_plus
 
-VERSION = "3.9"
+VERSION = "4.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -434,27 +434,21 @@ def _rules():
     return _read_json(RULES_FILE, {"rules": []}).get("rules", [])
 
 
-def _clean_rule(r):
-    tasks = _g.get("TASKS", {})
-    name = str(r.get("name") or "").strip()[:30]
-    if not name:
-        raise ApiError("名字不能为空")
-    raw_times = r.get("times") or [r.get("time")]
-    times = set()
-    for t in raw_times:
-        m = re.match(r"^(\d{1,2}):(\d{2})$", str(t or ""))
-        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-            raise ApiError("时间格式要像 06:30")
-        times.add(f"{int(m.group(1)):02d}:{m.group(2)}")
-    times = sorted(times)[:12]
-    if not times:
-        raise ApiError("至少设一个时间")
-    days = sorted({int(d) for d in (r.get("days") or []) if str(d).isdigit() and 1 <= int(d) <= 7})
-    if not days:
-        raise ApiError("至少选一天")
+EVENT_TYPES = {
+    "arrive": "有人到家", "leave": "有人出门", "first_home": "家里从没人变有人", "nobody": "家里没人了",
+    "sensor_on": "自定义传感器触发", "sensor_off": "自定义传感器恢复",
+    "zone_on": "区域有人了", "zone_off": "区域没人了", "device_zone": "设备进入区域",
+    "virtual_on": "虚拟设备打开", "virtual_off": "虚拟设备关闭", "button": "虚拟按钮被按",
+}
+STEP_ACTIONS = ("message", "task", "cooker", "speak", "virtual")
+VIRTUAL_OPS = ("on", "off", "toggle", "single", "double", "long")
+
+
+def _clean_step(r, tasks, main=False):
+    """一个动作:发消息 / 跑任务 / 电饭锅 / 音箱 / 虚拟设备。"""
     action = str(r.get("action") or "message")
-    if action not in ("message", "task", "cooker", "speak"):
-        raise ApiError("动作只能是发送消息、运行任务、检查电饭锅或音箱播报")
+    if action not in STEP_ACTIONS:
+        raise ApiError("动作只能是发消息、跑任务、电饭锅、音箱或虚拟设备")
     task = str(r.get("task") or "")
     if action == "task" and task not in tasks:
         raise ApiError(f"没有叫「{task}」的任务")
@@ -464,26 +458,95 @@ def _clean_rule(r):
     channels = [str(c) for c in (r.get("channels") or [])][:20]
     if action == "message" and not channels:
         raise ApiError("至少选一个推送渠道")
+    vid = int(r.get("vid") or 0)
+    vop = str(r.get("vop") or "on")
+    if action == "virtual":
+        if not vid:
+            raise ApiError("选一个虚拟设备")
+        if vop not in VIRTUAL_OPS:
+            raise ApiError("虚拟设备的操作不对")
     return {
-        "id": str(r.get("id") or "") or _new_id("rule"),
-        "name": name,
-        "enabled": bool(r.get("enabled", True)),
-        "time": times[0],          # 老版本 App 只认这一个
-        "times": times,
-        "days": days,
         "action": action,
         "title": str(r.get("title") or "")[:60],
         "content": content,
         "task": task if action == "task" else "",
         "channels": channels,
         "notify_result": bool(r.get("notify_result", True)),
-        "cloud": bool(r.get("cloud", False)) and action not in ("cooker", "speak"),   # 电饭锅、音箱云端替不了
         "cooker_to": str(r.get("cooker_to") or "")[:40] if action == "cooker" else "",
         "speak_lang": str(r.get("speak_lang") or "")[:10] if action == "speak" else "",
         "speak_sensor": (str(r.get("speak_sensor") or "") if str(r.get("speak_sensor") or "") in ("on", "off") else "")
                         if action == "speak" else "",
+        "vid": vid if action == "virtual" else 0,
+        "vop": vop if action == "virtual" else "",
+    }
+
+
+def _clean_rule(r):
+    tasks = _g.get("TASKS", {})
+    name = str(r.get("name") or "").strip()[:30]
+    if not name:
+        raise ApiError("名字不能为空")
+    trigger = "event" if r.get("trigger") == "event" else "time"
+    days = sorted({int(d) for d in (r.get("days") or []) if str(d).isdigit() and 1 <= int(d) <= 7})
+    if not days:
+        raise ApiError("至少选一天")
+    times = []
+    event = {}
+    if trigger == "time":
+        raw_times = r.get("times") or [r.get("time")]
+        ts = set()
+        for t in raw_times:
+            m = re.match(r"^(\d{1,2}):(\d{2})$", str(t or ""))
+            if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+                raise ApiError("时间格式要像 06:30")
+            ts.add(f"{int(m.group(1)):02d}:{m.group(2)}")
+        times = sorted(ts)[:12]
+        if not times:
+            raise ApiError("至少设一个时间")
+    else:
+        e = r.get("event") or {}
+        et = str(e.get("type") or "")
+        if et not in EVENT_TYPES:
+            raise ApiError("选一个触发事件")
+        event = {"type": et, "target": int(e.get("target") or 0), "zone": int(e.get("zone") or 0),
+                 "press": str(e.get("press") or "") if str(e.get("press") or "") in ("single", "double", "long", "") else ""}
+        if et in ("sensor_on", "sensor_off", "virtual_on", "virtual_off", "button") and not event["target"]:
+            raise ApiError("选一个触发的设备")
+        if et in ("zone_on", "zone_off", "device_zone") and not event["zone"]:
+            raise ApiError("选一个区域")
+    conds = []
+    for c in (r.get("conds") or [])[:8]:
+        k = int(c.get("kind") or 0)
+        if 1 <= k <= 8:
+            conds.append({"kind": k, "target": int(c.get("target") or 0), "zone": int(c.get("zone") or 0),
+                          "neg": bool(c.get("neg"))})
+    win_from = str(r.get("win_from") or "")
+    win_to = str(r.get("win_to") or "")
+    for w in (win_from, win_to):
+        if w and not re.match(r"^\d{2}:\d{2}$", w):
+            raise ApiError("时间段格式要像 22:00")
+    main = _clean_step(r, tasks, main=True)
+    then = [_clean_step(x, tasks) for x in (r.get("then") or [])[:8]]
+    out = {
+        "id": str(r.get("id") or "") or _new_id("rule"),
+        "name": name,
+        "enabled": bool(r.get("enabled", True)),
+        "trigger": trigger,
+        "time": times[0] if times else "",          # 老版本 App 只认这一个
+        "times": times,
+        "days": days,
+        "event": event,
+        "conds": conds,
+        "win_from": win_from if win_from and win_to else "",
+        "win_to": win_to if win_from and win_to else "",
+        "delay": max(0, min(3600, int(r.get("delay") or 0))) if trigger == "event" else 0,
+        "cooldown": max(0, min(86400, int(r.get("cooldown") if r.get("cooldown") is not None else 60))) if trigger == "event" else 0,
+        "then": then,
+        "cloud": bool(r.get("cloud", False)) and trigger == "time" and main["action"] in ("message", "task"),
         "cloud_delay": min(max(int(r.get("cloud_delay") or 5), 2), 60),
     }
+    out.update(main)
+    return out
 
 
 def _update_rule(rid, **fields):
@@ -518,7 +581,7 @@ def rules_save(data):
         doc["rules"] = rules
         _write_json(RULES_FILE, doc)
     cloud_dirty()
-    log(f"保存规则「{new['name']}」{'、'.join(new['times'])}")
+    log(f"保存规则「{new['name']}」{'、'.join(new['times']) or EVENT_TYPES.get(new['event'].get('type'), '')}")
     return {"rule": new}
 
 
@@ -549,39 +612,63 @@ def rules_run(data):
     raise ApiError("找不到这条规则")
 
 
+def _do_step(step, rule, now, how):
+    """执行一个动作,返回 (ok, msg)。"""
+    act = step.get("action")
+    if act == "message":
+        res = send_to(step["channels"], _render_vars(step.get("title", ""), now), _render_vars(step["content"], now))
+        bad = [r for r in res if not r["ok"]]
+        if how == "定时" and step is rule:
+            done = [r["id"] for r in res if r["ok"]]
+            if done:
+                cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", done)
+        if not res:
+            return False, "没有可用的推送渠道"
+        if bad:
+            return False, "；".join(f"{r['name']}: {r['msg']}" for r in bad)[:300]
+        return True, f"已推送到 {len(res)} 个渠道"
+    if act == "cooker":
+        return _cooker_check(step.get("cooker_to") or "")
+    if act == "speak":
+        res = _speak_call({"from": "", "text": _render_vars(step.get("content", ""), now), "app": "sms",
+                           "lang": step.get("speak_lang") or "", "sensor": step.get("speak_sensor") or ""},
+                          "路由管家·自动化")
+        return bool(res.get("ok")), str(res.get("msg") or "")[:300]
+    if act == "virtual":
+        op = step.get("vop") or "on"
+        body = {"id": int(step.get("vid") or 0)}
+        if op in ("single", "double", "long"):
+            body["press"] = {"single": 0, "double": 1, "long": 2}[op]
+        elif op == "toggle":
+            body["toggle"] = True
+        else:
+            body["on"] = op == "on"
+        r = _esp_post("/api/virtual/set", body)
+        return True, r.get("msg") or "好了"
+    x = dict(rule)
+    x.update(step)
+    return _run_task_and_wait(x, how if step is rule else "手动", now)
+
+
 def fire_rule(rule, how="定时"):
-    """执行一条规则。how: 定时 / 手动。"""
+    """执行一条规则(主动作 + 后面接着做的动作)。how: 定时 / 手动 / 事件说明。"""
     now = datetime.now()
     log(f"执行规则「{rule['name']}」({how})")
-    ok, msg = True, ""
-    try:
-        if rule["action"] == "message":
-            res = send_to(rule["channels"], _render_vars(rule.get("title", ""), now),
-                          _render_vars(rule["content"], now))
-            bad = [r for r in res if not r["ok"]]
-            ok = bool(res) and not bad
-            if not res:
-                msg = "没有可用的推送渠道"
-            elif bad:
-                msg = "；".join(f"{r['name']}: {r['msg']}" for r in bad)[:300]
-            else:
-                msg = f"已推送到 {len(res)} 个渠道"
-            if how == "定时":
-                done = [r["id"] for r in res if r["ok"]]
-                if done:
-                    cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", done)
-        elif rule["action"] == "cooker":
-            ok, msg = _cooker_check(rule.get("cooker_to") or "")
-        elif rule["action"] == "speak":
-            res = _speak_call({"from": "", "text": _render_vars(rule.get("content", ""), now), "app": "sms",
-                               "lang": rule.get("speak_lang") or "", "sensor": rule.get("speak_sensor") or ""},
-                              "路由管家·自动化")
-            ok, msg = bool(res.get("ok")), str(res.get("msg") or "")[:300]
-        else:
-            ok, msg = _run_task_and_wait(rule, how, now)
-    except Exception as e:
-        ok, msg = False, str(e)[:300]
-        log(f"规则「{rule['name']}」执行出错: {e}")
+    results = []
+    for i, step in enumerate([rule] + list(rule.get("then") or [])):
+        try:
+            ok, msg = _do_step(step, rule, now, how)
+        except Exception as e:
+            ok, msg = False, str(e)[:300]
+            log(f"规则「{rule['name']}」第 {i + 1} 个动作出错: {e}")
+        results.append((ok, msg))
+    ok = all(r[0] for r in results)
+    if len(results) == 1:
+        msg = results[0][1]
+    else:
+        msg = "；".join(f"{i + 1}.{'✓' if r[0] else '✗'} {r[1]}" for i, r in enumerate(results))[:400]
+    if how not in ("定时", "手动"):
+        msg = f"[{how}] {msg}"[:400]
     _update_rule(rule["id"], last_run=f"{now:%Y-%m-%d %H:%M:%S}", last_ok=ok, last_msg=msg)
 
 
@@ -630,6 +717,8 @@ def _due_rules(now):
     hm, key = f"{now:%H:%M}", f"{now:%Y-%m-%d %H:%M}"
     due = []
     for r in _rules():
+        if r.get("trigger") == "event":
+            continue
         if not r.get("enabled", True) or hm not in rule_times(r):
             continue
         if now.isoweekday() not in r.get("days", []):
@@ -642,12 +731,24 @@ def _due_rules(now):
     return due
 
 
+def _fire_time_rule(r):
+    """到点的规则:有条件的先看条件(例如「有人在家才播报」)。"""
+    if r.get("conds"):
+        ok, why = _rule_conds_ok(r)
+        if not ok:
+            now = datetime.now()
+            _update_rule(r["id"], last_run=f"{now:%Y-%m-%d %H:%M:%S}", last_ok=True,
+                         last_msg=why or "条件不满足,这次没做")
+            return
+    fire_rule(r, "定时")
+
+
 def _scheduler_loop():
     log("定时调度已启动")
     while True:
         try:
             for r in _due_rules(datetime.now()):
-                threading.Thread(target=fire_rule, args=(r, "定时"), daemon=True).start()
+                threading.Thread(target=_fire_time_rule, args=(r,), daemon=True).start()
         except Exception as e:
             log(f"调度出错: {e}")
         time.sleep(10 - (time.time() % 10) + 0.2)   # 对齐到每 10 秒检查一次
@@ -1112,6 +1213,8 @@ def _cloud_payload(c):
                        "agentid": a.get("agentid"), "touser": a.get("touser", "@all")}
     rules = []
     for r in _rules():
+        if r.get("trigger") == "event":
+            continue                      # 事件规则云端替不了
         x = {k: r.get(k) for k in ("id", "name", "enabled", "time", "days", "action", "title",
                                    "content", "task", "channels", "cloud", "cloud_delay")}
         x["times"] = rule_times(r)
@@ -1788,6 +1891,245 @@ def _presence_backup_tick(state):
             _presence_backup_tick.sig = sig
         except Exception as e:
             log(f"[在家] 自动备份失败: {e}")
+
+
+# ---------- 事件自动化:当……时 → 做什么 ----------
+#
+# 路由器连本地 mosquitto(在家检测那套),实时收 ESP32 发的状态:
+#   abo/presence/person/<id>/home、abo/presence/anyone、abo/presence/sensor/<id>、
+#   abo/presence/zone/<id>、abo/presence/device/<id>/zone、abo/virtual/<id>、abo/virtual/<id>/press
+# 状态一变就找对应的事件规则,检查星期、时间段、冷却、条件,满足就执行。
+
+PRESENCE_BRIDGE_CONF = "/root/abo_presence/config.json"
+_ev_last = {}            # topic -> 上次的值(第一次收到的保留消息只当基准,不触发)
+_ev_fired = {}           # rule id -> 上次触发时间
+_ev_stat = {"connected": False, "last": "", "err": ""}
+
+
+def _in_window(r, now):
+    f, t = r.get("win_from"), r.get("win_to")
+    if not f or not t:
+        return True
+    cur = now.strftime("%H:%M")
+    return (f <= cur < t) if f <= t else (cur >= f or cur < t)
+
+
+def _rule_cond_ok(c, st):
+    k, tgt, zone = c.get("kind"), c.get("target"), c.get("zone")
+    devs = {d["id"]: d for d in st.get("devices", [])}
+    v = False
+    if k == 1:
+        v = bool(devs.get(tgt, {}).get("here"))
+    elif k == 2:
+        v = any(p["id"] == tgt and p.get("home") for p in st.get("people", []))
+    elif k == 3:
+        v = devs.get(tgt, {}).get("zone") == zone and zone != 0
+    elif k == 4:
+        v = any(d.get("person") == tgt and d.get("zone") == zone and zone != 0 for d in st.get("devices", []))
+    elif k == 5:
+        v = bool(st.get("anyone"))
+    elif k == 6:
+        v = any(z["id"] == zone and z.get("occ") for z in st.get("zones", []))
+    elif k == 7:
+        v = any(x["id"] == tgt and x.get("on") for x in st.get("virtual", []))
+    elif k == 8:
+        v = any(x["id"] == tgt and x.get("state") for x in st.get("sensors", []))
+    return (not v) if c.get("neg") else v
+
+
+def _rule_conds_ok(r):
+    conds = r.get("conds") or []
+    if not conds:
+        return True, ""
+    try:
+        with _presence_lock:
+            _, st = _esp_host()
+    except Exception as e:
+        return False, f"读不到 ESP32 状态,条件没法判断:{e}"
+    for c in conds:
+        if not _rule_cond_ok(c, st):
+            return False, ""
+    return True, ""
+
+
+def _event_matches(r, ev):
+    e = r.get("event") or {}
+    if e.get("type") != ev["type"]:
+        return False
+    t = ev["type"]
+    if t in ("arrive", "leave"):
+        return not e.get("target") or e.get("target") == ev.get("target")
+    if t in ("sensor_on", "sensor_off", "virtual_on", "virtual_off"):
+        return e.get("target") == ev.get("target")
+    if t == "button":
+        return e.get("target") == ev.get("target") and (not e.get("press") or e.get("press") == ev.get("press"))
+    if t in ("zone_on", "zone_off"):
+        return e.get("zone") == ev.get("zone")
+    if t == "device_zone":
+        return e.get("zone") == ev.get("zone") and (not e.get("target") or e.get("target") == ev.get("target"))
+    return True                      # first_home / nobody
+
+
+def _run_event_rule(r, ev):
+    if r.get("delay"):
+        time.sleep(r["delay"])
+    ok, why = _rule_conds_ok(r)
+    if not ok:
+        if why:
+            log(f"[事件] 规则「{r['name']}」没执行:{why}")
+        return
+    fire_rule(r, ev.get("desc") or EVENT_TYPES.get(ev["type"], "事件"))
+
+
+def _dispatch_event(ev):
+    now = datetime.now()
+    _ev_stat["last"] = f"{now:%m-%d %H:%M:%S} {ev.get('desc', ev['type'])}"
+    for r in _rules():
+        if r.get("trigger") != "event" or not r.get("enabled", True):
+            continue
+        if not _event_matches(r, ev):
+            continue
+        if now.isoweekday() not in r.get("days", []) or not _in_window(r, now):
+            continue
+        cd = int(r.get("cooldown") or 0)
+        last = _ev_fired.get(r["id"], 0)
+        if cd and time.time() - last < cd:
+            continue
+        _ev_fired[r["id"]] = time.time()
+        threading.Thread(target=_run_event_rule, args=(r, ev), daemon=True).start()
+
+
+def _ev_names():
+    """事件说明里用到的名字(人、区域、传感器、虚拟设备),缓存 60 秒。"""
+    c = _ev_names.__dict__
+    if time.time() - c.get("at", 0) < 60 and c.get("st"):
+        return c["st"]
+    try:
+        with _presence_lock:
+            _, st = _esp_host()
+        c["st"], c["at"] = st, time.time()
+    except Exception:
+        pass
+    return c.get("st") or {}
+
+
+def _name_of(kind, i):
+    st = _ev_names()
+    for x in st.get(kind, []):
+        if x.get("id") == i:
+            return x.get("name", str(i))
+    return str(i)
+
+
+def _on_presence_msg(topic, payload, pre):
+    val = payload.decode("utf-8", "ignore").strip()
+    old = _ev_last.get(topic)
+    _ev_last[topic] = val
+    if old is None or old == val:
+        return                                  # 第一次收到(保留消息)只当基准
+    rest = topic[len(pre):]
+    on = val in ("1", "ON", "on", "true")
+    m = re.match(r"^presence/person/(\d+)/home$", rest)
+    if m:
+        pid = int(m.group(1))
+        nm = _name_of("people", pid)
+        _dispatch_event({"type": "arrive" if on else "leave", "target": pid, "desc": f"{nm}{'到家' if on else '出门'}"})
+        return
+    if rest == "presence/anyone":
+        _dispatch_event({"type": "first_home" if on else "nobody", "desc": "有人回家了" if on else "家里没人了"})
+        return
+    m = re.match(r"^presence/sensor/(\d+)$", rest)
+    if m:
+        i = int(m.group(1))
+        _dispatch_event({"type": "sensor_on" if on else "sensor_off", "target": i,
+                         "desc": f"「{_name_of('sensors', i)}」{'触发' if on else '恢复'}"})
+        return
+    m = re.match(r"^presence/zone/(\d+)$", rest)
+    if m:
+        z = int(m.group(1))
+        _dispatch_event({"type": "zone_on" if on else "zone_off", "zone": z,
+                         "desc": f"{_name_of('zones', z)}{'有人了' if on else '没人了'}"})
+        return
+    m = re.match(r"^presence/device/(\d+)/zone$", rest)
+    if m and val:
+        d = int(m.group(1))
+        st = _ev_names()
+        zid = next((z["id"] for z in st.get("zones", []) if z.get("name") == val), 0)
+        if zid:
+            _dispatch_event({"type": "device_zone", "target": d, "zone": zid,
+                             "desc": f"{_name_of('devices', d)}进入{val}"})
+        return
+    m = re.match(r"^virtual/(\d+)$", rest)
+    if m:
+        i = int(m.group(1))
+        _dispatch_event({"type": "virtual_on" if on else "virtual_off", "target": i,
+                         "desc": f"「{_name_of('virtual', i)}」{'打开' if on else '关闭'}"})
+        return
+    m = re.match(r"^virtual/(\d+)/press$", rest)
+    if m:
+        i = int(m.group(1))
+        _ev_last[topic] = ""                    # 按钮每次都算
+        names = {"single": "单击", "double": "双击", "long": "长按"}
+        _dispatch_event({"type": "button", "target": i, "press": val,
+                         "desc": f"「{_name_of('virtual', i)}」{names.get(val, val)}"})
+
+
+def _rule_event_loop():
+    """连本地 mosquitto 收在家检测的状态变化。没装在家检测就安静地等着。"""
+    try:
+        import paho.mqtt.client as mqtt
+    except Exception:
+        _ev_stat["err"] = "路由器上没有 paho-mqtt"
+        return
+    time.sleep(15)
+    while True:
+        conf = _read_json(PRESENCE_BRIDGE_CONF, {})
+        if not conf:
+            _ev_stat["err"] = "没装在家检测的路由器端(/root/abo_presence/config.json)"
+            time.sleep(120)
+            continue
+        pre = str(conf.get("prefix") or "abo").rstrip("/") + "/"
+        try:
+            cid = f"rk-events-{os.getpid()}"
+            try:
+                cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
+            except Exception:
+                cli = mqtt.Client(client_id=cid)
+            if conf.get("user"):
+                cli.username_pw_set(conf["user"], conf.get("password") or None)
+
+            def on_connect(c, u, f, rc, props=None):
+                _ev_stat["connected"] = True
+                _ev_stat["err"] = ""
+                c.subscribe(pre + "presence/#")
+                c.subscribe(pre + "virtual/#")
+
+            def on_disconnect(c, u, *a):
+                _ev_stat["connected"] = False
+
+            def on_message(c, u, msg):
+                try:
+                    if msg.topic.endswith("/set") or "/node/" in msg.topic:
+                        return
+                    _on_presence_msg(msg.topic, msg.payload, pre)
+                except Exception as e:
+                    log(f"[事件] 处理 {msg.topic} 出错: {e}")
+
+            cli.on_connect = on_connect
+            cli.on_disconnect = on_disconnect
+            cli.on_message = on_message
+            cli.connect(conf.get("host") or "127.0.0.1", int(conf.get("port") or 1883), keepalive=60)
+            log("[事件] 已连上本地 MQTT,事件自动化开始工作")
+            cli.loop_forever(retry_first_connection=True)
+        except Exception as e:
+            _ev_stat["connected"] = False
+            _ev_stat["err"] = str(e)[:120]
+        time.sleep(30)
+
+
+def rules_events_status(data):
+    return {"connected": _ev_stat["connected"], "last": _ev_stat["last"], "err": _ev_stat["err"],
+            "types": EVENT_TYPES}
 
 
 def presence_config(data):
@@ -3993,6 +4335,7 @@ ACTIONS = {
     "rules.delete": rules_delete,
     "rules.toggle": rules_toggle,
     "rules.run": rules_run,
+    "rules.events": rules_events_status,
     "cron.list": cron_list,
     "cron.save": cron_save,
     "settings.list": settings_list,
@@ -4182,6 +4525,7 @@ def start(g):
     threading.Thread(target=_cloud_loop, daemon=True).start()
     threading.Thread(target=_cooker_patch_loop, daemon=True).start()
     threading.Thread(target=_presence_watch_loop, daemon=True).start()
+    threading.Thread(target=_rule_event_loop, daemon=True).start()
     try:
         _ensure_script_files()
         _register_scripts()

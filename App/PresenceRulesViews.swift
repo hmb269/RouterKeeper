@@ -537,22 +537,39 @@ struct SensorEditSheet: View {
 struct CondEditSheet: View {
     @Environment(\.dismiss) private var dismiss
     let st: PresenceState
+    var allowSensor = false          // 路由管家的事件规则还能看自定义传感器
     let add: (PresenceState.Cond) -> Void
+
+    init(st: PresenceState, allowSensor: Bool = false, add: @escaping (PresenceState.Cond) -> Void) {
+        self.st = st
+        self.allowSensor = allowSensor
+        self.add = add
+    }
 
     @State private var kind = 1
     @State private var target = 0
     @State private var zone = 0
     @State private var neg = false
 
-    private let kinds: [(Int, String)] = [(1, "某台设备在不在家"), (2, "某个人在不在家"), (3, "某台设备在不在某区域"),
-                                          (4, "某个人在不在某区域"), (6, "某区域有没有人"), (5, "家里有没有人")]
+    private var kinds: [(Int, String)] {
+        var k: [(Int, String)] = [(1, "某台设备在不在家"), (2, "某个人在不在家"), (3, "某台设备在不在某区域"),
+                                  (4, "某个人在不在某区域"), (6, "某区域有没有人"), (5, "家里有没有人")]
+        if !(st.virtual ?? []).filter({ $0.type != "button" }).isEmpty { k.append((7, "某个虚拟设备开没开")) }
+        if allowSensor && !(st.sensors ?? []).isEmpty { k.append((8, "某个自定义传感器触发没")) }
+        return k
+    }
     private var needsDevice: Bool { kind == 1 || kind == 3 }
     private var needsPerson: Bool { kind == 2 || kind == 4 }
     private var needsZone: Bool { kind == 3 || kind == 4 || kind == 6 }
+    private var needsVirtual: Bool { kind == 7 }
+    private var needsSensor: Bool { kind == 8 }
     private var zones: [PresenceState.Zone] { st.zones ?? [] }
+    private var virtuals: [PresenceState.VDev] { (st.virtual ?? []).filter { $0.type != "button" } }
 
     private var valid: Bool {
         (!needsDevice || st.device(target) != nil) && (!needsPerson || st.person(target) != nil) && (!needsZone || st.zone(zone) != nil)
+            && (!needsVirtual || virtuals.contains { $0.id == target })
+            && (!needsSensor || (st.sensors ?? []).contains { $0.id == target })
     }
 
     private var preview: PresenceState.Cond { PresenceState.Cond(kind: kind, target: target, zone: zone, neg: neg) }
@@ -572,6 +589,20 @@ struct CondEditSheet: View {
                     Section("哪台设备") {
                         Picker("设备", selection: $target) {
                             ForEach(st.devices) { d in Text(st.fullName(d)).tag(d.id) }
+                        }
+                    }
+                }
+                if needsVirtual {
+                    Section("哪个虚拟设备") {
+                        Picker("虚拟设备", selection: $target) {
+                            ForEach(virtuals) { v in Text(v.name).tag(v.id) }
+                        }
+                    }
+                }
+                if needsSensor {
+                    Section("哪个自定义传感器") {
+                        Picker("传感器", selection: $target) {
+                            ForEach(st.sensors ?? []) { v in Text(v.name).tag(v.id) }
                         }
                     }
                 }
@@ -622,6 +653,8 @@ struct CondEditSheet: View {
         case 1, 2: return "在家"
         case 3, 4: return "在这个区域"
         case 6: return "有人"
+        case 7: return "开着"
+        case 8: return "触发了"
         default: return "有人在家"
         }
     }
@@ -631,6 +664,8 @@ struct CondEditSheet: View {
         case 1, 2: return "不在家"
         case 3, 4: return "不在这个区域"
         case 6: return "没人"
+        case 7: return "关着"
+        case 8: return "没触发"
         default: return "家里没人"
         }
     }
@@ -638,7 +673,9 @@ struct CondEditSheet: View {
     private func resetTarget() {
         if needsDevice, st.device(target) == nil { target = st.devices.first?.id ?? 0 }
         if needsPerson, st.person(target) == nil { target = st.people.first?.id ?? 0 }
-        if !needsDevice && !needsPerson { target = 0 }
+        if needsVirtual, !virtuals.contains(where: { $0.id == target }) { target = virtuals.first?.id ?? 0 }
+        if needsSensor, !(st.sensors ?? []).contains(where: { $0.id == target }) { target = st.sensors?.first?.id ?? 0 }
+        if !needsDevice && !needsPerson && !needsVirtual && !needsSensor { target = 0 }
         if needsZone, st.zone(zone) == nil { zone = zones.first?.id ?? 0 }
         if !needsZone { zone = 0 }
     }

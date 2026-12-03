@@ -7,6 +7,7 @@ struct RulesView: View {
     @State private var cron: [CronItem] = []
     @State private var channels: [Channel] = []
     @State private var tasks: [TaskItem] = []
+    @State private var presence: PresenceState?
     @State private var editing: Rule?
     @State private var editingCron: CronItem?
     @State private var showCron = false
@@ -29,12 +30,12 @@ struct RulesView: View {
                         NextRunCard(next: next, action: actionInfo(next.rule))
                     }
 
-                    SectionTitle(text: "定时规则")
+                    SectionTitle(text: "规则")
                     if rules.isEmpty {
                         EmptyRulesCard { editing = Rule() }
                     }
                     ForEach(rules) { r in
-                        RuleCard(rule: r, action: actionInfo(r),
+                        RuleCard(rule: r, action: actionInfo(r), eventText: r.isEvent ? RuleText.event(r, presence) : nil,
                                  onToggle: { on in Task { await toggle(r, on) } })
                             .onTapGesture { editing = r }
                             .contextMenu {
@@ -44,7 +45,7 @@ struct RulesView: View {
                             }
                     }
                     if !rules.isEmpty {
-                        Text("到点由路由器自己执行，手机关机也照常。长按卡片可以立即执行或删除。")
+                        Text("定时规则到点、事件规则在事情发生时，都由路由器自己执行，手机关机也照常。长按卡片可以立即执行或删除。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,7 +63,7 @@ struct RulesView: View {
             }
             .refreshable { await load() }
             .sheet(item: $editing) { rule in
-                RuleEditor(rule: rule, channels: channels, tasks: tasks) { saved in
+                RuleEditor(rule: rule, channels: channels, tasks: tasks, presence: presence) { saved in
                     if let i = rules.firstIndex(where: { $0.id == saved.id }) {
                         rules[i] = saved
                     } else {
@@ -89,6 +90,16 @@ struct RulesView: View {
 
     /// 规则到点做什么：(图标, 颜色, 文字)
     private func actionInfo(_ r: Rule) -> RuleAction {
+        let base = actionInfo1(r)
+        guard !r.then.isEmpty else { return base }
+        return RuleAction(symbol: base.symbol, color: base.color, text: base.text + " 等 \(r.then.count + 1) 件事")
+    }
+
+    private func actionInfo1(_ r: Rule) -> RuleAction {
+        if r.action == "virtual" {
+            return RuleAction(symbol: "switch.2", color: Color(red: 1.0, green: 0.62, blue: 0.25),
+                              text: RuleText.virtualOp(r.vid, r.vop, presence))
+        }
         if r.action == "speak" {
             return RuleAction(symbol: "speaker.wave.2.fill", color: Color(red: 0.45, green: 0.75, blue: 1.0),
                               text: "音箱念「" + String(r.content.prefix(20)) + (r.content.count > 20 ? "…" : "") + "」")
@@ -116,6 +127,7 @@ struct RulesView: View {
         } catch {
             toast = error.localizedDescription
         }
+        presence = try? await api.get("presence.state", as: PresenceState.self, timeout: 15)
         cron = (try? await api.get("cron.list", as: CronResp.self).cron) ?? []
     }
 
@@ -202,7 +214,7 @@ struct NextRun {
     static func find(_ rules: [Rule], now: Date = Date()) -> NextRun? {
         let cal = Calendar.current
         var best: NextRun?
-        for r in rules where r.enabled {
+        for r in rules where r.enabled && !r.isEvent {
           for t in r.times {
             let hm = t.split(separator: ":").compactMap { Int($0) }
             guard hm.count == 2 else { continue }
@@ -328,6 +340,7 @@ struct RuleAction {
 struct RuleCard: View {
     let rule: Rule
     let action: RuleAction
+    var eventText: String? = nil
     let onToggle: (Bool) -> Void
 
     private var lastOK: Bool { rule.lastOk ?? false }
@@ -341,6 +354,23 @@ struct RuleCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
+                  if let eventText {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.fill").foregroundStyle(.yellow)
+                        Text("当").foregroundStyle(.secondary)
+                    }
+                    .font(.caption.weight(.bold))
+                    Text(eventText)
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(rule.enabled ? Color.primary : Color.secondary)
+                    if !rule.conds.isEmpty || !rule.winFrom.isEmpty {
+                        Text(RuleText.extra(rule))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    WeekDots(days: rule.days, on: rule.enabled)
+                  } else {
                     Text(rule.times.joined(separator: "  "))
                         .font(.system(size: rule.times.count == 1 ? 42 : (rule.times.count == 2 ? 34 : 26), weight: .bold, design: .rounded))
                         .monospacedDigit()
@@ -348,6 +378,7 @@ struct RuleCard: View {
                         .minimumScaleFactor(0.6)
                         .foregroundStyle(rule.enabled ? Color.primary : Color.secondary)
                     WeekDots(days: rule.days, on: rule.enabled)
+                  }
                 }
                 Spacer()
                 Toggle("", isOn: Binding(get: { rule.enabled }, set: { onToggle($0) }))
@@ -486,8 +517,11 @@ struct RuleEditor: View {
     @State var rule: Rule
     @State var channels: [Channel]
     @State var tasks: [TaskItem]
+    @State var presence: PresenceState?
     let onSaved: (Rule) -> Void
     @State private var loadingLists = false
+    @State private var editingStep: RuleStep?
+    @State private var editingStepIndex: Int?
 
     @State private var times: [Date] = []
     @State private var saving = false
@@ -500,9 +534,21 @@ struct RuleEditor: View {
             Form {
             Group {
                 Section {
-                    TextField("名字，比如「早安提醒」", text: $rule.name)
+                    TextField(rule.isEvent ? "名字，比如「到家开灯」" : "名字，比如「早安提醒」", text: $rule.name)
+                    Picker("怎么触发", selection: $rule.trigger) {
+                        Text("到点").tag("time")
+                        Text("当……时").tag("event")
+                    }
+                    .pickerStyle(.segmented)
+                } footer: {
+                    if rule.isEvent {
+                        Text("事情一发生就做：有人到家 / 出门、家里没人了、传感器触发、虚拟开关被打开、按钮被按……")
+                    }
                 }
 
+                if rule.isEvent {
+                    RuleEventSections(rule: $rule, st: presence)
+                } else {
                 Section {
                     ForEach(times.indices, id: \.self) { i in
                         HStack {
@@ -544,6 +590,10 @@ struct RuleEditor: View {
                         Text("每个时间点都会执行一次。")
                     }
                 }
+                if presence != nil || !rule.conds.isEmpty {
+                    RuleCondsSection(rule: $rule, st: presence)
+                }
+                }
 
                 Section {
                     Picker("动作", selection: $rule.action) {
@@ -551,6 +601,7 @@ struct RuleEditor: View {
                         Text("跑任务").tag("task")
                         Text("电饭锅").tag("cooker")
                         Text("音箱").tag("speak")
+                        Text("虚拟").tag("virtual")
                     }
                     .pickerStyle(.segmented)
 
@@ -595,6 +646,8 @@ struct RuleEditor: View {
                             Text("照样念").tag("off")
                             Text("有人才念").tag("on")
                         }
+                    } else if rule.action == "virtual" {
+                        VirtualActionPickers(vid: $rule.vid, vop: $rule.vop, st: presence)
                     } else if rule.action == "cooker" {
                         Picker("提醒发给", selection: $rule.cookerTo) {
                             Text("电饭锅默认").tag("")
@@ -620,11 +673,15 @@ struct RuleEditor: View {
                     }
                 }
 
+                thenSection
+
                 if rule.action == "task" {
                     Section {
                         Toggle("跑完再推一条「成功 / 失败」", isOn: $rule.notifyResult)
-                        Toggle("路由器没按时运行时，云端提醒我", isOn: $rule.cloud)
-                        if rule.cloud {
+                        if !rule.isEvent {
+                            Toggle("路由器没按时运行时，云端提醒我", isOn: $rule.cloud)
+                        }
+                        if rule.cloud && !rule.isEvent {
                             Stepper("超过 \(rule.cloudDelay) 分钟没运行就提醒", value: $rule.cloudDelay, in: 2...60)
                         }
                     } header: {
@@ -670,7 +727,7 @@ struct RuleEditor: View {
                 }
                 }
 
-                if rule.action == "message" {
+                if rule.action == "message" && !rule.isEvent {
                     Section {
                         Toggle("云端兜底", isOn: $rule.cloud)
                         if rule.cloud {
@@ -697,6 +754,12 @@ struct RuleEditor: View {
             .listRowBackground(GlassRow())
         }
         .glassList()
+            .sheet(item: $editingStep) { s in
+                StepEditorSheet(step: s, channels: channels, tasks: tasks, st: presence) { saved in
+                    if let i = editingStepIndex, i < rule.then.count { rule.then[i] = saved } else { rule.then.append(saved) }
+                }
+                .environmentObject(api)
+            }
             .navigationTitle(isNew ? "新建规则" : "编辑规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -712,15 +775,17 @@ struct RuleEditor: View {
                     }
                 }
             }
-            .onAppear { if times.isEmpty { times = rule.times.map(dateFrom) } }
+            .onAppear { if times.isEmpty { times = (rule.times.isEmpty ? ["06:30"] : rule.times).map(dateFrom) } }
             .task {
                 // 打开时渠道 / 任务还没读到（比如路由器刚重启），自己再读一次
+                if presence == nil { presence = try? await api.get("presence.state", as: PresenceState.self, timeout: 15) }
                 guard channels.isEmpty || tasks.isEmpty else { return }
                 loadingLists = true
                 defer { loadingLists = false }
                 for _ in 0..<3 {
                     if channels.isEmpty, let c = try? await api.get("channels.list", as: ChannelsResp.self).channels { channels = c }
                     if tasks.isEmpty, let t = try? await api.get("tasks.list", as: TasksResp.self).tasks { tasks = t }
+                    if presence == nil { presence = try? await api.get("presence.state", as: PresenceState.self, timeout: 15) }
                     if !channels.isEmpty && !tasks.isEmpty { break }
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
@@ -730,6 +795,35 @@ struct RuleEditor: View {
 
     private var preset: String {
         WeekdayChips.preset(rule.days)
+    }
+
+    /// 「接着做」：一条规则可以连着做好几件事
+    private var thenSection: some View {
+        Section {
+            ForEach(Array(rule.then.enumerated()), id: \.element.id) { i, s in
+                let d = RuleText.step(s, st: presence, channels: channels, tasks: tasks)
+                Button {
+                    editingStepIndex = i
+                    editingStep = s
+                } label: {
+                    HStack(spacing: 10) {
+                        Text("\(i + 2)").font(.caption.weight(.bold)).foregroundStyle(.secondary).frame(width: 18)
+                        Image(systemName: d.0).foregroundStyle(d.2).frame(width: 22)
+                        Text(d.1).foregroundStyle(.primary).lineLimit(2)
+                    }
+                }
+            }
+            .onDelete { rule.then.remove(atOffsets: $0) }
+            .onMove { rule.then.move(fromOffsets: $0, toOffset: $1) }
+            if rule.then.count < 8 {
+                Button {
+                    editingStepIndex = nil
+                    editingStep = RuleStep()
+                } label: { Label("再加一个动作", systemImage: "plus.circle.fill") }
+            }
+        } header: { Text("接着做（可选）") } footer: {
+            Text("上面的动作做完，按顺序接着做这些。比如：打开「回家模式」→ 音箱念「欢迎回家」→ 推送到企业微信。左滑删除。")
+        }
     }
 
     /// 企业微信应用的名字（电饭锅只能推企业微信应用）
@@ -750,12 +844,18 @@ struct RuleEditor: View {
     }
 
     private func save() async {
-        let hms = times.map { t -> String in
-            let c = Calendar.current.dateComponents([.hour, .minute], from: t)
-            return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        if rule.isEvent {
+            rule.times = []
+            rule.time = ""
+            rule.cloud = false
+        } else {
+            let hms = times.map { t -> String in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: t)
+                return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+            }
+            rule.times = Array(Set(hms)).sorted()
+            rule.time = rule.times.first ?? "06:30"
         }
-        rule.times = Array(Set(hms)).sorted()
-        rule.time = rule.times.first ?? "06:30"
         saving = true
         defer { saving = false }
         do {

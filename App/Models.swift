@@ -84,12 +84,80 @@ struct Rule: Codable, Identifiable, Hashable {
     var cookerTo: String = ""        // 电饭锅检查：提醒推给谁（空 = 电饭锅自己的默认）
     var speakLang: String = ""       // 音箱播报：""=默认 / 普通话 / 粤语
     var speakSensor: String = ""     // 音箱播报：""=按音箱设置 / on=有人才念 / off=直接念
+    var vid: Int = 0                 // 虚拟设备
+    var vop: String = "on"           // on / off / toggle / single / double / long
+    var trigger: String = "time"     // time = 到点；event = 当……时
+    var event: RuleEvent = RuleEvent()
+    var conds: [PresenceState.Cond] = []
+    var winFrom: String = ""         // 只在这段时间触发（事件规则）
+    var winTo: String = ""
+    var delay: Int = 0               // 触发后等多久再做（秒）
+    var cooldown: Int = 60           // 触发后多久内不重复（秒）
+    var then: [RuleStep] = []        // 接着做的动作
     var lastRun: String?
     var lastOk: Bool?
     var lastMsg: String?
 
+    var isEvent: Bool { trigger == "event" }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, speakLang, speakSensor, lastRun, lastOk, lastMsg
+        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, speakLang, speakSensor
+        case vid, vop, trigger, event, conds, winFrom, winTo, delay, cooldown, then
+        case lastRun, lastOk, lastMsg
+    }
+}
+
+/// 事件规则的触发条件
+struct RuleEvent: Codable, Hashable {
+    var type: String = "arrive"
+    var target: Int = 0
+    var zone: Int = 0
+    var press: String = ""
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "arrive"
+        target = try c.decodeIfPresent(Int.self, forKey: .target) ?? 0
+        zone = try c.decodeIfPresent(Int.self, forKey: .zone) ?? 0
+        press = try c.decodeIfPresent(String.self, forKey: .press) ?? ""
+    }
+    enum CodingKeys: String, CodingKey { case type, target, zone, press }
+}
+
+/// 规则里「接着做」的一个动作
+struct RuleStep: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var action: String = "speak"
+    var title: String = ""
+    var content: String = ""
+    var task: String = ""
+    var channels: [String] = []
+    var notifyResult: Bool = false
+    var cookerTo: String = ""
+    var speakLang: String = ""
+    var speakSensor: String = "off"
+    var vid: Int = 0
+    var vop: String = "on"
+
+    enum CodingKeys: String, CodingKey {
+        case action, title, content, task, channels, notifyResult, cookerTo, speakLang, speakSensor, vid, vop
+    }
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? "speak"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        channels = try c.decodeIfPresent([String].self, forKey: .channels) ?? []
+        notifyResult = try c.decodeIfPresent(Bool.self, forKey: .notifyResult) ?? false
+        cookerTo = try c.decodeIfPresent(String.self, forKey: .cookerTo) ?? ""
+        speakLang = try c.decodeIfPresent(String.self, forKey: .speakLang) ?? ""
+        speakSensor = try c.decodeIfPresent(String.self, forKey: .speakSensor) ?? ""
+        vid = try c.decodeIfPresent(Int.self, forKey: .vid) ?? 0
+        vop = try c.decodeIfPresent(String.self, forKey: .vop) ?? "on"
     }
 }
 
@@ -102,7 +170,7 @@ extension Rule {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         time = try c.decodeIfPresent(String.self, forKey: .time) ?? "06:30"
         let ts = try c.decodeIfPresent([String].self, forKey: .times) ?? []
-        times = ts.isEmpty ? [time] : ts
+        times = ts.isEmpty ? (time.isEmpty ? [] : [time]) : ts
         days = try c.decodeIfPresent([Int].self, forKey: .days) ?? []
         action = try c.decodeIfPresent(String.self, forKey: .action) ?? "message"
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -115,6 +183,16 @@ extension Rule {
         speakSensor = try c.decodeIfPresent(String.self, forKey: .speakSensor) ?? ""
         cloud = try c.decodeIfPresent(Bool.self, forKey: .cloud) ?? false
         cloudDelay = try c.decodeIfPresent(Int.self, forKey: .cloudDelay) ?? 5
+        vid = try c.decodeIfPresent(Int.self, forKey: .vid) ?? 0
+        vop = try c.decodeIfPresent(String.self, forKey: .vop) ?? "on"
+        trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? "time"
+        event = try c.decodeIfPresent(RuleEvent.self, forKey: .event) ?? RuleEvent()
+        conds = try c.decodeIfPresent([PresenceState.Cond].self, forKey: .conds) ?? []
+        winFrom = try c.decodeIfPresent(String.self, forKey: .winFrom) ?? ""
+        winTo = try c.decodeIfPresent(String.self, forKey: .winTo) ?? ""
+        delay = try c.decodeIfPresent(Int.self, forKey: .delay) ?? 0
+        cooldown = try c.decodeIfPresent(Int.self, forKey: .cooldown) ?? 60
+        then = try c.decodeIfPresent([RuleStep].self, forKey: .then) ?? []
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         lastOk = try c.decodeIfPresent(Bool.self, forKey: .lastOk)
         lastMsg = try c.decodeIfPresent(String.self, forKey: .lastMsg)

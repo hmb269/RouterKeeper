@@ -125,6 +125,8 @@ struct PresenceState: Decodable {
         case 4: return (person(c.target)?.name ?? "?") + (c.neg ? " 不在" : " 在") + zn
         case 5: return c.neg ? "家里没人" : "有人在家"
         case 6: return zn + (c.neg ? "没人" : "有人")
+        case 7: return "「" + (virtual?.first { $0.id == c.target }?.name ?? "?") + "」" + (c.neg ? "关着" : "开着")
+        case 8: return "「" + (sensors?.first { $0.id == c.target }?.name ?? "?") + "」" + (c.neg ? "没触发" : "触发了")
         default: return "?"
         }
     }
