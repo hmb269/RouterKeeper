@@ -41,7 +41,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer", "alarms")})
     if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
         out["timers"] = [60, 120]
     if not out.get("key"):
@@ -118,6 +118,8 @@ def _board_save(data):
         okt = lambda s, d: s if re.fullmatch(r"\d{1,2}:\d{2}", str(s or "")) else d
         c["night"] = {"on": bool(n.get("on")), "from": okt(n.get("from"), "23:00"), "to": okt(n.get("to"), "06:30"),
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
+    if data.get("clear_alarms"):
+        c["alarms"] = []
     if data.get("new_key"):
         c.pop("key", None)
     c["rev"] = int(c.get("rev") or 0) + 1
@@ -298,6 +300,7 @@ def _board_data():
         out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
+    out["alarms"] = _board_alarms_live(c)
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -399,6 +402,9 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/alarm":
+            # 给 iPhone 快捷指令用:?t=07:30 加一个闹钟,?del=07:30 删一个,?clear=1 全删
+            js(200, _board_alarm_api(q))
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
@@ -480,3 +486,52 @@ def _board_loop():
         except Exception as e:
             log(f"看板计时出错: {e}")
         time.sleep(3)
+
+
+# ---------- 闹钟(快捷指令设闹钟时顺便告诉看板) ----------
+
+def _board_alarms_live(c):
+    now = time.time()
+    return sorted([a for a in (c.get("alarms") or []) if a.get("at", 0) + 60 > now], key=lambda a: a["at"])
+
+
+def _board_alarm_next(hm):
+    m = re.search(r"(\d{1,2})\s*[:：点时]\s*(\d{1,2})?", str(hm or ""))
+    if not m:
+        raise ApiError("时间看不懂,要像 07:30 这样")
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if not (0 <= h < 24 and 0 <= mi < 60):
+        raise ApiError("时间不对")
+    now = datetime.now()
+    t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if t <= now:
+        t += timedelta(days=1)
+    return f"{h:02d}:{mi:02d}", int(t.timestamp())
+
+
+def _board_alarm_api(q):
+    g = lambda k: (q.get(k) or [""])[0].strip()
+    try:
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            lst = _board_alarms_live(c)
+            if g("clear"):
+                lst, msg = [], "看板上的闹钟都清掉了"
+            elif g("del"):
+                hm, _ = _board_alarm_next(g("del"))
+                lst = [a for a in lst if a.get("t") != hm]
+                msg = f"看板上 {hm} 的闹钟删掉了"
+            elif g("t"):
+                hm, at = _board_alarm_next(g("t"))
+                lst = [a for a in lst if a.get("t") != hm] + [{"t": hm, "at": at, "label": g("label")[:20]}]
+                lst = sorted(lst, key=lambda a: a["at"])[-8:]
+                day = "今天" if datetime.fromtimestamp(at).date() == datetime.now().date() else "明天"
+                msg = f"看板已显示闹钟 {day} {hm}"
+            else:
+                return {"ok": True, "alarms": lst, "msg": f"看板上有 {len(lst)} 个闹钟"}
+            c["alarms"] = lst
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"ok": True, "msg": msg, "alarms": lst}
+    except ApiError as e:
+        return {"ok": False, "msg": str(e)}

@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.0"
+VERSION = "5.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3265,7 +3265,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer", "alarms")})
     if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
         out["timers"] = [60, 120]
     if not out.get("key"):
@@ -3342,6 +3342,8 @@ def _board_save(data):
         okt = lambda s, d: s if re.fullmatch(r"\d{1,2}:\d{2}", str(s or "")) else d
         c["night"] = {"on": bool(n.get("on")), "from": okt(n.get("from"), "23:00"), "to": okt(n.get("to"), "06:30"),
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
+    if data.get("clear_alarms"):
+        c["alarms"] = []
     if data.get("new_key"):
         c.pop("key", None)
     c["rev"] = int(c.get("rev") or 0) + 1
@@ -3522,6 +3524,7 @@ def _board_data():
         out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
+    out["alarms"] = _board_alarms_live(c)
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -3623,6 +3626,9 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/alarm":
+            # 给 iPhone 快捷指令用:?t=07:30 加一个闹钟,?del=07:30 删一个,?clear=1 全删
+            js(200, _board_alarm_api(q))
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
@@ -3706,6 +3712,55 @@ def _board_loop():
         time.sleep(3)
 
 
+# ---------- 闹钟(快捷指令设闹钟时顺便告诉看板) ----------
+
+def _board_alarms_live(c):
+    now = time.time()
+    return sorted([a for a in (c.get("alarms") or []) if a.get("at", 0) + 60 > now], key=lambda a: a["at"])
+
+
+def _board_alarm_next(hm):
+    m = re.search(r"(\d{1,2})\s*[:：点时]\s*(\d{1,2})?", str(hm or ""))
+    if not m:
+        raise ApiError("时间看不懂,要像 07:30 这样")
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if not (0 <= h < 24 and 0 <= mi < 60):
+        raise ApiError("时间不对")
+    now = datetime.now()
+    t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if t <= now:
+        t += timedelta(days=1)
+    return f"{h:02d}:{mi:02d}", int(t.timestamp())
+
+
+def _board_alarm_api(q):
+    g = lambda k: (q.get(k) or [""])[0].strip()
+    try:
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            lst = _board_alarms_live(c)
+            if g("clear"):
+                lst, msg = [], "看板上的闹钟都清掉了"
+            elif g("del"):
+                hm, _ = _board_alarm_next(g("del"))
+                lst = [a for a in lst if a.get("t") != hm]
+                msg = f"看板上 {hm} 的闹钟删掉了"
+            elif g("t"):
+                hm, at = _board_alarm_next(g("t"))
+                lst = [a for a in lst if a.get("t") != hm] + [{"t": hm, "at": at, "label": g("label")[:20]}]
+                lst = sorted(lst, key=lambda a: a["at"])[-8:]
+                day = "今天" if datetime.fromtimestamp(at).date() == datetime.now().date() else "明天"
+                msg = f"看板已显示闹钟 {day} {hm}"
+            else:
+                return {"ok": True, "alarms": lst, "msg": f"看板上有 {len(lst)} 个闹钟"}
+            c["alarms"] = lst
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+        return {"ok": True, "msg": msg, "alarms": lst}
+    except ApiError as e:
+        return {"ok": False, "msg": str(e)}
+
+
 BOARD_HTML = r'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -3763,6 +3818,10 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .note b{color:var(--fg);font-weight:500}
 .stat{margin-top:auto;padding-top:10px;text-align:right;font-size:12px;color:var(--fg3);display:-webkit-flex;display:flex;-webkit-justify-content:flex-end;justify-content:flex-end;-webkit-align-items:center;align-items:center}
 #gear{width:34px;height:34px;margin-left:6px;opacity:.5;padding:8px}
+#alm{margin-right:auto;font-size:18px;color:var(--fg);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;letter-spacing:.02em}
+#alm:empty{display:none}
+#alm svg{width:22px;height:22px;margin-right:8px}
+#alm small{font-size:13px;color:var(--fg3);margin-left:8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:22px 24px}
 .ck{position:relative;overflow:hidden}
 .ckh{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:14px;color:var(--fg3);letter-spacing:.12em}
@@ -3803,7 +3862,8 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .big .v{font-size:84px;font-weight:200;line-height:1.1;min-width:120px}
 .big .u{font-size:15px;color:var(--fg2)}
 .big .pm{display:-webkit-flex;display:flex;-webkit-justify-content:center;justify-content:center;margin-top:10px}
-.big .pm .btn{margin:0 6px;padding:10px 22px;font-size:22px}
+.big .pm .btn{margin:0 4px;padding:10px 16px;font-size:20px;min-width:58px;text-align:center}
+.hint{text-align:center;font-size:13px;color:var(--fg3);margin:-8px 0 16px}
 .go{display:block;text-align:center;font-size:20px;padding:16px;border-radius:18px;background:var(--acc);color:var(--bg1);margin-top:6px}
 #night{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #ov{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
@@ -3846,13 +3906,13 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
     <div class="right">
       <div class="card ck" id="cooker"></div>
       <div class="acts" id="acts"></div>
-      <div class="stat"><span id="conn">连接中…</span><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
+      <div class="stat"><span id="alm"></span><span id="conn">连接中…</span><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
     </div>
   </div>
 </div>
 <div id="night"></div>
 <div id="ov"><div class="panel" data-keep="1"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="sw" id="swatches"></div></div></div>
-<div id="ov2" class="ovx" style="position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center"><div class="panel" data-keep="1" style="width:560px"><h3>自定义倒计时</h3><div class="big"><div class="unit"><div class="v" id="cH">1</div><div class="u">小时</div><div class="pm"><div class="btn" data-adj="h-1">−</div><div class="btn" data-adj="h1">＋</div></div></div><div class="unit"><div class="v" id="cM">00</div><div class="u">分钟</div><div class="pm"><div class="btn" data-adj="m-5">−</div><div class="btn" data-adj="m5">＋</div></div></div></div><div class="go" data-go="1">开始倒计时</div></div></div>
+<div id="ov2" class="ovx" style="position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center"><div class="panel" data-keep="1" style="width:560px"><h3>自定义倒计时</h3><div class="big"><div class="unit"><div class="v" id="cH">1</div><div class="u">小时</div><div class="pm"><div class="btn" data-adj="h-1">−</div><div class="btn" data-adj="h1">＋</div></div></div><div class="unit"><div class="v" id="cM">00</div><div class="u">分钟</div><div class="pm"><div class="btn" data-adj="m-10">−10</div><div class="btn" data-adj="m-1">−1</div><div class="btn" data-adj="m1">+1</div><div class="btn" data-adj="m10">+10</div></div></div></div><div class="hint">按住 −1 / +1 不放可以连续加减</div><div class="go" data-go="1">开始倒计时</div></div></div>
 <div id="alarm"><b id="alarmT"></b><span id="alarmS"></span><em>点一下关掉</em></div>
 <div id="toast"></div>
 <script>
@@ -3893,7 +3953,8 @@ var I={
  set:'<path d="M3 18h18M6.3 14.5a5.7 5.7 0 0 1 11.4 0M12 3.5v4M9.5 5 12 7.5 14.5 5"/>',
  speak:'<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
  timer:'<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 1.5M9.5 2.5h5"/>',
- power:'<path d="M12 3v8M7 6.3a7.5 7.5 0 1 0 10 0"/>'
+ power:'<path d="M12 3v8M7 6.3a7.5 7.5 0 1 0 10 0"/>',
+ alarm:'<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.3 1.6M4.5 4.5 2.5 6.5M19.5 4.5l2 2M7 20l-1.5 1.8M17 20l1.5 1.8"/>'
 };
 function icon(n,c){return'<svg viewBox="0 0 24 24" fill="none" stroke="'+(c||"currentColor")+'" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+(I[n]||I.cloud)+'</svg>'}
 function pot(state){
@@ -3931,7 +3992,7 @@ function render(){
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day">'+icon(d.icon,"var(--fg2)")+'<div><div class="dn">'+d.name+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div>'+(d.rain>=30?'<div class="rain">降雨 '+d.rain+'%</div>':'<div class="rain" style="color:var(--fg3)">'+esc(d.text)+'</div>')+'</div></div>'}
     $("days").innerHTML=h;
   }else{$("weather").innerHTML='<div class="wtext">天气获取中…</div>';$("days").innerHTML=""}
-  renderCooker();renderActs();buildTicker();
+  renderCooker();renderActs();buildTicker();renderAlarm();
 }
 function renderCooker(){
   var C=D.cooker||{},st="idle",big="空闲",sub="",anyMiss=false;
@@ -3972,7 +4033,24 @@ function tmrTick(){
   if(acked===T.end)return;
   if($("alarm").className!=="show"){$("alarmT").textContent=T.label.replace(/ /g,"")+"到了";$("alarmS").textContent="开始 "+fmtT(T.start)+"　·　到点 "+fmtT(T.end);$("alarm").className="show";wakeUntil=Date.now()+300000;night(new Date());actsKey="";renderActs()}
 }
+function adj(v0){var n=parseInt(v0.substr(1),10);
+  if(v0[0]==="h")cH=Math.max(0,Math.min(23,cH+n));
+  else{cM+=n;while(cM>=60){cM-=60;cH++}while(cM<0){if(cH>0){cM+=60;cH--}else cM=0}if(cH>23){cH=23;cM=59}}
+  $("cH").textContent=cH;$("cM").textContent=pad(cM)}
+var holdT=null,holdI=null,holdEnd=0,holdRan=false;
+function holdStop(){if(holdT){clearTimeout(holdT);holdT=null}if(holdI){clearInterval(holdI);holdI=null;holdEnd=Date.now()}}
+document.addEventListener("touchstart",function(e){var t=e.target;while(t&&t.getAttribute&&!t.getAttribute("data-adj"))t=t.parentNode;
+  if(!t||!t.getAttribute)return;var v=t.getAttribute("data-adj");holdStop();
+  holdT=setTimeout(function(){holdT=null;adj(v);holdI=setInterval(function(){adj(v)},110)},450)},false);
+document.addEventListener("touchend",holdStop,false);document.addEventListener("touchcancel",holdStop,false);
 function showCustom(){$("cH").textContent=cH;$("cM").textContent=pad(cM);$("ov2").style.display="-webkit-flex";$("ov2").style.display="flex"}
+function renderAlarm(){
+  var A=D.alarms||[],h="";
+  if(A.length){var a=A[0],d=new Date(a.at*1000),n=new Date(now()),day="";
+    var dd=Math.round((new Date(d.getFullYear(),d.getMonth(),d.getDate())-new Date(n.getFullYear(),n.getMonth(),n.getDate()))/86400000);
+    day=dd===0?"今天":(dd===1?"明天":(dd===2?"后天":(d.getMonth()+1)+"月"+d.getDate()+"日"));
+    h=icon("alarm","var(--acc)")+'闹钟 '+day+' '+pad(d.getHours())+":"+pad(d.getMinutes())+(A.length>1?'<small>还有 '+(A.length-1)+' 个</small>':"")}
+  if($("alm").innerHTML!==h)$("alm").innerHTML=h}
 function buildTicker(){
   var it=[];
   if(D.message){it.push('<span class="t">留言</span><b>'+esc(D.message)+'</b>')}
@@ -4013,7 +4091,7 @@ function handle(t){
   if(t.id==="alarm"){t.className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}return}
   if(t.id==="ov2"){t.style.display="none";return}
   if(t.getAttribute("data-custom")){showCustom();return}
-  if((v0=t.getAttribute("data-adj"))){var n=parseInt(v0.substr(1),10);if(v0[0]==="h")cH=Math.max(0,Math.min(23,cH+n));else{cM+=n;if(cM>=60){cM=0;cH=Math.min(23,cH+1)}if(cM<0){if(cH>0){cM=55;cH--}else cM=0}}$("cH").textContent=cH;$("cM").textContent=pad(cM);return}
+  if((v0=t.getAttribute("data-adj"))){if(holdI||Date.now()-holdEnd<400)return;adj(v0);return}
   if(t.getAttribute("data-go")){var mins=cH*60+cM;if(mins<1){toast("至少 1 分钟");return}$("ov2").style.display="none";act({act:"timer_start",min:mins},"开始倒计时 "+durCn(mins));return}
   if(t.id==="gear"){showThemes();return}
   if(t.id==="ov"){t.className="";return}

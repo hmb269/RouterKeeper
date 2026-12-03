@@ -152,6 +152,7 @@ struct BoardSettingsView: View {
             }
             if let info {
                 addressSection(info)
+                alarmSection(info)
                 themeSection(info)
                 messageSection
                 countdownSection
@@ -206,6 +207,35 @@ struct BoardSettingsView: View {
             2. 设置 → 显示与亮度 → 自动锁定 →「永不」。
             3. 设置 → 通用 → 辅助功能 →「引导式访问」打开，在看板上连按三下电源键锁定在这个页面。
             只在家里 Wi-Fi 下能打开。口令防止家里别的设备乱点，换了口令要在 iPad 上重新打开新地址。
+            """)
+        }
+    }
+
+    // MARK: 闹钟（快捷指令）
+
+    private func alarmURL(_ info: BoardInfo) -> String {
+        let host = api.settings.lanHost.trimmingCharacters(in: .whitespaces)
+        return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)/board/alarm?k=\(info.cfg.key)&t="
+    }
+
+    private func alarmSection(_ info: BoardInfo) -> some View {
+        Section {
+            Text(alarmURL(info)).font(.caption.monospaced()).textSelection(.enabled)
+            Button { UIPasteboard.general.string = alarmURL(info); toast = "已复制，到快捷指令里粘贴" } label: {
+                Label("复制快捷指令用的网址", systemImage: "doc.on.doc")
+            }
+            Button(role: .destructive) { Task { await save(extra: ["clear_alarms": true]) } } label: {
+                Label("清掉看板上显示的闹钟", systemImage: "alarm")
+            }
+        } header: { Text("闹钟显示在看板右下角") } footer: {
+            Text("""
+            在「快捷指令」App 新建一个快捷指令，起名「设闹钟」，依次加 4 个动作：
+            1.「要求输入」：类型选「时间」，提示写「几点？」
+            2.「创建闹钟」：时间选「提供的输入」
+            3.「格式化日期」：日期选「提供的输入」，日期格式选「自定」，填 HH:mm
+            4.「获取 URL 内容」：网址粘贴上面复制的这串，在最后插入变量「格式化的日期」
+            以后点这个快捷指令（或对 Siri 说「设闹钟」）设闹钟，看板右下角就显示「闹钟 明天 07:30」，到点后自动消失。
+            想删看板上的某个闹钟：同样做法，把网址里的 &t= 改成 &del=。只在家里 Wi-Fi 下能发到看板。
             """)
         }
     }
