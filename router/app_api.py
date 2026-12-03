@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.5"
+VERSION = "4.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3171,12 +3171,16 @@ def _start_lan_server():
         def do_GET(self):
             if not _is_lan(self.client_address[0]):
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
+            if _board_http(self, "GET"):
+                return
             self._send(200, {"ok": True, "msg": "路由管家内网通道", "version": VERSION})
 
         def do_POST(self):
             if not _is_lan(self.client_address[0]):
                 log(f"拒绝了外网地址 {self.client_address[0]} 的内网请求")
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
+            if _board_http(self, "POST"):
+                return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 if n > 2 * 1024 * 1024:
@@ -3205,6 +3209,679 @@ def _start_lan_server():
                 time.sleep(30)
 
     threading.Thread(target=serve, daemon=True).start()
+
+
+# >>> BOARD(由 embed_board.py 生成,改 board_part.py / board.html)
+# ============================================================
+# 家庭看板(给旧 iPad 用的网页,内网 http://路由器:8089/board?k=口令)
+# ============================================================
+#
+# 页面和数据都由内网通道直接提供,不走令牌,用一个短口令防止家里其他设备乱点。
+# 设置存在 board.json,App 里「家庭看板」页面改。
+
+BOARD_FILE = os.path.join(BASE_DIR, "board.json")
+_board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
+                "lunar_try": 0, "cooker": None, "cooker_at": 0}
+_board_lock = threading.Lock()
+
+BOARD_THEMES = {
+    "midnight": {"name": "午夜蓝", "bg1": "#060a18", "bg2": "#152448", "accent": "#8fb4ff"},
+    "obsidian": {"name": "曜石金", "bg1": "#050505", "bg2": "#1c1a17", "accent": "#d9b65d"},
+    "aurora":   {"name": "极光",   "bg1": "#03100f", "bg2": "#0d2a33", "accent": "#5ee6c1"},
+    "dusk":     {"name": "暮色",   "bg1": "#140a16", "bg2": "#3a1d36", "accent": "#ffb38a"},
+    "forest":   {"name": "深林",   "bg1": "#04110b", "bg2": "#113022", "accent": "#a6e3b8"},
+    "ember":    {"name": "炭火",   "bg1": "#120806", "bg2": "#33140c", "accent": "#ff8a5c"},
+    "mist":     {"name": "晨雾",   "bg1": "#eef1f6", "bg2": "#d9e0ea", "accent": "#2f5bea"},
+}
+
+BOARD_DEFAULT = {
+    "theme": "midnight",
+    "custom": {"bg1": "#0b0f1a", "bg2": "#1f2940", "accent": "#9ab8ff"},
+    "glow": True,                       # 背景缓慢流动的光晕
+    "city": "玉林", "lat": 22.63, "lon": 110.15,
+    "message": "",
+    "countdowns": [],                   # [{"name": "春节", "date": "2027-02-06"}]
+    "says": ["吃饭了", "饭煮好了，快来吃", "该睡觉了"],
+    "timers": [5, 10, 20],
+    "switches": [],                     # 虚拟设备 id
+    "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
+    "seconds": True,
+}
+
+
+def _board_cfg():
+    c = _read_json(BOARD_FILE, {})
+    out = json.loads(json.dumps(BOARD_DEFAULT))
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at")})
+    if not out.get("key"):
+        import random
+        out["key"] = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
+        c["key"] = out["key"]
+        _write_json(BOARD_FILE, c)
+    return out
+
+
+def _hex(v, d):
+    v = str(v or "").strip()
+    return v if re.fullmatch(r"#[0-9a-fA-F]{6}", v) else d
+
+
+def board_get(data):
+    c = _board_cfg()
+    virt = []
+    try:
+        virt = [{"id": v.get("id"), "name": v.get("name"), "type": v.get("type")}
+                for v in (_board_virtual(force=True) or [])]
+    except Exception:
+        pass
+    return {"cfg": c, "themes": BOARD_THEMES, "path": f"/board?k={c['key']}", "port": LAN_PORT, "virtual": virt}
+
+
+def board_save(data):
+    c = _read_json(BOARD_FILE, {})
+    cur = _board_cfg()
+    if "theme" in data:
+        t = str(data["theme"])
+        c["theme"] = t if t in BOARD_THEMES or t == "custom" else "midnight"
+    if isinstance(data.get("custom"), dict):
+        d = BOARD_DEFAULT["custom"]
+        c["custom"] = {k: _hex(data["custom"].get(k), cur["custom"].get(k, d[k])) for k in ("bg1", "bg2", "accent")}
+    if "glow" in data:
+        c["glow"] = bool(data["glow"])
+    if "seconds" in data:
+        c["seconds"] = bool(data["seconds"])
+    if "city" in data:
+        c["city"] = str(data["city"] or "")[:20]
+    if "lat" in data and "lon" in data:
+        c["lat"] = max(-66.0, min(66.0, float(data["lat"])))
+        c["lon"] = max(-180.0, min(180.0, float(data["lon"])))
+        _board_cache["weather_at"] = 0
+    if "message" in data:
+        c["message"] = str(data["message"] or "")[:120]
+        c["message_at"] = int(time.time())
+    if isinstance(data.get("countdowns"), list):
+        out = []
+        for x in data["countdowns"][:12]:
+            try:
+                datetime.strptime(str(x.get("date")), "%Y-%m-%d")
+                out.append({"name": str(x.get("name") or "")[:16], "date": str(x["date"]),
+                            "yearly": bool(x.get("yearly"))})
+            except Exception:
+                continue
+        c["countdowns"] = out
+    if isinstance(data.get("says"), list):
+        c["says"] = [str(s).strip()[:40] for s in data["says"] if str(s).strip()][:8]
+    if isinstance(data.get("timers"), list):
+        c["timers"] = sorted({max(1, min(180, int(t))) for t in data["timers"]})[:4]
+    if isinstance(data.get("switches"), list):
+        c["switches"] = [int(x) for x in data["switches"]][:6]
+    if isinstance(data.get("night"), dict):
+        n = data["night"]
+        okt = lambda s, d: s if re.fullmatch(r"\d{1,2}:\d{2}", str(s or "")) else d
+        c["night"] = {"on": bool(n.get("on")), "from": okt(n.get("from"), "23:00"), "to": okt(n.get("to"), "06:30"),
+                      "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
+    if data.get("new_key"):
+        c.pop("key", None)
+    _write_json(BOARD_FILE, c)
+    c = _board_cfg()
+    return {"msg": "看板设置已保存，iPad 上几秒内自动更新", "cfg": c, "path": f"/board?k={c['key']}"}
+
+
+# ---------- 数据 ----------
+
+_WMO = {0: ("晴", "sun"), 1: ("晴间多云", "sun-cloud"), 2: ("多云", "sun-cloud"), 3: ("阴", "cloud"),
+        45: ("雾", "fog"), 48: ("雾", "fog"), 51: ("毛毛雨", "drizzle"), 53: ("毛毛雨", "drizzle"),
+        55: ("毛毛雨", "drizzle"), 56: ("冻雨", "rain"), 57: ("冻雨", "rain"), 61: ("小雨", "rain"),
+        63: ("中雨", "rain"), 65: ("大雨", "rain"), 66: ("冻雨", "rain"), 67: ("冻雨", "rain"),
+        71: ("小雪", "snow"), 73: ("中雪", "snow"), 75: ("大雪", "snow"), 77: ("雪粒", "snow"),
+        80: ("阵雨", "rain"), 81: ("阵雨", "rain"), 82: ("强阵雨", "rain"), 85: ("阵雪", "snow"),
+        86: ("阵雪", "snow"), 95: ("雷阵雨", "storm"), 96: ("雷阵雨伴冰雹", "storm"), 99: ("雷阵雨伴冰雹", "storm")}
+
+
+def _board_weather(c):
+    now = time.time()
+    if _board_cache["weather"] and now - _board_cache["weather_at"] < 1200:
+        return _board_cache["weather"]
+    if now - _board_cache["weather_at"] < 120 and _board_cache["weather_err"]:
+        return _board_cache["weather"]           # 刚失败过,两分钟内不重试
+    _board_cache["weather_at"] = now
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
+           "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&timezone=Asia%%2FShanghai&forecast_days=3") % (c["lat"], c["lon"])
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "RouterKeeper"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            j = json.loads(r.read().decode("utf-8"))
+        cur, dl = j.get("current") or {}, j.get("daily") or {}
+        code = int(cur.get("weather_code") or 0)
+        w = {"temp": round(cur.get("temperature_2m", 0)), "feel": round(cur.get("apparent_temperature", 0)),
+             "hum": round(cur.get("relative_humidity_2m", 0)), "text": _WMO.get(code, ("", "cloud"))[0],
+             "icon": _WMO.get(code, ("", "cloud"))[1], "day": bool(cur.get("is_day", 1)), "days": []}
+        names = ["今天", "明天", "后天"]
+        for i, d in enumerate((dl.get("time") or [])[:3]):
+            dc = int((dl.get("weather_code") or [0])[i] or 0)
+            w["days"].append({"name": names[i], "date": d[5:].replace("-", "/"),
+                              "hi": round((dl.get("temperature_2m_max") or [0])[i]),
+                              "lo": round((dl.get("temperature_2m_min") or [0])[i]),
+                              "rain": (dl.get("precipitation_probability_max") or [None] * 3)[i],
+                              "text": _WMO.get(dc, ("", "cloud"))[0], "icon": _WMO.get(dc, ("", "cloud"))[1]})
+        w["at"] = datetime.now().strftime("%H:%M")
+        _board_cache["weather"], _board_cache["weather_err"] = w, ""
+    except Exception as e:
+        _board_cache["weather_err"] = str(e)[:80]
+        log(f"看板天气获取失败: {e}")
+    return _board_cache["weather"]
+
+
+def _sun_minutes(lat, lon, d, rise):
+    """当地(北京时间)离午夜多少分钟。跟 ESP32 固件用的同一个算法。"""
+    import math
+    n = d.timetuple().tm_yday
+    lng_h = lon / 15.0
+    t = n + ((6.0 if rise else 18.0) - lng_h) / 24.0
+    m = 0.9856 * t - 3.289
+    rad = math.radians
+    L = (m + 1.916 * math.sin(rad(m)) + 0.020 * math.sin(rad(2 * m)) + 282.634) % 360
+    ra = math.degrees(math.atan(0.91764 * math.tan(rad(L)))) % 360
+    ra = (ra + (math.floor(L / 90) * 90 - math.floor(ra / 90) * 90)) / 15.0
+    sin_dec = 0.39782 * math.sin(rad(L))
+    cos_dec = math.cos(math.asin(sin_dec))
+    cos_h = (math.cos(rad(90.833)) - sin_dec * math.sin(rad(lat))) / (cos_dec * math.cos(rad(lat)))
+    if cos_h > 1 or cos_h < -1:
+        return None
+    h = (360 - math.degrees(math.acos(cos_h)) if rise else math.degrees(math.acos(cos_h))) / 15.0
+    T = h + ra - 0.06571 * t - 6.622
+    return int(round(((T - lng_h + 8) % 24) * 60)) % 1440
+
+
+def _board_lunar(now):
+    try:
+        from lunar_python import Solar
+        from lunar_python.util import HolidayUtil
+    except ImportError:
+        # 第一次用:后台装一下(纯 Python,一百多 KB),装好之前先不显示农历
+        if time.time() - _board_cache["lunar_try"] > 3600:
+            _board_cache["lunar_try"] = time.time()
+            threading.Thread(target=lambda: subprocess.run(
+                ["python3", "-m", "pip", "install", "-q", "lunar_python"], capture_output=True, timeout=600),
+                daemon=True).start()
+        return None
+    try:
+        s = Solar.fromYmd(now.year, now.month, now.day)
+        l = s.getLunar()
+        out = {"text": f"{l.getMonthInChinese()}月{l.getDayInChinese()}", "year": f"{l.getYearInGanZhi()}{l.getYearShengXiao()}年",
+               "jieqi": l.getJieQi() or "", "festival": ""}
+        fs = list(l.getFestivals()) + list(s.getFestivals())
+        if fs:
+            out["festival"] = fs[0]
+        nj = l.getNextJieQi()
+        nd = nj.getSolar()
+        days = (datetime(nd.getYear(), nd.getMonth(), nd.getDay()) - datetime(now.year, now.month, now.day)).days
+        if not out["jieqi"]:
+            out["next_jieqi"] = f"{days} 天后{nj.getName()}" if 0 < days <= 7 else ""
+        h = HolidayUtil.getHoliday(now.year, now.month, now.day)
+        if h:
+            out["holiday"] = h.getName() + ("调休上班" if h.isWork() else "")
+        t = now + timedelta(days=1)
+        h2 = HolidayUtil.getHoliday(t.year, t.month, t.day)
+        if h2 and h2.isWork():
+            out["tomorrow"] = "明天调休要上班"
+        elif h2 and not h:
+            out["tomorrow"] = f"明天{h2.getName()}放假"
+        return out
+    except Exception as e:
+        log(f"看板农历出错: {e}")
+        return None
+
+
+def _board_virtual(force=False):
+    now = time.time()
+    if not force and _board_cache["virt"] is not None and now - _board_cache["virt_at"] < 5:
+        return _board_cache["virt"]
+    _board_cache["virt_at"] = now
+    try:
+        with _presence_lock:
+            _, st = _esp_host()
+        _board_cache["virt"] = st.get("virtual") or []
+    except Exception:
+        _board_cache["virt"] = _board_cache["virt"] or []
+    return _board_cache["virt"]
+
+
+def _board_countdowns(c, now):
+    today = datetime(now.year, now.month, now.day)
+    out = []
+    for x in c.get("countdowns") or []:
+        try:
+            d = datetime.strptime(x["date"], "%Y-%m-%d")
+            if x.get("yearly"):
+                d = d.replace(year=today.year)
+                if d < today:
+                    d = d.replace(year=today.year + 1)
+            days = (d - today).days
+            if days < 0:
+                continue
+            out.append({"name": x["name"], "days": days, "date": f"{d.month}月{d.day}日"})
+        except Exception:
+            continue
+    out.sort(key=lambda x: x["days"])
+    return out
+
+
+def _board_data():
+    c = _board_cfg()
+    now = datetime.now()
+    out = {"ok": True, "ts": int(time.time()), "version": VERSION}
+    theme = dict(BOARD_THEMES.get(c["theme"]) or c["custom"])
+    if c["theme"] == "custom":
+        theme = dict(c["custom"], name="自定义")
+    theme["glow"] = c.get("glow", True)
+    out["theme"] = theme
+    out["seconds"] = c.get("seconds", True)
+    out["night"] = c["night"]
+    out["city"] = c.get("city") or ""
+    out["message"] = c.get("message") or ""
+    out["message_at"] = c.get("message_at") or 0
+    out["says"] = c.get("says") or []
+    out["timers"] = c.get("timers") or []
+    rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
+    fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
+    out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
+    out["countdowns"] = _board_countdowns(c, now)
+    out["lunar"] = _board_lunar(now)
+    out["weather"] = _board_weather(c)
+    try:
+        if not _board_cache["cooker"] or time.time() - _board_cache["cooker_at"] > 4:
+            _board_cache["cooker"] = cooker_status({})
+            _board_cache["cooker_at"] = time.time()
+        out["cooker"] = _board_cache["cooker"]
+    except Exception as e:
+        out["cooker"] = {"error": str(e)[:80], "online": False}
+    sw = []
+    if c.get("switches"):
+        vs = {v.get("id"): v for v in _board_virtual()}
+        for i in c["switches"]:
+            v = vs.get(i)
+            if v:
+                sw.append({"id": i, "name": v.get("name"), "type": v.get("type"), "on": bool(v.get("on"))})
+    out["switches"] = sw
+    return out
+
+
+def _board_act(body):
+    act = str(body.get("act") or "")
+    if act == "say":
+        text = str(body.get("text") or "").strip()[:60]
+        if not text:
+            raise ApiError("没有内容")
+        r = _speak_call({"from": "家庭看板", "text": text, "app": "sms"}, source="家庭看板", bypass=True)
+        if not r.get("ok", True):
+            raise ApiError(str(r.get("msg") or "音箱没响应"))
+        return {"msg": "已让小爱说了"}
+    if act == "switch":
+        vid = int(body.get("id") or 0)
+        c = _board_cfg()
+        if vid not in (c.get("switches") or []):
+            raise ApiError("这个开关没放到看板上")
+        r = presence_virtual_set({"id": vid, "toggle": True})
+        _board_cache["virt_at"] = 0
+        return r if isinstance(r, dict) else {"msg": "好了"}
+    if act == "theme":
+        t = str(body.get("theme") or "")
+        if t not in BOARD_THEMES and t != "custom":
+            raise ApiError("没有这个主题")
+        board_save({"theme": t})
+        return {"msg": "已换主题"}
+    raise ApiError("不认识的操作")
+
+
+def _board_http(handler, method):
+    """内网通道里处理 /board 开头的请求。返回 True 表示处理了。"""
+    from urllib.parse import urlparse, parse_qs
+    u = urlparse(handler.path)
+    if not (u.path == "/board" or u.path.startswith("/board/")):
+        return False
+    q = parse_qs(u.query)
+    key = (q.get("k") or [""])[0]
+    c = _board_cfg()
+
+    def send(code, body, ctype):
+        handler.send_response(code)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def js(code, obj):
+        send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    if not hmac.compare_digest(key.encode(), str(c.get("key")).encode()):
+        if u.path == "/board" and method == "GET":
+            page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                    "<body style='background:#0b0f1a;color:#cfd8ea;font:20px -apple-system,sans-serif;"
+                    "display:flex;align-items:center;justify-content:center;height:90vh;text-align:center'>"
+                    "<div>口令不对<br><small style='opacity:.6'>在路由管家「设置 → 家庭看板」里复制完整地址</small></div>")
+            send(403, page.encode("utf-8"), "text/html; charset=utf-8")
+        else:
+            js(403, {"ok": False, "msg": "口令不对"})
+        return True
+    try:
+        if u.path == "/board" and method == "GET":
+            send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/data" and method == "GET":
+            with _board_lock:
+                js(200, _board_data())
+        elif u.path == "/board/act" and method == "POST":
+            n = int(handler.headers.get("Content-Length") or 0)
+            body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")
+            try:
+                js(200, dict({"ok": True}, **_board_act(body)))
+            except ApiError as e:
+                js(200, {"ok": False, "msg": str(e)})
+        else:
+            js(404, {"ok": False, "msg": "没有这个地址"})
+    except Exception as e:
+        log(f"看板出错: {e}")
+        try:
+            js(500, {"ok": False, "msg": str(e)[:100]})
+        except Exception:
+            pass
+    return True
+
+
+BOARD_HTML = r'''<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="家庭看板">
+<title>家庭看板</title>
+<style>
+:root{--bg1:#060a18;--bg2:#152448;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.62);--fg3:rgba(243,245,250,.36);--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--acc12:rgba(143,180,255,.12);--acc22:rgba(143,180,255,.22);--warn:#ffb45e;--ok:#7be0a6}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{height:100%;overflow:hidden;background:var(--bg1)}
+body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+#bg{position:fixed;left:0;top:0;right:0;bottom:0;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
+#glow{position:fixed;left:-20%;top:-20%;width:140%;height:140%;pointer-events:none;opacity:.9;transition:opacity 1s}
+#glow i{position:absolute;border-radius:50%;display:block}
+#glow .g1{width:62vw;height:62vw;left:2%;top:4%;background:radial-gradient(circle,var(--acc22) 0%,rgba(0,0,0,0) 68%);-webkit-animation:drift1 48s ease-in-out infinite alternate;animation:drift1 48s ease-in-out infinite alternate}
+#glow .g2{width:54vw;height:54vw;right:4%;bottom:6%;background:radial-gradient(circle,var(--acc12) 0%,rgba(0,0,0,0) 70%);-webkit-animation:drift2 60s ease-in-out infinite alternate;animation:drift2 60s ease-in-out infinite alternate}
+@-webkit-keyframes drift1{from{-webkit-transform:translate3d(0,0,0) scale(1)}to{-webkit-transform:translate3d(14vw,10vh,0) scale(1.18)}}
+@keyframes drift1{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(14vw,10vh,0) scale(1.18)}}
+@-webkit-keyframes drift2{from{-webkit-transform:translate3d(0,0,0) scale(1.1)}to{-webkit-transform:translate3d(-12vw,-8vh,0) scale(.92)}}
+@keyframes drift2{from{transform:translate3d(0,0,0) scale(1.1)}to{transform:translate3d(-12vw,-8vh,0) scale(.92)}}
+#app{position:absolute;left:0;top:0;right:0;bottom:0;padding:34px 44px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
+.top{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;height:28px}
+.date{font-size:17px;letter-spacing:.06em;color:var(--fg2);font-weight:400}
+.date b{color:var(--fg);font-weight:500;margin-right:10px}
+.lunar{font-size:15px;color:var(--fg2);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
+.chip{display:inline-block;margin-left:10px;padding:4px 11px;border-radius:99px;font-size:13px;color:var(--acc);background:var(--acc12);border:1px solid var(--acc22);letter-spacing:.04em}
+.main{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;margin-top:6px;min-height:0}
+.left{-webkit-flex:1.28;flex:1.28;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;-webkit-justify-content:space-between;justify-content:space-between;min-width:0;padding:0 34px 6px 0}
+.right{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;min-width:0}
+.clock{display:-webkit-flex;display:flex;-webkit-align-items:flex-start;align-items:flex-start;margin-top:4px;height:196px}
+.hm{font-size:184px;line-height:184px;font-weight:200;letter-spacing:-7px;margin-left:-8px}
+.hm .colon{display:inline-block;margin:0 2px;-webkit-transform:translateY(-12px);transform:translateY(-12px);opacity:.85;transition:opacity .4s}
+.sec{font-size:30px;font-weight:300;color:var(--acc);margin:30px 0 0 14px;width:44px;letter-spacing:0}
+.weather{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
+.wicon{width:66px;height:66px;margin-right:18px}
+.wtemp{font-size:62px;font-weight:200;line-height:1;margin-right:20px}
+.wtemp sup{font-size:28px;vertical-align:top;position:relative;top:6px;margin-left:2px;color:var(--fg2)}
+.wtext{font-size:17px;color:var(--fg2);line-height:1.55}
+.wtext b{display:block;color:var(--fg);font-weight:400;font-size:21px}
+.days{display:-webkit-flex;display:flex;margin-top:0;border-top:1px solid var(--line);padding-top:16px}
+.day{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
+.day+.day{border-left:1px solid var(--line);padding-left:18px}
+.day svg{width:30px;height:30px;margin-right:12px;-webkit-flex:none;flex:none}
+.day .dn{font-size:13px;color:var(--fg3);letter-spacing:.08em}
+.day .dt{font-size:18px;font-weight:300}
+.day .dt span{color:var(--fg3)}
+.day .rain{font-size:12px;color:var(--acc)}
+.sun{display:-webkit-flex;display:flex;font-size:15px;color:var(--fg2);-webkit-align-items:center;align-items:center}
+.sun svg{width:22px;height:22px;margin-right:8px}
+.sun .s{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-right:28px}
+.sun b{color:var(--fg);font-weight:400;margin-left:8px;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:22px 24px}
+.ck{position:relative;overflow:hidden}
+.ckh{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:14px;color:var(--fg3);letter-spacing:.12em}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:7px;vertical-align:1px}
+.dot.off{background:#ff6b6b}
+.ckm{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:14px}
+.pot{width:74px;height:74px;margin-right:18px;-webkit-flex:none;flex:none}
+.cks{font-size:38px;font-weight:300;letter-spacing:.02em;line-height:1.15}
+.ckd{font-size:16px;color:var(--fg2);margin-top:4px}
+.meals{display:-webkit-flex;display:flex;margin-top:18px}
+.meal{-webkit-flex:1;flex:1;text-align:center;padding:10px 0 9px;border-radius:16px;border:1px solid var(--line);font-size:15px;color:var(--fg3)}
+.meal+.meal{margin-left:10px}
+.meal small{display:block;font-size:12px;margin-top:3px;letter-spacing:.04em}
+.meal.done{background:var(--acc12);border-color:var(--acc22);color:var(--acc)}
+.meal.res{color:var(--fg2);border-color:var(--acc22)}
+.meal.miss{color:var(--warn);border-color:rgba(255,180,94,.45);background:rgba(255,180,94,.10);-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
+.meal.now{color:var(--fg)}
+@-webkit-keyframes pulse{50%{opacity:.55}}@keyframes pulse{50%{opacity:.55}}
+.ckf{margin-top:14px;font-size:13px;color:var(--fg3);letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acts{margin-top:16px;-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;min-height:0}
+.lbl{font-size:12px;color:var(--fg3);letter-spacing:.14em;margin:0 0 8px 4px}
+.row{display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;margin:0 -5px 10px}
+.btn{margin:0 5px 10px;padding:12px 16px;border-radius:16px;background:var(--card);border:1px solid var(--line);font-size:16px;color:var(--fg);transition:background .2s,transform .15s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.btn:active{-webkit-transform:scale(.96);transform:scale(.96);background:var(--acc22)}
+.btn.on{background:var(--acc22);border-color:var(--acc);color:var(--acc)}
+.btn svg{width:17px;height:17px;vertical-align:-3px;margin-right:6px}
+.tmr{-webkit-flex:1;flex:1;text-align:center;min-width:0}
+.tmr.run{background:var(--acc12);border-color:var(--acc);color:var(--acc)}
+.foot{height:46px;margin-top:14px;border-top:1px solid var(--line);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;font-size:16px;color:var(--fg2)}
+#tick{-webkit-flex:1;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .6s}
+#tick b{color:var(--fg);font-weight:500}
+#tick .t{color:var(--acc);margin-right:10px;font-size:13px;letter-spacing:.12em}
+#conn{font-size:12px;color:var(--fg3);margin-left:18px;white-space:nowrap}
+#gear{width:38px;height:38px;margin-left:10px;opacity:.45;padding:9px}
+#night{position:fixed;left:0;top:0;right:0;bottom:0;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
+#ov{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+#ov.show{display:-webkit-flex;display:flex}
+.panel{width:640px;background:var(--bg2);border:1px solid var(--line);border-radius:28px;padding:28px}
+.panel h3{font-size:20px;font-weight:500;margin-bottom:6px}
+.panel p{font-size:14px;color:var(--fg2);margin-bottom:18px;line-height:1.6}
+.sw{display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;margin:0 -6px}
+.swc{width:136px;margin:0 6px 12px;border-radius:18px;overflow:hidden;border:2px solid transparent}
+.swc.cur{border-color:var(--fg)}
+.swc i{display:block;height:64px}
+.swc span{display:block;padding:8px 10px;font-size:14px;background:rgba(0,0,0,.25);color:#fff}
+#alarm{position:fixed;left:0;top:0;right:0;bottom:0;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;background:var(--bg2)}
+#alarm.show{display:-webkit-flex;display:flex;-webkit-animation:flash 1.2s ease-in-out infinite;animation:flash 1.2s ease-in-out infinite}
+#alarm b{font-size:120px;font-weight:200;color:var(--acc)}
+#alarm span{font-size:22px;color:var(--fg2);margin-top:10px}
+@-webkit-keyframes flash{50%{background:var(--bg1)}}@keyframes flash{50%{background:var(--bg1)}}
+#toast{position:fixed;left:50%;bottom:90px;-webkit-transform:translateX(-50%);transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:12px 22px;border-radius:99px;font-size:16px;opacity:0;transition:opacity .4s;pointer-events:none}
+.steam path{-webkit-animation:steam 2.6s ease-in-out infinite;animation:steam 2.6s ease-in-out infinite}
+.steam path:nth-child(2){-webkit-animation-delay:.8s;animation-delay:.8s}
+.steam path:nth-child(3){-webkit-animation-delay:1.6s;animation-delay:1.6s}
+@-webkit-keyframes steam{0%{opacity:0;-webkit-transform:translateY(6px)}40%{opacity:1}100%{opacity:0;-webkit-transform:translateY(-8px)}}
+@keyframes steam{0%{opacity:0;transform:translateY(6px)}40%{opacity:1}100%{opacity:0;transform:translateY(-8px)}}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="glow"><i class="g1"></i><i class="g2"></i></div>
+<div id="app">
+  <div class="top">
+    <div class="date" id="date"></div>
+    <div class="lunar" id="lunar"></div>
+  </div>
+  <div class="main">
+    <div class="left">
+      <div class="clock"><div class="hm" id="hm">--<span class="colon">:</span>--</div><div class="sec" id="sec"></div></div>
+      <div class="weather" id="weather"></div>
+      <div class="days" id="days"></div>
+      <div class="sun" id="sun"></div>
+    </div>
+    <div class="right">
+      <div class="card ck" id="cooker"></div>
+      <div class="acts" id="acts"></div>
+    </div>
+  </div>
+  <div class="foot"><div id="tick"></div><div id="conn">连接中…</div><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
+</div>
+<div id="night"></div>
+<div id="ov"><div class="panel"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="sw" id="swatches"></div></div></div>
+<div id="alarm"><b id="alarmT"></b><span>点一下关掉</span></div>
+<div id="toast"></div>
+<script>
+(function(){
+var K=(location.search.match(/[?&]k=([^&]+)/)||[])[1]||"";
+var D=null,lastOk=0,wakeUntil=0,timer=null,shiftN=0,tickI=0,tickItems=[];
+var WK=["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+var THEMES={midnight:["午夜蓝","#060a18","#152448","#8fb4ff"],obsidian:["曜石金","#050505","#1c1a17","#d9b65d"],aurora:["极光","#03100f","#0d2a33","#5ee6c1"],dusk:["暮色","#140a16","#3a1d36","#ffb38a"],forest:["深林","#04110b","#113022","#a6e3b8"],ember:["炭火","#120806","#33140c","#ff8a5c"],mist:["晨雾","#eef1f6","#d9e0ea","#2f5bea"]};
+function $(i){return document.getElementById(i)}
+function pad(n){return(n<10?"0":"")+n}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function rgb(h){h=h.replace("#","");return[parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)]}
+function rgba(h,a){var c=rgb(h);return"rgba("+c[0]+","+c[1]+","+c[2]+","+a+")"}
+function lum(h){var c=rgb(h);return(0.299*c[0]+0.587*c[1]+0.114*c[2])/255}
+var curTheme="";
+function applyTheme(t){
+  var key=t.bg1+t.bg2+t.accent+(t.glow?1:0);if(key===curTheme)return;curTheme=key;
+  var light=(lum(t.bg1)+lum(t.bg2))/2>0.6,fg=light?"#141821":"#f3f5fa",r=document.documentElement.style;
+  r.setProperty("--bg1",t.bg1);r.setProperty("--bg2",t.bg2);r.setProperty("--acc",t.accent);r.setProperty("--fg",fg);
+  r.setProperty("--fg2",rgba(fg,light?.66:.62));r.setProperty("--fg3",rgba(fg,light?.45:.36));
+  r.setProperty("--card",light?"rgba(255,255,255,.55)":"rgba(255,255,255,.045)");r.setProperty("--line",light?"rgba(20,24,33,.10)":"rgba(255,255,255,.09)");
+  r.setProperty("--acc12",rgba(t.accent,light?.10:.12));r.setProperty("--acc22",rgba(t.accent,light?.22:.24));
+  r.setProperty("--warn",light?"#c96a00":"#ffb45e");r.setProperty("--ok",light?"#1f9d5b":"#7be0a6");
+  $("glow").style.opacity=t.glow===false?0:(light?.55:.9);
+  document.querySelector('meta[name=apple-mobile-web-app-status-bar-style]').setAttribute("content",light?"default":"black-translucent");
+}
+var I={
+ sun:'<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+ moon:'<path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/>',
+ cloud:'<path d="M7 18.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 18.5z"/>',
+ "sun-cloud":'<path d="M8.6 5.2V3.6M3.9 9.9H2.3M5.2 6.5 4.1 5.4M13 6.5l1.1-1.1"/><path d="M5.6 12.3a3.4 3.4 0 0 1 6.3-3.1"/><path d="M9 20h8.6a3.6 3.6 0 0 0 .4-7.2 5 5 0 0 0-9.7 1.3A3 3 0 0 0 9 20z"/>',
+ fog:'<path d="M7 13.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 13.5z"/><path d="M4 17h16M6 20.5h12"/>',
+ drizzle:'<path d="M7 14.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 14.5z"/><path d="M9 18v1.5M13 18v1.5M17 18v1.5"/>',
+ rain:'<path d="M7 14.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 14.5z"/><path d="M8.5 17.5 7.5 21M12.5 17.5l-1 3.5M16.5 17.5l-1 3.5"/>',
+ snow:'<path d="M7 14.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 14.5z"/><path d="M9 18.5h.01M12 20.5h.01M15 18.5h.01M10.5 22h.01M13.5 22h.01" stroke-width="2.4"/>',
+ storm:'<path d="M7 14.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 14.5z"/><path d="m12.5 15.5-2 3.5h3l-2 3.5"/>',
+ rise:'<path d="M3 18h18M6.3 14.5a5.7 5.7 0 0 1 11.4 0M12 3.5v4M9.5 6 12 3.5 14.5 6"/>',
+ set:'<path d="M3 18h18M6.3 14.5a5.7 5.7 0 0 1 11.4 0M12 3.5v4M9.5 5 12 7.5 14.5 5"/>',
+ speak:'<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+ timer:'<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 1.5M9.5 2.5h5"/>',
+ power:'<path d="M12 3v8M7 6.3a7.5 7.5 0 1 0 10 0"/>'
+};
+function icon(n,c){return'<svg viewBox="0 0 24 24" fill="none" stroke="'+(c||"currentColor")+'" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+(I[n]||I.cloud)+'</svg>'}
+function pot(state){
+  var steam=state==="cook"?'<g class="steam" stroke="var(--acc)" stroke-width="2.2" fill="none" stroke-linecap="round"><path d="M27 18c-3-4 3-6 0-10"/><path d="M37 18c-3-4 3-6 0-10"/><path d="M47 18c-3-4 3-6 0-10"/></g>':"";
+  var c=state==="cook"||state==="warm"?"var(--acc)":(state==="miss"?"var(--warn)":"var(--fg2)");
+  return'<svg class="pot" viewBox="0 0 74 74" fill="none" stroke="'+c+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'+steam+'<path d="M12 30h50"/><path d="M15 30v20a12 12 0 0 0 12 12h20a12 12 0 0 0 12-12V30"/><path d="M8 36h7M59 36h7"/><path d="M31 24h12"/>'+(state==="warm"?'<path d="M30 46h14" stroke-dasharray="2 4"/>':"")+'</svg>';
+}
+function dur(s){if(s==null)return"";var m=Math.floor(s/60);if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小时 "+(m%60)+" 分"}
+function clock(){
+  var n=new Date(),h=n.getHours(),m=n.getMinutes(),s=n.getSeconds();
+  $("hm").innerHTML=pad(h)+'<span class="colon" style="opacity:'+(s%2?0.35:0.85)+'">:</span>'+pad(m);
+  $("sec").textContent=(!D||D.seconds!==false)?pad(s):"";
+  $("date").innerHTML=(D&&D.city?'<b>'+esc(D.city)+'</b>':"")+(n.getMonth()+1)+"月"+n.getDate()+"日　"+WK[n.getDay()];
+  night(n);
+  if(s===0&&n.getMinutes()%3===0){shiftN++;var dx=[0,4,0,-4][shiftN%4],dy=[0,3,-3,0][shiftN%4];$("app").style.transform="translate("+dx+"px,"+dy+"px)";}
+}
+function hm2m(t){var p=String(t).split(":");return(+p[0])*60+(+p[1])}
+function night(n){
+  var o=0;
+  if(D&&D.night&&D.night.on&&Date.now()>wakeUntil){
+    var c=n.getHours()*60+n.getMinutes(),a=hm2m(D.night.from),b=hm2m(D.night.to);
+    var inN=a<b?(c>=a&&c<b):(c>=a||c<b);if(inN)o=1-(+D.night.level||.35);
+  }
+  $("night").style.opacity=o;
+}
+function render(){
+  if(!D)return;applyTheme(D.theme||{bg1:"#060a18",bg2:"#152448",accent:"#8fb4ff"});
+  var L=D.lunar;
+  $("lunar").innerHTML=L?esc(L.year)+"　"+esc(L.text)+(L.jieqi?'<span class="chip">'+esc(L.jieqi)+'</span>':"")+(L.festival?'<span class="chip">'+esc(L.festival)+'</span>':(L.holiday?'<span class="chip">'+esc(L.holiday)+'</span>':"")):"";
+  var W=D.weather;
+  if(W){
+    var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
+    $("weather").innerHTML='<div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div><div class="wtext"><b>'+esc(W.text)+'</b>体感 '+W.feel+'°　湿度 '+W.hum+'%</div>';
+    var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day">'+icon(d.icon,"var(--fg2)")+'<div><div class="dn">'+d.name+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div>'+(d.rain>=30?'<div class="rain">降雨 '+d.rain+'%</div>':'<div class="rain" style="color:var(--fg3)">'+esc(d.text)+'</div>')+'</div></div>'}
+    $("days").innerHTML=h;
+  }else{$("weather").innerHTML='<div class="wtext">天气获取中…</div>';$("days").innerHTML=""}
+  var a=hm2m(D.sun.rise),b=hm2m(D.sun.set),len=b-a;
+  $("sun").innerHTML='<div class="s">'+icon("rise","var(--acc)")+'日出<b>'+D.sun.rise+'</b></div><div class="s">'+icon("set","var(--acc)")+'日落<b>'+D.sun.set+'</b></div><div class="s" style="color:var(--fg3)">'+(len>0?"白昼 "+Math.floor(len/60)+" 小时 "+(len%60)+" 分":"")+'</div>';
+  renderCooker();renderActs();buildTicker();
+}
+function renderCooker(){
+  var C=D.cooker||{},st="idle",big="空闲",sub="",anyMiss=false;
+  var meals=C.meals||[],mh="";
+  for(var i=0;i<meals.length;i++){var m=meals[i],cls="",tip="";
+    if(m.cooked){cls="done";tip="已煮"}else if(m.reserved){cls="res";tip="已预约"}else if(m.stage==="now"){cls="miss";tip="还没煮";anyMiss=true}else if(m.stage==="past"){tip="没煮"}else{tip=String(m.from).substr(0,5)}
+    mh+='<div class="meal '+cls+'">'+esc(m.name)+'<small>'+tip+'</small></div>'}
+  if(C.online===false){big="连不上";sub=C.error?esc(C.error).substr(0,40):"看看电饭锅有没有通电"}
+  else{var s=String(C.state||"");
+    if(/煮|烹|加热/.test(s)&&!/保温/.test(s)){st="cook";big=s;sub=C.since_sec!=null?"已经煮了 "+dur(C.since_sec):""}
+    else if(/保温/.test(s)){st="warm";big="保温中";sub=C.since_sec!=null?"保温了 "+dur(C.since_sec):"饭好了"}
+    else if(/预约/.test(s)){st="res";big="预约中";if(C.done_at){var t=new Date(C.done_at*1000);sub=pad(t.getHours())+":"+pad(t.getMinutes())+" 煮好"}else sub=esc(C.precook||"")}
+    else{big=s&&s!=="未知"?s:"空闲";if(anyMiss){st="miss";sub="到饭点了，还没煮"}}
+  }
+  $("cooker").innerHTML='<div class="ckh"><span>'+esc(C.name||"电饭锅")+'</span><span><i class="dot'+(C.online===false?" off":"")+'"></i>'+(C.online===false?"离线":"在线")+'</span></div><div class="ckm">'+pot(st)+'<div><div class="cks" style="color:'+(st==="miss"?"var(--warn)":(st==="cook"||st==="warm"?"var(--acc)":"var(--fg)"))+'">'+esc(big)+'</div><div class="ckd">'+sub+'</div></div></div>'+(mh?'<div class="meals">'+mh+'</div>':"")+((C.today&&C.today.length)?'<div class="ckf">今天煮过　'+C.today.join(" · ")+'</div>':'<div class="ckf">今天还没煮过</div>');
+}
+var actsKey="";
+function renderActs(){
+  var key=JSON.stringify([D.says,D.timers,D.switches,timer?timer.end:0]);if(key===actsKey)return;actsKey=key;
+  var h="";
+  if(D.switches&&D.switches.length){h+='<div class="lbl">开关</div><div class="row">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
+  if(D.says&&D.says.length){h+='<div class="lbl">让小爱说</div><div class="row">';for(var j=0;j<D.says.length;j++){h+='<div class="btn" data-say="'+esc(D.says[j])+'">'+icon("speak")+esc(D.says[j])+'</div>'}h+='</div>'}
+  if(D.timers&&D.timers.length){h+='<div class="lbl">计时</div><div class="row">';
+    if(timer){h+='<div class="btn tmr run" data-stop="1" id="tmrRun">'+icon("timer")+'<span id="tmrLeft"></span>　点一下取消</div>'}
+    else{for(var k=0;k<D.timers.length;k++){h+='<div class="btn tmr" data-tm="'+D.timers[k]+'">'+D.timers[k]+' 分钟</div>'}}
+    h+='</div>'}
+  $("acts").innerHTML=h;tmrTick();
+}
+function tmrTick(){
+  if(!timer)return;var left=Math.max(0,Math.round((timer.end-Date.now())/1000));
+  var el=$("tmrLeft");if(el)el.textContent=Math.floor(left/60)+":"+pad(left%60);
+  if(left<=0){var mins=timer.min;timer=null;actsKey="";renderActs();$("alarmT").textContent=mins+" 分钟到了";$("alarm").className="show";wakeUntil=Date.now()+120000;act({act:"say",text:"计时"+mins+"分钟到了"})}
+}
+function buildTicker(){
+  var it=[];
+  if(D.message){var ago=D.message_at?Math.max(0,Math.round((Date.now()/1000-D.message_at)/60)):0;it.push('<span class="t">留言</span><b>'+esc(D.message)+'</b>　<span style="color:var(--fg3);font-size:13px">'+(ago<60?ago+" 分钟前":(ago<1440?Math.floor(ago/60)+" 小时前":Math.floor(ago/1440)+" 天前"))+'</span>')}
+  if(D.lunar&&D.lunar.tomorrow)it.push('<span class="t">提醒</span><b>'+esc(D.lunar.tomorrow)+'</b>');
+  if(D.lunar&&D.lunar.next_jieqi)it.push('<span class="t">节气</span>'+esc(D.lunar.next_jieqi));
+  var cd=D.countdowns||[];for(var i=0;i<cd.length&&i<4;i++){it.push('<span class="t">倒数</span>'+(cd[i].days===0?'<b>今天是'+esc(cd[i].name)+'</b>':'距离'+esc(cd[i].name)+'还有 <b>'+cd[i].days+'</b> 天　<span style="color:var(--fg3);font-size:13px">'+cd[i].date+'</span>'))}
+  if(D.weather&&D.weather.days&&D.weather.days[1]&&D.weather.days[1].rain>=50)it.push('<span class="t">天气</span>明天'+esc(D.weather.days[1].text)+'，出门记得带伞');
+  if(!it.length)it.push('<span class="t">家庭看板</span>在路由管家里可以写留言、加倒数日');
+  var k=it.join("|");if(k!==tickItems.join("|")){tickItems=it;tickI=0;$("tick").innerHTML=it[0]}
+}
+setInterval(function(){if(tickItems.length<2)return;var t=$("tick");t.style.opacity=0;setTimeout(function(){tickI=(tickI+1)%tickItems.length;t.innerHTML=tickItems[tickI];t.style.opacity=1},600)},7000);
+function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"?":"&")+"k="+encodeURIComponent(K),true);x.timeout=15000;
+  x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
+  if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
+function load(){req("GET","board/data",null,function(j){if(j&&j.ok){D=j;lastOk=Date.now();render();clock()}conn()})}
+function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())}else c.textContent="连不上路由器，重试中…"}
+function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}
+function act(b,ok){req("POST","board/act",b,function(j,raw){var r=j||raw;if(r&&r.ok){if(ok)toast(ok);setTimeout(load,600)}else toast((r&&r.msg)||"没连上路由器")})}
+document.addEventListener("click",function(e){
+  wakeUntil=Date.now()+30000;night(new Date());
+  var t=e.target;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.id==="gear"||t.id==="ov"||t.id==="alarm")))t=t.parentNode;
+  if(!t||t===document.body)return;
+  if(t.id==="alarm"){t.className="";return}
+  if(t.id==="gear"){showThemes();return}
+  if(t.id==="ov"){t.className="";return}
+  var v;
+  if((v=t.getAttribute("data-say"))){act({act:"say",text:v},"小爱：「"+v+"」");return}
+  if((v=t.getAttribute("data-sw"))){t.className=t.className.indexOf(" on")>=0?"btn":"btn on";act({act:"switch",id:+v});return}
+  if((v=t.getAttribute("data-tm"))){timer={min:+v,end:Date.now()+v*60000};actsKey="";renderActs();toast("开始计时 "+v+" 分钟");return}
+  if(t.getAttribute("data-stop")){timer=null;actsKey="";renderActs();toast("计时取消了");return}
+  if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className="";e.stopPropagation()}
+},false);
+function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
+setInterval(function(){clock();tmrTick()},1000);
+setInterval(load,5000);setInterval(conn,2000);
+clock();load();
+})();
+</script>
+</body>
+</html>
+'''
+# <<< BOARD
 
 
 # ============================================================
@@ -4808,6 +5485,8 @@ ACTIONS = {
     "presence.state": presence_state,
     "presence.person": presence_person,
     "presence.order": presence_order,
+    "board.get": board_get,
+    "board.save": board_save,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
     "presence.device_del": presence_device_del,

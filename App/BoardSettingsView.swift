@@ -1,0 +1,423 @@
+import SwiftUI
+import CoreLocation
+import UIKit
+
+// MARK: - 家庭看板（旧 iPad 用的网页）设置
+
+struct BoardTheme: Decodable, Hashable {
+    var name: String?
+    var bg1: String
+    var bg2: String
+    var accent: String
+}
+
+struct BoardCountdown: Codable, Hashable, Identifiable {
+    var id: String { name + date }
+    var name: String
+    var date: String
+    var yearly: Bool?
+}
+
+struct BoardNight: Codable, Hashable {
+    var on: Bool
+    var from: String
+    var to: String
+    var level: Double
+}
+
+struct BoardCfg: Decodable {
+    var key: String
+    var theme: String
+    var custom: BoardTheme
+    var glow: Bool?
+    var seconds: Bool?
+    var city: String?
+    var lat: Double
+    var lon: Double
+    var message: String?
+    var countdowns: [BoardCountdown]
+    var says: [String]
+    var timers: [Int]
+    var switches: [Int]
+    var night: BoardNight
+}
+
+struct BoardInfo: Decodable {
+    struct V: Decodable, Hashable { var id: Int; var name: String; var type: Int? }
+    var cfg: BoardCfg
+    var themes: [String: BoardTheme]
+    var path: String
+    var port: Int
+    var virtual: [V]?
+}
+
+struct BoardSaveResp: Decodable { var msg: String; var path: String }
+
+extension Color {
+    init(hex: String) {
+        var h = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        if h.count != 6 { h = "000000" }
+        let v = UInt32(h, radix: 16) ?? 0
+        self.init(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
+    }
+
+    var hexString: String {
+        let c = UIColor(self).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func p(_ x: CGFloat) -> Int { max(0, min(255, Int((x * 255).rounded()))) }
+        return String(format: "#%02x%02x%02x", p(r), p(g), p(b))
+    }
+}
+
+struct BoardEntryCard: View {
+    var body: some View {
+        CardSection(title: "家庭看板",
+                    footer: "把旧 iPad 变成客厅看板：大时钟、天气、农历、电饭锅、留言、倒数日、让小爱说话。iPad 用 Safari 打开地址就行。") {
+            NavigationLink {
+                BoardSettingsView()
+            } label: {
+                HStack(spacing: 12) {
+                    GradientIcon(symbol: "rectangle.on.rectangle.angled", colors: (Color(red: 0.55, green: 0.65, blue: 1.0), Color(red: 0.4, green: 0.35, blue: 0.95)), size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("看板设置").foregroundStyle(.primary)
+                        Text("背景颜色、留言、倒数日、按钮、夜间变暗").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+struct BoardSettingsView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var info: BoardInfo?
+    @State private var error: String?
+    @State private var toast: String?
+    @State private var saving = false
+    @State private var preview: WebSite?
+
+    // 草稿
+    @State private var theme = "midnight"
+    @State private var c1 = Color(hex: "#0b0f1a")
+    @State private var c2 = Color(hex: "#1f2940")
+    @State private var ca = Color(hex: "#9ab8ff")
+    @State private var glow = true
+    @State private var seconds = true
+    @State private var city = ""
+    @State private var lat = 22.63
+    @State private var lon = 110.15
+    @State private var addr = ""
+    @State private var geoMsg: String?
+    @State private var message = ""
+    @State private var countdowns: [BoardCountdown] = []
+    @State private var says: [String] = []
+    @State private var timersText = ""
+    @State private var switches: Set<Int> = []
+    @State private var nightOn = true
+    @State private var nightFrom = Date()
+    @State private var nightTo = Date()
+    @State private var nightLevel = 0.35
+    @State private var addCd = false
+    @State private var cdName = ""
+    @State private var cdDate = Date()
+    @State private var cdYearly = false
+    @State private var newSay = ""
+
+    private static let order = ["midnight", "obsidian", "aurora", "dusk", "forest", "ember", "mist"]
+
+    var body: some View {
+        Form {
+            if let error {
+                Section { Text(error).foregroundStyle(Theme.down) }
+            }
+            if let info {
+                addressSection(info)
+                themeSection(info)
+                messageSection
+                countdownSection
+                buttonsSection(info)
+                placeSection
+                nightSection
+                Section {
+                    Button { Task { await save() } } label: {
+                        HStack { Spacer(); if saving { ProgressView() } else { Text("保存").font(.headline) }; Spacer() }
+                    }
+                    .disabled(saving)
+                } footer: { Text("保存后 iPad 上几秒内自动更新，不用刷新。") }
+            } else if error == nil {
+                Section { HStack { ProgressView(); Text("读取中…").foregroundStyle(.secondary) } }
+            }
+        }
+        .glassList()
+        .navigationTitle("家庭看板")
+        .navigationBarTitleDisplayMode(.inline)
+        .toast($toast)
+        .task { await load() }
+        .refreshable { await load() }
+        .fullScreenCover(item: $preview) { site in
+            NavigationStack { WebConsoleView(site: site) }.preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $addCd) { countdownSheet }
+    }
+
+    // MARK: 地址
+
+    private func url(_ info: BoardInfo) -> String {
+        let host = api.settings.lanHost.trimmingCharacters(in: .whitespaces)
+        return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)\(info.path)"
+    }
+
+    private func addressSection(_ info: BoardInfo) -> some View {
+        Section {
+            Text(url(info)).font(.body.monospaced()).textSelection(.enabled)
+            Button { UIPasteboard.general.string = url(info); toast = "地址已复制" } label: { Label("复制地址", systemImage: "doc.on.doc") }
+            Button { preview = WebSite(name: "家庭看板", sub: url(info), url: url(info), symbol: "rectangle.on.rectangle.angled") } label: {
+                Label("在手机上预览", systemImage: "eye")
+            }
+            Button(role: .destructive) { Task { await save(extra: ["new_key": true]) } } label: { Label("换一个口令", systemImage: "key") }
+        } header: { Text("iPad 上打开这个地址") } footer: {
+            Text("""
+            iPad 设置：
+            1. Safari 打开上面的地址 → 分享 →「添加到主屏幕」，以后从桌面打开就是全屏的。
+            2. 设置 → 显示与亮度 → 自动锁定 →「永不」。
+            3. 设置 → 通用 → 辅助功能 →「引导式访问」打开，在看板上连按三下电源键锁定在这个页面。
+            只在家里 Wi-Fi 下能打开。口令防止家里别的设备乱点，换了口令要在 iPad 上重新打开新地址。
+            """)
+        }
+    }
+
+    // MARK: 主题
+
+    private func themeSection(_ info: BoardInfo) -> some View {
+        Section {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
+                ForEach(Self.order, id: \.self) { k in
+                    if let t = info.themes[k] { swatch(k, name: t.name ?? k, bg1: Color(hex: t.bg1), bg2: Color(hex: t.bg2), acc: Color(hex: t.accent)) }
+                }
+                swatch("custom", name: "自定义", bg1: c1, bg2: c2, acc: ca)
+            }
+            .padding(.vertical, 6)
+            if theme == "custom" {
+                ColorPicker("背景（左上）", selection: $c1, supportsOpacity: false)
+                ColorPicker("背景（右下）", selection: $c2, supportsOpacity: false)
+                ColorPicker("点缀色（秒、图标、按钮）", selection: $ca, supportsOpacity: false)
+            }
+            Toggle("背景缓慢流动的光晕", isOn: $glow)
+            Toggle("时钟显示秒", isOn: $seconds)
+        } header: { Text("背景和配色") } footer: {
+            Text("背景是两种颜色的渐变，点缀色用在秒数、天气图标和按下的按钮上。选浅色背景时文字会自动变成深色。iPad 上点右下角「···」也能直接换。")
+        }
+    }
+
+    private func swatch(_ key: String, name: String, bg1: Color, bg2: Color, acc: Color) -> some View {
+        Button { withAnimation { theme = key } } label: {
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottomTrailing) {
+                    LinearGradient(colors: [bg1, bg2], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Circle().fill(acc).frame(width: 14, height: 14).padding(8)
+                }
+                .frame(height: 52)
+                Text(name).font(.caption).foregroundStyle(.primary).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity).background(Color.black.opacity(0.25))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme == key ? Color.white : Color.white.opacity(0.1), lineWidth: theme == key ? 2 : 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 留言
+
+    private var messageSection: some View {
+        Section {
+            TextField("例如：晚上不回来吃饭", text: $message, axis: .vertical).lineLimit(1...3)
+            if !message.isEmpty {
+                Button("清掉留言", role: .destructive) { message = ""; Task { await save(extra: ["message": ""]) } }
+            }
+        } header: { Text("留言板") } footer: { Text("显示在看板最下面，最多 120 个字。") }
+    }
+
+    // MARK: 倒数日
+
+    private var countdownSection: some View {
+        Section {
+            ForEach(countdowns) { c in
+                HStack {
+                    Text(c.name)
+                    Spacer()
+                    Text(c.date + ((c.yearly ?? false) ? " · 每年" : "")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onDelete { countdowns.remove(atOffsets: $0) }
+            Button { cdName = ""; cdDate = Date(); cdYearly = false; addCd = true } label: { Label("加一个倒数日", systemImage: "plus") }
+        } header: { Text("倒数日") } footer: { Text("生日、纪念日勾「每年」。左滑删除。最近的几个会在看板底部轮流显示。") }
+    }
+
+    private var countdownSheet: some View {
+        NavigationStack {
+            Form {
+                TextField("名字，例如：春节、周周生日", text: $cdName)
+                DatePicker("日期", selection: $cdDate, displayedComponents: .date)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                Toggle("每年重复", isOn: $cdYearly)
+            }
+            .navigationTitle("倒数日")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { addCd = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("添加") {
+                        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+                        countdowns.append(BoardCountdown(name: cdName.trimmingCharacters(in: .whitespaces), date: f.string(from: cdDate), yearly: cdYearly))
+                        addCd = false
+                    }
+                    .disabled(cdName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    // MARK: 按钮
+
+    private func buttonsSection(_ info: BoardInfo) -> some View {
+        Group {
+            Section {
+                ForEach(says.indices, id: \.self) { i in
+                    TextField("一句话", text: Binding(get: { i < says.count ? says[i] : "" }, set: { if i < says.count { says[i] = $0 } }))
+                }
+                .onDelete { says.remove(atOffsets: $0) }
+                if says.count < 8 {
+                    HStack {
+                        TextField("加一句，例如：吃饭了", text: $newSay)
+                        Button("添加") { let t = newSay.trimmingCharacters(in: .whitespaces); if !t.isEmpty { says.append(t); newSay = "" } }
+                            .disabled(newSay.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            } header: { Text("让小爱说（按钮）") } footer: { Text("点一下家里的小爱音箱就念出来。左滑删除，最多 8 个。") }
+
+            Section {
+                TextField("5, 10, 20", text: $timersText).keyboardType(.numbersAndPunctuation)
+            } header: { Text("计时按钮（分钟）") } footer: { Text("用逗号隔开，最多 4 个。时间到了看板闪烁，小爱也会提醒。") }
+
+            Section {
+                let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
+                if vs.isEmpty {
+                    Text("还没有虚拟开关（在家 → 进阶 → 虚拟设备里建「开关」「插座」或「灯」）").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(vs, id: \.self) { v in
+                    Toggle(v.name, isOn: Binding(get: { switches.contains(v.id) }, set: { on in
+                        if on { if switches.count < 6 { switches.insert(v.id) } } else { switches.remove(v.id) }
+                    }))
+                }
+            } header: { Text("开关按钮") } footer: { Text("选几个虚拟开关放到看板上，点一下就开 / 关。最多 6 个。") }
+        }
+    }
+
+    // MARK: 位置（天气、日出日落）
+
+    private var placeSection: some View {
+        Section {
+            TextField("城市名（显示在左上角）", text: $city)
+            HStack {
+                TextField("输入地址查位置，例如：玉林市玉州区", text: $addr)
+                    .submitLabel(.search).onSubmit { Task { await geocode() } }
+                Button("查找") { Task { await geocode() } }.disabled(addr.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let geoMsg { Text(geoMsg).font(.caption).foregroundStyle(.secondary) }
+            LabeledContent("经纬度", value: String(format: "%.2f, %.2f", lat, lon))
+        } header: { Text("天气和日出日落的位置") } footer: { Text("默认玉林。天气每 20 分钟更新一次。") }
+    }
+
+    private func geocode() async {
+        let q = addr.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        do {
+            let marks = try await CLGeocoder().geocodeAddressString(q)
+            guard let m = marks.first, let loc = m.location else { geoMsg = "没找到这个地址"; return }
+            lat = loc.coordinate.latitude; lon = loc.coordinate.longitude
+            if let l = m.locality { city = l.replacingOccurrences(of: "市", with: "") }
+            geoMsg = "找到了，点下面「保存」生效"
+        } catch { geoMsg = "没找到，换个写法试试（比如加上省、市）" }
+    }
+
+    // MARK: 夜间
+
+    private var nightSection: some View {
+        Section {
+            Toggle("晚上自动变暗", isOn: $nightOn)
+            if nightOn {
+                DatePicker("从", selection: $nightFrom, displayedComponents: .hourAndMinute)
+                DatePicker("到", selection: $nightTo, displayedComponents: .hourAndMinute)
+                VStack(alignment: .leading) {
+                    Text("变暗后亮度 \(Int(nightLevel * 100))%").font(.subheadline)
+                    Slider(value: $nightLevel, in: 0.05...0.9, step: 0.05)
+                }
+            }
+        } header: { Text("夜间") } footer: { Text("变暗时点一下屏幕会亮 30 秒。iPad 本身的亮度也建议调低一点。") }
+    }
+
+    // MARK: 读写
+
+    private func hm(_ s: String) -> Date {
+        let p = s.split(separator: ":").compactMap { Int($0) }
+        return Calendar.current.date(bySettingHour: p.first ?? 0, minute: p.count > 1 ? p[1] : 0, second: 0, of: Date()) ?? Date()
+    }
+
+    private func hmStr(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private func load() async {
+        do {
+            let i = try await api.get("board.get", as: BoardInfo.self)
+            let c = i.cfg
+            theme = c.theme
+            c1 = Color(hex: c.custom.bg1); c2 = Color(hex: c.custom.bg2); ca = Color(hex: c.custom.accent)
+            glow = c.glow ?? true; seconds = c.seconds ?? true
+            city = c.city ?? ""; lat = c.lat; lon = c.lon
+            message = c.message ?? ""
+            countdowns = c.countdowns
+            says = c.says
+            timersText = c.timers.map(String.init).joined(separator: ", ")
+            switches = Set(c.switches)
+            nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
+            info = i
+            error = nil
+        } catch {
+            self.error = error.localizedDescription + "\n路由器端要 4.6 以上（连一次家里 Wi-Fi 会自动更新）。"
+        }
+    }
+
+    private func save(extra: [String: Any] = [:]) async {
+        saving = true
+        defer { saving = false }
+        var d: [String: Any] = [
+            "theme": theme,
+            "custom": ["bg1": c1.hexString, "bg2": c2.hexString, "accent": ca.hexString],
+            "glow": glow, "seconds": seconds,
+            "city": city, "lat": lat, "lon": lon,
+            "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
+            "says": says.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
+            "timers": timersText.split(whereSeparator: { ",， ".contains($0) }).compactMap { Int($0) },
+            "switches": Array(switches),
+            "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
+        ]
+        if message != (info?.cfg.message ?? "") { d["message"] = message }
+        for (k, v) in extra { d[k] = v }
+        do {
+            let r = try await api.get("board.save", d, as: BoardSaveResp.self)
+            toast = r.msg
+            await load()
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+}
