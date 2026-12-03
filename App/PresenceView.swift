@@ -1164,6 +1164,7 @@ struct PresenceOrderSheet: View {
     @State private var devs: [Int: [PresenceState.Device]]
     @State private var saving = false
     @State private var error: String?
+    @State private var showFW = false
     private let fw: String
 
     init(st: PresenceState, done: @escaping (String) -> Void) {
@@ -1178,14 +1179,6 @@ struct PresenceOrderSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if BundledFirmware.newer("1.4.1", than: fw) {
-                    Section {
-                        NavigationLink { PresenceFirmwareView() } label: {
-                            Label("板子上的程序是 v\(fw)，调整顺序要 v1.4.1，点这里升级（约 1 分钟）", systemImage: "arrow.up.circle.fill")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
                 Section {
                     ForEach(people) { p in
                         Label(p.name, systemImage: "person.fill")
@@ -1209,6 +1202,27 @@ struct PresenceOrderSheet: View {
             }
             .environment(\.editMode, .constant(.active))
             .glassList()
+            .safeAreaInset(edge: .top) {
+                // 放在列表外面：列表处于拖动排序状态时，里面的行点不动
+                if BundledFirmware.newer("1.4.1", than: fw) {
+                    Button { showFW = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.up.circle.fill")
+                            Text("板子上的程序是 v\(fw)，调整顺序要 v1.4.1，点这里升级（约 1 分钟）").multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .padding(14)
+                        .glassCard(18)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                }
+            }
+            .navigationDestination(isPresented: $showFW) { PresenceFirmwareView() }
             .navigationTitle("调整顺序")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
