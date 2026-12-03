@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.9"
+VERSION = "5.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3361,9 +3361,14 @@ _WMO = {0: ("晴", "sun"), 1: ("晴间多云", "sun-cloud"), 2: ("多云", "sun-
         86: ("阵雪", "snow"), 95: ("雷阵雨", "storm"), 96: ("雷阵雨伴冰雹", "storm"), 99: ("雷阵雨伴冰雹", "storm")}
 
 
+BOARD_WEATHER_FILE = os.path.join(BASE_DIR, "board_weather.json")
+
+
 def _board_weather(c):
     now = time.time()
-    if _board_cache["weather"] and now - _board_cache["weather_at"] < 1200:
+    if _board_cache["weather"] is None:
+        _board_cache["weather"] = _read_json(BOARD_WEATHER_FILE, None)   # 重启后先用上次的,不显示「获取中」
+    if _board_cache["weather"] and _board_cache["weather_at"] and now - _board_cache["weather_at"] < 1200:
         return _board_cache["weather"]
     if now - _board_cache["weather_at"] < 120 and _board_cache["weather_err"]:
         return _board_cache["weather"]           # 刚失败过,两分钟内不重试
@@ -3391,6 +3396,10 @@ def _board_weather(c):
                               "text": _WMO.get(dc, ("", "cloud"))[0], "icon": _WMO.get(dc, ("", "cloud"))[1]})
         w["at"] = datetime.now().strftime("%H:%M")
         _board_cache["weather"], _board_cache["weather_err"] = w, ""
+        try:
+            _write_json(BOARD_WEATHER_FILE, w)
+        except Exception:
+            pass
     except Exception as e:
         _board_cache["weather_err"] = str(e)[:80]
         log(f"看板天气获取失败: {e}")
@@ -3720,26 +3729,27 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 @keyframes drift1{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(14vw,10vh,0) scale(1.18)}}
 @-webkit-keyframes drift2{from{-webkit-transform:translate3d(0,0,0) scale(1.1)}to{-webkit-transform:translate3d(-12vw,-8vh,0) scale(.92)}}
 @keyframes drift2{from{transform:translate3d(0,0,0) scale(1.1)}to{transform:translate3d(-12vw,-8vh,0) scale(.92)}}
-#app{position:absolute;left:0;top:0;padding:34px 44px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
-.top{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;height:28px}
-.date{font-size:17px;letter-spacing:.06em;color:var(--fg2);font-weight:400}
-.date b{color:var(--fg);font-weight:500;margin-right:10px}
-.lunar{font-size:15px;color:var(--fg2);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
-.chip{display:inline-block;margin-left:10px;padding:4px 11px;border-radius:99px;font-size:13px;color:var(--acc);background:var(--acc12);border:1px solid var(--acc22);letter-spacing:.04em}
-.main{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;margin-top:6px;min-height:0}
-.left{-webkit-flex:1.28;flex:1.28;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;-webkit-justify-content:space-between;justify-content:space-between;min-width:0;padding:0 34px 6px 0}
+#app{position:absolute;left:0;top:0;padding:30px 40px 24px 46px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
+.main{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;min-height:0}
+.left{-webkit-flex:1.45;flex:1.45;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;min-width:0;padding-right:36px}
 .right{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;min-width:0}
-.clock{display:-webkit-flex;display:flex;-webkit-align-items:flex-start;align-items:flex-start;margin-top:4px;height:196px}
-.hm{font-size:184px;line-height:184px;font-weight:200;letter-spacing:-7px;margin-left:-8px}
-.hm .colon{display:inline-block;margin:0 2px;-webkit-transform:translateY(-12px);transform:translateY(-12px);opacity:.85;transition:opacity .4s}
-.sec{font-size:30px;font-weight:300;color:var(--acc);margin:30px 0 0 14px;width:44px;letter-spacing:0}
+.date{font-size:19px;letter-spacing:.05em;color:var(--fg2);white-space:nowrap;overflow:hidden}
+.date b{color:var(--fg);font-weight:500;margin-right:12px}
+#lunar{margin-left:14px;color:var(--fg3)}
+.chip{display:inline-block;margin-left:10px;padding:3px 11px;border-radius:99px;font-size:13px;color:var(--acc);background:var(--acc12);border:1px solid var(--acc22);letter-spacing:.04em;vertical-align:2px}
+.clock{position:relative;-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;min-height:0}
+.hm{font-size:240px;line-height:1;font-weight:200;letter-spacing:-.045em;margin-left:-.06em;white-space:nowrap}
+.hm .colon{display:inline-block;margin:0 .01em;-webkit-transform:translateY(-.07em);transform:translateY(-.07em);transition:opacity .4s}
+.cw{display:-webkit-flex;display:flex;-webkit-align-items:flex-start;align-items:flex-start}
+.sec{font-size:34px;font-weight:300;color:var(--acc);margin-left:14px;letter-spacing:0}
+.wx{border-top:1px solid var(--line);padding-top:20px}
 .weather{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
-.wicon{width:66px;height:66px;margin-right:18px}
-.wtemp{font-size:62px;font-weight:200;line-height:1;margin-right:20px}
-.wtemp sup{font-size:28px;vertical-align:top;position:relative;top:6px;margin-left:2px;color:var(--fg2)}
-.wtext{font-size:17px;color:var(--fg2);line-height:1.55}
+.wicon{width:58px;height:58px;margin-right:16px}
+.wtemp{font-size:58px;font-weight:200;line-height:1;margin-right:18px}
+.wtemp sup{font-size:26px;vertical-align:top;position:relative;top:6px;margin-left:2px;color:var(--fg2)}
+.wtext{font-size:16px;color:var(--fg2);line-height:1.55}
 .wtext b{display:block;color:var(--fg);font-weight:400;font-size:21px}
-.days{display:-webkit-flex;display:flex;margin-top:0;border-top:1px solid var(--line);padding-top:16px}
+.days{display:-webkit-flex;display:flex;margin-top:18px}
 .day{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
 .day+.day{border-left:1px solid var(--line);padding-left:18px}
 .day svg{width:30px;height:30px;margin-right:12px;-webkit-flex:none;flex:none}
@@ -3747,10 +3757,12 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .day .dt{font-size:18px;font-weight:300}
 .day .dt span{color:var(--fg3)}
 .day .rain{font-size:12px;color:var(--acc)}
-.sun{display:-webkit-flex;display:flex;font-size:15px;color:var(--fg2);-webkit-align-items:center;align-items:center}
-.sun svg{width:22px;height:22px;margin-right:8px}
-.sun .s{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-right:28px}
-.sun b{color:var(--fg);font-weight:400;margin-left:8px;font-size:17px}
+.note{font-size:16px;color:var(--fg2);margin-top:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note:empty{display:none}
+.note .t{color:var(--acc);margin-right:10px;font-size:13px;letter-spacing:.12em}
+.note b{color:var(--fg);font-weight:500}
+.stat{margin-top:auto;padding-top:10px;text-align:right;font-size:12px;color:var(--fg3);display:-webkit-flex;display:flex;-webkit-justify-content:flex-end;justify-content:flex-end;-webkit-align-items:center;align-items:center}
+#gear{width:34px;height:34px;margin-left:6px;opacity:.5;padding:8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:22px 24px}
 .ck{position:relative;overflow:hidden}
 .ckh{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:14px;color:var(--fg3);letter-spacing:.12em}
@@ -3793,12 +3805,6 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .big .pm{display:-webkit-flex;display:flex;-webkit-justify-content:center;justify-content:center;margin-top:10px}
 .big .pm .btn{margin:0 6px;padding:10px 22px;font-size:22px}
 .go{display:block;text-align:center;font-size:20px;padding:16px;border-radius:18px;background:var(--acc);color:var(--bg1);margin-top:6px}
-.foot{height:46px;margin-top:14px;border-top:1px solid var(--line);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;font-size:16px;color:var(--fg2)}
-#tick{-webkit-flex:1;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .6s}
-#tick b{color:var(--fg);font-weight:500}
-#tick .t{color:var(--acc);margin-right:10px;font-size:13px;letter-spacing:.12em}
-#conn{font-size:12px;color:var(--fg3);margin-left:18px;white-space:nowrap}
-#gear{width:38px;height:38px;margin-left:10px;opacity:.45;padding:9px}
 #night{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #ov{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
 #ov.show{display:-webkit-flex;display:flex}
@@ -3827,23 +3833,22 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 <div id="bg"></div>
 <div id="glow"><i class="g1"></i><i class="g2"></i></div>
 <div id="app">
-  <div class="top">
-    <div class="date" id="date"></div>
-    <div class="lunar" id="lunar"></div>
-  </div>
   <div class="main">
-    <div class="left">
-      <div class="clock"><div class="hm" id="hm">--<span class="colon">:</span>--</div><div class="sec" id="sec"></div></div>
-      <div class="weather" id="weather"></div>
-      <div class="days" id="days"></div>
-      <div class="sun" id="sun"></div>
+    <div class="left" id="left">
+      <div class="date"><span id="date"></span><span id="lunar"></span></div>
+      <div class="clock" id="clockBox"><div class="cw"><div class="hm" id="hm">--<span class="colon">:</span>--</div><div class="sec" id="sec"></div></div></div>
+      <div class="wx">
+        <div class="weather" id="weather"></div>
+        <div class="days" id="days"></div>
+      </div>
+      <div class="note" id="note"></div>
     </div>
     <div class="right">
       <div class="card ck" id="cooker"></div>
       <div class="acts" id="acts"></div>
+      <div class="stat"><span id="conn">连接中…</span><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
     </div>
   </div>
-  <div class="foot"><div id="tick"></div><div id="conn">连接中…</div><svg id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></div>
 </div>
 <div id="night"></div>
 <div id="ov"><div class="panel" data-keep="1"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="sw" id="swatches"></div></div></div>
@@ -3902,6 +3907,7 @@ function clock(){
   $("hm").innerHTML=pad(h)+'<span class="colon" style="opacity:'+(s%2?0.35:0.85)+'">:</span>'+pad(m);
   $("sec").textContent=(!D||D.seconds!==false)?pad(s):"";
   $("date").innerHTML=(D&&D.city?'<b>'+esc(D.city)+'</b>':"")+(n.getMonth()+1)+"月"+n.getDate()+"日　"+WK[n.getDay()];
+  if(s===0||!clockFitted)fitClock();
   night(n);
   if(s===0&&n.getMinutes()%3===0){shiftN++;var dx=[0,4,0,-4][shiftN%4],dy=[0,3,-3,0][shiftN%4];$("app").style.transform="translate("+dx+"px,"+dy+"px)";}
 }
@@ -3917,7 +3923,7 @@ function night(n){
 function render(){
   if(!D)return;applyTheme(D.theme||{bg1:"#060a18",bg2:"#152448",accent:"#8fb4ff"});
   var L=D.lunar;
-  $("lunar").innerHTML=L?esc(L.year)+"　"+esc(L.text)+(L.jieqi?'<span class="chip">'+esc(L.jieqi)+'</span>':"")+(L.festival?'<span class="chip">'+esc(L.festival)+'</span>':(L.holiday?'<span class="chip">'+esc(L.holiday)+'</span>':"")):"";
+  $("lunar").innerHTML=L?esc(L.text)+(L.jieqi?'<span class="chip">'+esc(L.jieqi)+'</span>':"")+(L.festival?'<span class="chip">'+esc(L.festival)+'</span>':(L.holiday?'<span class="chip">'+esc(L.holiday)+'</span>':"")):"";
   var W=D.weather;
   if(W){
     var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
@@ -3925,8 +3931,6 @@ function render(){
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day">'+icon(d.icon,"var(--fg2)")+'<div><div class="dn">'+d.name+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div>'+(d.rain>=30?'<div class="rain">降雨 '+d.rain+'%</div>':'<div class="rain" style="color:var(--fg3)">'+esc(d.text)+'</div>')+'</div></div>'}
     $("days").innerHTML=h;
   }else{$("weather").innerHTML='<div class="wtext">天气获取中…</div>';$("days").innerHTML=""}
-  var a=hm2m(D.sun.rise),b=hm2m(D.sun.set),len=b-a;
-  $("sun").innerHTML='<div class="s">'+icon("rise","var(--acc)")+'日出<b>'+D.sun.rise+'</b></div><div class="s">'+icon("set","var(--acc)")+'日落<b>'+D.sun.set+'</b></div><div class="s" style="color:var(--fg3)">'+(len>0?"白昼 "+Math.floor(len/60)+" 小时 "+(len%60)+" 分":"")+'</div>';
   renderCooker();renderActs();buildTicker();
 }
 function renderCooker(){
@@ -3971,15 +3975,19 @@ function tmrTick(){
 function showCustom(){$("cH").textContent=cH;$("cM").textContent=pad(cM);$("ov2").style.display="-webkit-flex";$("ov2").style.display="flex"}
 function buildTicker(){
   var it=[];
-  if(D.message){var ago=D.message_at?Math.max(0,Math.round((Date.now()/1000-D.message_at)/60)):0;it.push('<span class="t">留言</span><b>'+esc(D.message)+'</b>　<span style="color:var(--fg3);font-size:13px">'+(ago<60?ago+" 分钟前":(ago<1440?Math.floor(ago/60)+" 小时前":Math.floor(ago/1440)+" 天前"))+'</span>')}
+  if(D.message){it.push('<span class="t">留言</span><b>'+esc(D.message)+'</b>')}
+  var cd=D.countdowns||[];if(cd.length){it.push('<span class="t">倒数</span>'+(cd[0].days===0?'<b>今天是'+esc(cd[0].name)+'</b>':esc(cd[0].name)+'还有 <b>'+cd[0].days+'</b> 天'))}
   if(D.lunar&&D.lunar.tomorrow)it.push('<span class="t">提醒</span><b>'+esc(D.lunar.tomorrow)+'</b>');
-  if(D.lunar&&D.lunar.next_jieqi)it.push('<span class="t">节气</span>'+esc(D.lunar.next_jieqi));
-  var cd=D.countdowns||[];for(var i=0;i<cd.length&&i<4;i++){it.push('<span class="t">倒数</span>'+(cd[i].days===0?'<b>今天是'+esc(cd[i].name)+'</b>':'距离'+esc(cd[i].name)+'还有 <b>'+cd[i].days+'</b> 天　<span style="color:var(--fg3);font-size:13px">'+cd[i].date+'</span>'))}
-  if(D.weather&&D.weather.days&&D.weather.days[1]&&D.weather.days[1].rain>=50)it.push('<span class="t">天气</span>明天'+esc(D.weather.days[1].text)+'，出门记得带伞');
-  if(!it.length)it.push('<span class="t">家庭看板</span>在路由管家里可以写留言、加倒数日');
-  var k=it.join("|");if(k!==tickItems.join("|")){tickItems=it;tickI=0;$("tick").innerHTML=it[0]}
+  $("note").innerHTML=it.join('<span style="display:inline-block;width:28px"></span>');
 }
-setInterval(function(){if(tickItems.length<2)return;var t=$("tick");t.style.opacity=0;setTimeout(function(){tickI=(tickI+1)%tickItems.length;t.innerHTML=tickItems[tickI];t.style.opacity=1},600)},7000);
+var clockFitted=false;
+function fitClock(){
+  var box=$("clockBox"),hm=$("hm"),sec=$("sec");if(!box||!hm)return;
+  var avail=box.clientWidth-(sec.textContent?80:0),hAvail=box.clientHeight;if(avail<100)return;
+  hm.style.fontSize="200px";var w=hm.scrollWidth||hm.offsetWidth;if(!w)return;
+  var fs=Math.floor(200*avail/w);fs=Math.min(fs,Math.floor(hAvail*0.98),330);hm.style.fontSize=fs+"px";
+  sec.style.fontSize=Math.round(fs*0.15)+"px";sec.style.marginTop=Math.round(fs*0.13)+"px";clockFitted=true;
+}
 function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"?":"&")+"k="+encodeURIComponent(K),true);x.timeout=15000;
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
@@ -4017,7 +4025,7 @@ function handle(t){
   if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className=""}
 }
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
-function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px"}
+function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px";clockFitted=false;fitClock()}
 window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});fit();setTimeout(fit,500);
 setInterval(function(){clock();tmrTick()},1000);
 setInterval(load,10000);setInterval(poll,1500);setInterval(conn,2000);

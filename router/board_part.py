@@ -137,9 +137,14 @@ _WMO = {0: ("晴", "sun"), 1: ("晴间多云", "sun-cloud"), 2: ("多云", "sun-
         86: ("阵雪", "snow"), 95: ("雷阵雨", "storm"), 96: ("雷阵雨伴冰雹", "storm"), 99: ("雷阵雨伴冰雹", "storm")}
 
 
+BOARD_WEATHER_FILE = os.path.join(BASE_DIR, "board_weather.json")
+
+
 def _board_weather(c):
     now = time.time()
-    if _board_cache["weather"] and now - _board_cache["weather_at"] < 1200:
+    if _board_cache["weather"] is None:
+        _board_cache["weather"] = _read_json(BOARD_WEATHER_FILE, None)   # 重启后先用上次的,不显示「获取中」
+    if _board_cache["weather"] and _board_cache["weather_at"] and now - _board_cache["weather_at"] < 1200:
         return _board_cache["weather"]
     if now - _board_cache["weather_at"] < 120 and _board_cache["weather_err"]:
         return _board_cache["weather"]           # 刚失败过,两分钟内不重试
@@ -167,6 +172,10 @@ def _board_weather(c):
                               "text": _WMO.get(dc, ("", "cloud"))[0], "icon": _WMO.get(dc, ("", "cloud"))[1]})
         w["at"] = datetime.now().strftime("%H:%M")
         _board_cache["weather"], _board_cache["weather_err"] = w, ""
+        try:
+            _write_json(BOARD_WEATHER_FILE, w)
+        except Exception:
+            pass
     except Exception as e:
         _board_cache["weather_err"] = str(e)[:80]
         log(f"看板天气获取失败: {e}")
