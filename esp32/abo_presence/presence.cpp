@@ -13,6 +13,11 @@ bool          hkSensor[256];
 static uint8_t  zoneCand[256];        // 候选区域（还没待满 zoneHold 秒）
 static uint32_t zoneCandMs[256];
 static uint32_t sensPendMs[256];      // 自定义传感器：条件变化开始的时间，0 = 没在等
+static bool     sensStable[256];      // 条件去抖后的状态
+static bool     sensSeen[256];        // 已经取过一次初始状态
+static uint32_t pulseEnd[256];        // 「触发一下」到什么时候结束，0 = 没在触发
+
+void sensorReset(uint8_t id) { sensSeen[id] = false; sensPendMs[id] = 0; pulseEnd[id] = 0; }
 
 static uint32_t bootMs   = 0;
 static uint32_t lastEval = 0;
@@ -141,17 +146,47 @@ bool sensorRaw(const VSensor& s) {
 }
 
 static void sensorsLoop(uint32_t now) {
+  // 刚开机时各种状态还在恢复（设备还没扫到、成员在家状态在恢复），这段时间的变化不算「触发一下」
+  bool quiet = (now - bootMs) < (awayMs() + 15000UL);
   for (auto& s : cfg.sensors) {
+    uint8_t id = s.id;
     bool raw = sensorRaw(s);
-    bool cur = hkSensor[s.id];
-    if (raw == cur) { sensPendMs[s.id] = 0; continue; }
-    if (!sensPendMs[s.id]) sensPendMs[s.id] = now | 1;
-    uint32_t wait = (uint32_t)(raw ? s.onDelay : s.offDelay) * 1000UL;
-    if ((int32_t)(now - sensPendMs[s.id]) >= (int32_t)wait) {
-      hkSensor[s.id] = raw;
-      sensPendMs[s.id] = 0;
-      Serial.printf("[传感器] %s → %s\n", s.name.c_str(), raw ? "触发" : "恢复");
-      mqttPublishSensor(s.id);
+    bool edge = false;
+    if (!sensSeen[id]) {
+      sensSeen[id] = true;
+      sensStable[id] = raw;
+      sensPendMs[id] = 0;
+    } else if (raw == sensStable[id]) {
+      sensPendMs[id] = 0;
+    } else {
+      if (!sensPendMs[id]) sensPendMs[id] = now | 1;
+      uint32_t wait = (uint32_t)(raw ? s.onDelay : s.offDelay) * 1000UL;
+      if ((int32_t)(now - sensPendMs[id]) >= (int32_t)wait) {
+        sensStable[id] = raw;
+        sensPendMs[id] = 0;
+        edge = true;
+      }
+    }
+    bool out;
+    if (s.trig == 0) {
+      out = sensStable[id];
+    } else {
+      bool st = sensStable[id];
+      if (edge && !quiet && (s.trig == 3 || (s.trig == 1 && st) || (s.trig == 2 && !st))) {
+        pulseEnd[id] = (now + (uint32_t)s.pulse * 1000UL) | 1;
+        if (hkSensor[id]) {                       // 上一下还没结束又来一下：先灭再亮，家庭 App 才认作新的一次
+          hkSensor[id] = false;
+          mqttPublishSensor(id);
+          continue;
+        }
+      }
+      if (pulseEnd[id] && (int32_t)(now - pulseEnd[id]) >= 0) pulseEnd[id] = 0;
+      out = pulseEnd[id] != 0;
+    }
+    if (out != hkSensor[id]) {
+      hkSensor[id] = out;
+      Serial.printf("[传感器] %s → %s\n", s.name.c_str(), out ? "触发" : "恢复");
+      mqttPublishSensor(id);
     }
   }
 }

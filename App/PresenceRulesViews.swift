@@ -290,7 +290,7 @@ struct PresenceSensorsView: View {
             LazyVStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("自己定传感器", systemImage: "info.circle.fill").font(.subheadline.weight(.semibold))
-                    Text("把几个条件组合起来，满足时传感器就「已触发」。每个自定义传感器在家庭 App 里都是一个人体传感器，可以拿来做自动化。例如「手表不在家 + 手机在家 → 出门运动」，「周周的手机在厕所 → 厕所有人」。")
+                    Text("把几个条件组合起来，满足时传感器就「已触发」，在家庭 App 里是人体传感器。例如「手表不在家 + 手机在家 → 出门运动」，「周周的手机在厕所 → 厕所有人」。\n也可以设成「变化时触发一下」：例如「无人 → 有人」「有人 → 无人」「阿波回家」「周周的手机离家」，在家庭 App 里是运动传感器，自动化选「检测到运动时」。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(16)
@@ -340,7 +340,8 @@ struct PresenceSensorsView: View {
                              colors: v.state ? (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)) : (Color(white: 0.45), Color(white: 0.3)), size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(v.name).font(.headline)
-                    Text(v.state ? "已触发" : (v.raw ? "条件已满足，等待中…" : "未触发"))
+                    Text(v.isPulse ? (v.state ? "刚触发" : "等变化 · " + SensorDraft.trigName(v.trig ?? 0))
+                                   : (v.state ? "已触发" : (v.raw ? "条件已满足，等待中…" : "未触发")))
                         .font(.caption).foregroundStyle(v.state ? Theme.up : .secondary)
                 }
                 Spacer()
@@ -353,6 +354,10 @@ struct PresenceSensorsView: View {
                             .font(.caption2.weight(.bold)).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
                         Text(st.describe(c)).font(.caption)
                     }
+                }
+                if v.isPulse {
+                    Text("条件\(SensorDraft.trigName(v.trig ?? 0))，触发 \(PresenceFmt.seconds(v.pulse ?? 10))（家庭 App：检测到运动）")
+                        .font(.caption2).foregroundStyle(.secondary).padding(.top, 2)
                 }
                 if v.onDelay > 0 || v.offDelay > 0 {
                     Text("持续 \(PresenceFmt.seconds(v.onDelay)) 才触发 · 不满足 \(PresenceFmt.seconds(v.offDelay)) 后恢复")
@@ -377,11 +382,23 @@ struct SensorDraft: Identifiable {
     var mode = 0
     var onDelay = 0
     var offDelay = 0
+    var trig = 0
+    var pulse = 10
     var conds: [PresenceState.Cond] = []
 
     init() {}
     init(_ v: PresenceState.VSensor) {
         sid = v.id; name = v.name; mode = v.mode; onDelay = v.onDelay; offDelay = v.offDelay; conds = v.conds
+        trig = v.trig ?? 0; pulse = v.pulse ?? 10
+    }
+
+    static func trigName(_ t: Int) -> String {
+        switch t {
+        case 1: return "从不满足变成满足时"
+        case 2: return "从满足变成不满足时"
+        case 3: return "满足↔不满足变化时"
+        default: return "满足期间"
+        }
     }
 }
 
@@ -411,11 +428,14 @@ struct SensorEditSheet: View {
                             Button {
                                 draft.name = t.name
                                 draft.conds = t.conds
-                                draft.onDelay = 60
+                                draft.trig = t.trig
+                                draft.onDelay = t.trig == 0 ? 60 : 0
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(t.name).foregroundStyle(.primary)
-                                    Text(t.conds.map { c in st.describe(c) }.joined(separator: " 并且 ")).font(.caption).foregroundStyle(.secondary)
+                                    Text((t.trig == 0 ? "" : "触发一下：") + t.conds.map { c in st.describe(c) }.joined(separator: " 并且 ")
+                                         + (t.trig == 1 ? "（变成这样时）" : t.trig == 2 ? "（不再这样时）" : ""))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -446,6 +466,30 @@ struct SensorEditSheet: View {
                         }
                         .pickerStyle(.segmented)
                     } header: { Text("怎么组合") }
+                }
+
+                Section {
+                    Picker("什么时候触发", selection: $draft.trig) {
+                        Text("条件满足期间一直触发").tag(0)
+                        Text("变成满足时，触发一下").tag(1)
+                        Text("变成不满足时，触发一下").tag(2)
+                        Text("两种变化都触发一下").tag(3)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    if draft.trig != 0 {
+                        Stepper(value: $draft.pulse, in: 3...300, step: draft.pulse < 30 ? 1 : 10) {
+                            HStack { Text("触发一下持续"); Spacer(); Text(PresenceFmt.seconds(draft.pulse)).foregroundStyle(.secondary) }
+                        }
+                    }
+                    if draft.trig != 0, let st = live.st, BundledFirmware.newer("1.4.0", than: st.v) {
+                        Label("ESP32 固件是 v\(st.v)，要先升到 1.4.0 才支持「触发一下」（在家 → 进阶 → 固件升级）", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                } header: { Text("触发方式") } footer: {
+                    Text(draft.trig == 0
+                         ? "家庭 App 里是人体传感器：满足时「检测到有人」，不满足时「未检测到」。"
+                         : "家庭 App 里是运动传感器：一发生变化就「检测到运动」\(PresenceFmt.seconds(draft.pulse))，再自动恢复。自动化里选「检测到运动时」。例：条件「家里有人」+「变成满足时」= 无人 → 有人；+「变成不满足时」= 有人 → 无人。改了触发方式，家庭 App 里的类型会变，原来用到它的自动化要重新选。")
                 }
 
                 Section {
@@ -496,11 +540,19 @@ struct SensorEditSheet: View {
         var id: String { name }
         var name: String
         var conds: [PresenceState.Cond]
+        var trig = 0
     }
 
-    /// 每个同时录了手表和手机的人：「xx出门运动」= 手表不在家 + 手机在家
+    /// 回家 / 出门「触发一下」，加上每个同时录了手表和手机的人：「xx出门运动」= 手表不在家 + 手机在家
     private func templates(_ st: PresenceState) -> [Template] {
-        var out: [Template] = []
+        var out: [Template] = [
+            Template(name: "有人回家了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 1),
+            Template(name: "全家都出门了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 2),
+        ]
+        for p in st.people {
+            out.append(Template(name: "\(p.name)回家", conds: [PresenceState.Cond(kind: 2, target: p.id, zone: 0, neg: false)], trig: 1))
+            out.append(Template(name: "\(p.name)出门", conds: [PresenceState.Cond(kind: 2, target: p.id, zone: 0, neg: false)], trig: 2))
+        }
         for p in st.people {
             let devs = st.devices(of: p)
             guard let w = devs.first(where: { $0.type == "watch" }), let ph = devs.first(where: { $0.type == "phone" }) else { continue }
@@ -518,7 +570,7 @@ struct SensorEditSheet: View {
         do {
             let r = try await api.get("presence.sensor", ["id": draft.sid, "name": draft.name.trimmingCharacters(in: .whitespaces),
                                                          "mode": draft.mode, "on_delay": draft.onDelay, "off_delay": draft.offDelay,
-                                                         "conds": conds], as: PresenceResp.self)
+                                                         "trig": draft.trig, "pulse": draft.pulse, "conds": conds], as: PresenceResp.self)
             done(r.msg)
             dismiss()
         } catch { self.error = error.localizedDescription }

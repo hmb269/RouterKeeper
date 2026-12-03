@@ -49,6 +49,9 @@ struct PresenceState: Decodable {
         var state: Bool
         var raw: Bool
         var conds: [Cond]
+        var trig: Int?           // 0 状态，1 变成满足时触发一下，2 变成不满足时，3 两种都；旧固件没有
+        var pulse: Int?
+        var isPulse: Bool { (trig ?? 0) != 0 }
     }
 
     struct Enroll: Decodable {

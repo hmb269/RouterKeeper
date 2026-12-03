@@ -44,6 +44,17 @@ struct OccSensor : Service::OccupancySensor {
   }
 };
 
+// 「触发一下」型自定义传感器：家庭 App 里是运动传感器，触发时「检测到运动」几秒
+struct PulseMotion : Service::MotionSensor {
+  SpanCharacteristic* m;
+  bool* src;
+  PulseMotion(bool* s, const char* name) : Service::MotionSensor(), src(s) {
+    new Characteristic::Name(name);
+    m = new Characteristic::MotionDetected(*s);
+  }
+  void loop() override { if ((bool)m->getVal() != *src) m->setVal(*src); }
+};
+
 struct XiaoaiSwitch : Service::Switch {
   SpanCharacteristic* on;
   XiaoaiSwitch() : Service::Switch() {
@@ -188,7 +199,8 @@ static void buildZone(const Zone& z) {
 static void buildSensor(const VSensor& v) {
   const char* n = keep(v.name);
   accessory(sensorAid(v.id), n);
-  new OccSensor(&hkSensor[v.id], n);
+  if (v.trig) new PulseMotion(&hkSensor[v.id], n);
+  else        new OccSensor(&hkSensor[v.id], n);
 }
 
 void hkAddZone(uint8_t id) {

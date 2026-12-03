@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.2"
+VERSION = "4.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1780,6 +1780,8 @@ def presence_sensor(data):
             "mode": 1 if data.get("mode") else 0,
             "on_delay": max(0, min(3600, int(data.get("on_delay") or 0))),
             "off_delay": max(0, min(3600, int(data.get("off_delay") or 0))),
+            "trig": max(0, min(3, int(data.get("trig") or 0))),
+            "pulse": max(1, min(600, int(data.get("pulse") or 10))),
             "conds": conds}
     r = _esp_post("/api/sensor", body)
     _presence_mark_dirty()
@@ -2213,7 +2215,7 @@ def presence_ota_flash(data):
 
 RESTORE_DIR = "/tmp/rkrestore"
 RESTORE_TAR = os.path.join(RESTORE_DIR, "backup.tar.gz")
-_restore = {"running": False, "done": False, "ok": False, "step": "", "log": [], "reboot": False}
+_restore = {"running": False, "done": False, "ok": False, "step": "", "log": [], "reboot": False, "pct": 0}
 CONFIG_RISKY = ("network", "wireless")          # 跟硬件绑定,默认不还原
 RESTORE_SKIP = ("/root/routerkeeper/app_api.py",)
 
@@ -2331,6 +2333,8 @@ def _restore_job(opts):
 
         members = [m for m in tf.getmembers() if m.name.startswith("files/") and wanted("/" + m.name[6:])]
 
+        # 进度:备份 0-10,软件包 10-55,pip 55-70,放文件 70-95,服务 95-100
+        _restore["pct"] = 1
         # 1. 先备份要被覆盖的文件
         _rlog(f"备份现在的文件({len(members)} 个要放回去)")
         bak = f"/root/还原前备份-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
@@ -2341,6 +2345,7 @@ def _restore_job(opts):
                     if m.isfile() and os.path.isfile(p):
                         bt.add(p, arcname=p.lstrip("/"))
             _rlog(f"已备份到 {bak}")
+            _restore["pct"] = 10
         except Exception as e:
             errors.append(f"备份现有文件失败:{e}")
 
@@ -2356,6 +2361,7 @@ def _restore_job(opts):
                     errors.append("opkg update 失败:" + " ".join(out[-2:]))
                 for i in range(0, len(missing), 10):
                     part = missing[i:i + 10]
+                    _restore["pct"] = 12 + int(43 * i / len(missing))
                     _rlog(f"安装软件包 {i + 1}-{i + len(part)} / {len(missing)}:{' '.join(part)}")
                     ok, out = _sh(["opkg", "install"] + part, 900)
                     if not ok:
@@ -2367,6 +2373,7 @@ def _restore_job(opts):
                 _rlog("软件包都已经有了")
 
         # 3. pip
+        _restore["pct"] = 55
         if opts.get("pip") and mf.get("pip"):
             _rlog(f"安装 {len(mf['pip'])} 个 Python 库…")
             ok, out = _sh(["python3", "-m", "pip", "install", "--disable-pip-version-check"] + mf["pip"], 1200)
@@ -2376,9 +2383,11 @@ def _restore_job(opts):
                     errors.append("pip 库没装全:" + " ".join(out[-2:]))
 
         # 4. 放文件
+        _restore["pct"] = 70
         _rlog("放回文件…")
         n = 0
-        for m in members:
+        for k, m in enumerate(members):
+            _restore["pct"] = 70 + int(25 * k / max(1, len(members)))
             dst = "/" + m.name[6:]
             try:
                 if m.isdir():
@@ -2404,6 +2413,7 @@ def _restore_job(opts):
         if any(m.name.startswith("files/etc/config/") and m.name.split("/")[-1] in CONFIG_RISKY for m in members):
             _restore["reboot"] = True
 
+        _restore["pct"] = 95
         # 5. 定时任务
         if any(m.name.startswith("files/etc/crontabs/") for m in members):
             _sh("/etc/init.d/cron restart", 30)
@@ -2428,6 +2438,7 @@ def _restore_job(opts):
             restart_self = True
 
         _restore["ok"] = not errors
+        _restore["pct"] = 100
         _rlog("完成" + ("" if not errors else f",有 {len(errors)} 处要看一下"))
         for e in errors[:30]:
             _restore["log"].append("⚠️ " + e)
@@ -2446,13 +2457,13 @@ def _restore_job(opts):
 def migrate_restore_apply(data):
     if _restore["running"]:
         raise ApiError("正在还原")
-    _restore.update({"running": True, "done": False, "ok": False, "step": "开始", "log": [], "reboot": False})
+    _restore.update({"running": True, "done": False, "ok": False, "step": "开始", "log": [], "reboot": False, "pct": 0})
     threading.Thread(target=_restore_job, args=(data,), daemon=True).start()
     return {"msg": "开始还原"}
 
 
 def migrate_restore_status(data):
-    return {k: _restore[k] for k in ("running", "done", "ok", "step", "log", "reboot")}
+    return {k: _restore[k] for k in ("running", "done", "ok", "step", "log", "reboot", "pct")}
 
 
 def migrate_reboot(data):
@@ -4372,6 +4383,7 @@ def _mig_cleanup_later():
 
 
 _mig_job = {"running": False, "key": "", "result": None, "error": "", "started": 0.0, "done_at": 0.0}
+_mig_prog = {"phase": "", "done": 0, "total": 0}
 
 
 def migrate_export(data):
@@ -4407,7 +4419,9 @@ def migrate_export(data):
 
 def migrate_export_status(data):
     if _mig_job["running"]:
-        return {"state": "running", "since": int(time.time() - _mig_job["started"])}
+        t = _mig_prog["total"]
+        return {"state": "running", "since": int(time.time() - _mig_job["started"]), "phase": _mig_prog["phase"],
+                "pct": min(99, int(100 * _mig_prog["done"] / t)) if t else 0}
     if _mig_job["error"]:
         return {"state": "error", "msg": _mig_job["error"]}
     if _mig_job["result"] and os.path.exists(MIG_TAR):
@@ -4423,9 +4437,11 @@ def _migrate_export_sync(data, wait=False):
     if not _mig_lock.acquire(blocking=wait, timeout=900 if wait else -1):
         raise ApiError("正在打包,等一会")
     try:
+        _mig_prog.update(phase="扫描", done=0, total=0)
         scan = _mig_scan_all()
         chosen = [i for i in scan["items"] if i["id"] in want]
         total = sum(i["size"] for i in chosen)
+        _mig_prog.update(phase="压缩", done=0, total=max(1, total))
         if total > MIG_MAX_TOTAL:
             raise ApiError(f"选中的东西太大({total // 1048576} MB),去掉几个大的再试")
         try:
@@ -4450,6 +4466,8 @@ def _migrate_export_sync(data, wait=False):
                 return None
             if ti.isdev() or ti.isfifo():
                 return None
+            if ti.isfile():
+                _mig_prog["done"] += ti.size        # 进度按「已经压进去的原始大小」算;tarfile 先调 filter 再读文件,差一个文件无所谓
             return ti
 
         manifest = {
@@ -4480,6 +4498,7 @@ def _migrate_export_sync(data, wait=False):
             ti.size = len(raw)
             ti.mtime = int(time.time())
             tf.addfile(ti, io.BytesIO(raw))
+        _mig_prog.update(phase="校验", done=_mig_prog["total"])
         h = hashlib.sha256()
         with open(MIG_TAR, "rb") as f:
             for blk in iter(lambda: f.read(1048576), b""):

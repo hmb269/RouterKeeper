@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.3.1"
+#define FW_VERSION      "1.4.0"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -65,6 +65,8 @@ struct VSensor {
   uint8_t mode;          // 0 = 全部满足，1 = 任一满足
   uint16_t onDelay;      // 条件成立持续多少秒才触发
   uint16_t offDelay;     // 条件不成立持续多少秒才恢复
+  uint8_t trig = 0;      // 0 = 状态（成立期间一直触发），1 = 变成成立时触发一下，2 = 变成不成立时触发一下，3 = 两种变化都触发一下
+  uint16_t pulse = 10;   // trig≠0 时，触发一下持续多少秒（家庭 App 里是「检测到运动」）
   std::vector<Cond> conds;
 };
 
@@ -162,6 +164,7 @@ bool devicePresent(const Device& d, uint32_t now);
 void presenceFreeze();       // 录入期间暂停扫描，结束时给在家的人续期
 uint32_t awayMs();
 bool sensorRaw(const VSensor& v);
+void sensorReset(uint8_t id);      // 新建 / 改了条件：重新取当前状态，不算一次变化
 
 // ble.cpp
 void bleInit();

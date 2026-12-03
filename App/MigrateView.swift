@@ -67,6 +67,8 @@ struct MigExport: Decodable {
 struct MigExportState: Decodable {
     var state: String
     var since: Int?
+    var phase: String?
+    var pct: Int?
     var msg: String?
     var size: Int?
     var sha256: String?
@@ -249,7 +251,9 @@ final class MigrateRunner: ObservableObject {
             var st = try await api.lan("migrate.export", ["include": include, "bg": true], as: MigExportState.self, timeout: 30)
             var misses = 0
             while st.state == "running" {
-                step = "路由器正在打包…（\(st.since ?? 0) 秒，大的要一两分钟）"
+                let pct = st.pct ?? 0
+                step = st.phase == "扫描" ? "路由器在扫描要带的东西…" : (st.phase == "校验" ? "路由器在校验…" : "路由器正在压缩 \(pct)%（已用 \(st.since ?? 0) 秒）")
+                progress = 0.4 * Double(pct) / 100
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 do {
                     st = try await api.lan("migrate.export_status", as: MigExportState.self, timeout: 15)
@@ -267,7 +271,7 @@ final class MigrateRunner: ObservableObject {
             var off = 0
             while off < ex.size {
                 step = "下载 \(MigFmt.size(off)) / \(MigFmt.size(ex.size))"
-                progress = Double(off) / Double(max(1, ex.size)) * 0.7
+                progress = 0.4 + Double(off) / Double(max(1, ex.size)) * 0.35
                 var got: MigChunk?
                 for i in 0..<4 {           // 一块下坏了重试，不用整个重来
                     do { got = try await api.lan("migrate.chunk", ["offset": off, "size": 1_400_000], as: MigChunk.self, timeout: 60); break }
@@ -282,7 +286,7 @@ final class MigrateRunner: ObservableObject {
             guard sha == ex.sha256 else { throw APIError.msg("下载的包校验不对，重新试一次") }
 
             step = "加密中…"
-            progress = 0.75
+            progress = 0.77
             let plain = buf
             let enc = try await Task.detached(priority: .userInitiated) {
                 try MigrateCrypto.encrypt(plain, password: password)
@@ -532,6 +536,7 @@ struct RestoreStatus: Decodable {
     var step: String
     var log: [String]
     var reboot: Bool
+    var pct: Int?
 }
 
 struct MigrateRestoreView: View {
@@ -750,6 +755,12 @@ struct MigrateRestoreView: View {
                 else { Image(systemName: s.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(s.ok ? Theme.up : .orange) }
                 Text(s.running ? s.step : (s.ok ? "还原完成" : "还原完成，有几处要看一下")).font(.headline)
             }
+            if let p = s.pct {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: Double(p), total: 100)
+                    Text("\(p)%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
             ForEach(Array(s.log.enumerated()), id: \.offset) { _, line in
                 Text(line).font(.caption.monospaced()).foregroundStyle(line.hasPrefix("⚠️") ? Color.orange : Color.secondary)
             }
@@ -849,11 +860,14 @@ struct MigrateRestoreView: View {
             return
         }
         var misses = 0
+        var sawRunning = false
         while true {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if let s = try? await api.lan("migrate.restore_status", as: RestoreStatus.self, timeout: 10) {
-                status = s
                 misses = 0
+                if !s.running && !s.done && sawRunning { break }     // 路由管家服务重启过，状态清空了：按上次看到的为准
+                sawRunning = sawRunning || s.running
+                status = s
                 if s.done { break }
             } else {
                 misses += 1                  // 路由管家服务重启时会连不上一会

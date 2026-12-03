@@ -132,6 +132,7 @@ String cfgToJson(bool forBackup) {
   for (auto& v : cfg.sensors) {
     JsonObject o = sa.add<JsonObject>();
     o["i"] = v.id; o["n"] = v.name; o["m"] = v.mode; o["on"] = v.onDelay; o["off"] = v.offDelay;
+    if (v.trig) { o["t"] = v.trig; o["p"] = v.pulse; }
     JsonArray ca = o["c"].to<JsonArray>();
     for (auto& c : v.conds) {
       JsonObject co = ca.add<JsonObject>();
@@ -202,6 +203,7 @@ bool cfgFromJson(const String& json, Config& out) {
     VSensor v;
     v.id = o["i"]; v.name = o["n"] | "传感器"; v.mode = o["m"] | 0;
     v.onDelay = o["on"] | 0; v.offDelay = o["off"] | 0;
+    v.trig = constrain((int)(o["t"] | 0), 0, 3); v.pulse = constrain((int)(o["p"] | 10), 1, 600);
     for (JsonObject co : o["c"].as<JsonArray>()) {
       Cond c;
       c.kind = co["k"] | 0; c.target = co["t"] | 0; c.zone = co["z"] | 0; c.neg = co["x"] | false;

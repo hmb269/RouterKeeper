@@ -104,6 +104,7 @@ static void hState() {
   for (auto& v : cfg.sensors) {
     JsonObject o = sa.add<JsonObject>();
     o["id"] = v.id; o["name"] = v.name; o["mode"] = v.mode; o["on_delay"] = v.onDelay; o["off_delay"] = v.offDelay;
+    o["trig"] = v.trig; o["pulse"] = v.pulse;
     o["state"] = hkSensor[v.id]; o["raw"] = sensorRaw(v);
     JsonArray ca = o["conds"].to<JsonArray>();
     for (auto& c : v.conds) {
@@ -392,8 +393,11 @@ static void hSensor() {
   v->mode = (d["mode"] | 0) ? 1 : 0;
   v->onDelay = constrain((int)(d["on_delay"] | 0), 0, 3600);
   v->offDelay = constrain((int)(d["off_delay"] | 0), 0, 3600);
+  if (!d["trig"].isNull())  v->trig  = constrain((int)(d["trig"] | 0), 0, 3);      // 网页版编辑不带这两项，保留原来的
+  if (!d["pulse"].isNull()) v->pulse = constrain((int)(d["pulse"] | 10), 1, 600);
   v->conds = conds;
   uint8_t sid = v->id;
+  sensorReset(sid);
   cfgSave();
   hkAddSensor(sid);
   reply(true, "已保存");
@@ -407,6 +411,7 @@ static void hSensorDel() {
     if (cfg.sensors[i].id == id) {
       cfg.sensors.erase(cfg.sensors.begin() + i);
       hkSensor[id] = false;
+      sensorReset(id);
       cfgSave();
       hkRemoveSensor(id);
       return reply(true, "已删除");
