@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.8"
+VERSION = "4.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3986,14 +3986,22 @@ function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"
 function load(){req("GET","board/data",null,function(j){if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
 function poll(){req("GET","board/rev",null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
 function now(){return Date.now()+off}
-function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())}else c.textContent="连不上路由器，重试中…"}
+function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())+" · v"+ver}else c.textContent="连不上路由器，重试中…"}
 function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}
 function act(b,ok){req("POST","board/act",b,function(j,raw){var r=j||raw;if(r&&r.ok){if(ok)toast(ok);setTimeout(load,600)}else toast((r&&r.msg)||"没连上路由器")})}
-document.addEventListener("click",function(e){
+// iOS 12 上点击事件不可靠:直接认手指抬起(没滑动就算点了),同时兼容鼠标点击
+var tS=null,lastTouch=0;
+document.addEventListener("touchstart",function(e){var p=e.touches[0];tS={x:p.clientX,y:p.clientY}},false);
+document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTouches[0],ok=Math.abs(p.clientX-tS.x)<14&&Math.abs(p.clientY-tS.y)<14;tS=null;if(!ok)return;lastTouch=Date.now();if(tap(e.target))e.preventDefault()},false);
+document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
+function tap(t0){
   wakeUntil=Date.now()+30000;night(new Date());
-  var t=e.target;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
-  if(t&&t.getAttribute&&t.getAttribute("data-keep"))return;
-  if(!t||t===document.body)return;
+  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
+  if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
+  if(!t||t===document.body)return false;
+  handle(t);return true;
+}
+function handle(t){
   if(t.id==="alarm"){t.className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}return}
   if(t.id==="ov2"){t.style.display="none";return}
   if(t.getAttribute("data-custom")){showCustom();return}
@@ -4006,8 +4014,8 @@ document.addEventListener("click",function(e){
   if((v=t.getAttribute("data-sw"))){t.className=t.className.indexOf(" on")>=0?"btn":"btn on";act({act:"switch",id:+v});return}
   if((v=t.getAttribute("data-tm"))){act({act:"timer_start",min:+v},"开始倒计时 "+durCn(+v));return}
   if(t.getAttribute("data-stop")){act({act:"timer_stop"},"倒计时取消了");return}
-  if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className="";e.stopPropagation()}
-},false);
+  if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className=""}
+}
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
 function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px"}
 window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});fit();setTimeout(fit,500);
