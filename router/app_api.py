@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "4.7"
+VERSION = "4.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3266,6 +3266,8 @@ def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
     out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
+        out["timers"] = [60, 120]
     if not out.get("key"):
         import random
         out["key"] = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
@@ -3706,7 +3708,7 @@ BOARD_HTML = r'''<!doctype html>
 <title>家庭看板</title>
 <style>
 :root{--bg1:#060a18;--bg2:#152448;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.62);--fg3:rgba(243,245,250,.36);--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--acc12:rgba(143,180,255,.12);--acc22:rgba(143,180,255,.22);--warn:#ffb45e;--ok:#7be0a6}
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;cursor:pointer}
 html,body{height:100%;overflow:hidden;background:var(--bg2)}
 body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
 #bg{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
@@ -3718,7 +3720,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 @keyframes drift1{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(14vw,10vh,0) scale(1.18)}}
 @-webkit-keyframes drift2{from{-webkit-transform:translate3d(0,0,0) scale(1.1)}to{-webkit-transform:translate3d(-12vw,-8vh,0) scale(.92)}}
 @keyframes drift2{from{transform:translate3d(0,0,0) scale(1.1)}to{transform:translate3d(-12vw,-8vh,0) scale(.92)}}
-#app{position:absolute;left:0;top:0;right:0;bottom:0;padding:34px 44px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
+#app{position:absolute;left:0;top:0;padding:34px 44px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
 .top{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;height:28px}
 .date{font-size:17px;letter-spacing:.06em;color:var(--fg2);font-weight:400}
 .date b{color:var(--fg);font-weight:500;margin-right:10px}
@@ -3798,7 +3800,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 #conn{font-size:12px;color:var(--fg3);margin-left:18px;white-space:nowrap}
 #gear{width:38px;height:38px;margin-left:10px;opacity:.45;padding:9px}
 #night{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
-#ov{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+#ov{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
 #ov.show{display:-webkit-flex;display:flex}
 .panel{width:640px;background:var(--bg2);border:1px solid var(--line);border-radius:28px;padding:28px}
 .panel h3{font-size:20px;font-weight:500;margin-bottom:6px}
@@ -3808,7 +3810,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .swc.cur{border-color:var(--fg)}
 .swc i{display:block;height:64px}
 .swc span{display:block;padding:8px 10px;font-size:14px;background:rgba(0,0,0,.25);color:#fff}
-#alarm{position:fixed;left:0;top:0;right:0;bottom:0;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;background:var(--bg2)}
+#alarm{position:fixed;left:0;top:-80px;right:0;bottom:-80px;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;background:var(--bg2)}
 #alarm.show{display:-webkit-flex;display:flex;-webkit-animation:flash 1.2s ease-in-out infinite;animation:flash 1.2s ease-in-out infinite}
 #alarm b{font-size:120px;font-weight:200;color:var(--acc)}
 #alarm span{font-size:22px;color:var(--fg2);margin-top:12px}#alarm em{font-style:normal;font-size:16px;color:var(--fg3);margin-top:28px}
@@ -3851,7 +3853,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 <script>
 (function(){
 var K=(location.search.match(/[?&]k=([^&]+)/)||[])[1]||"";
-var D=null,off=0,rev=-1,cH=1,cM=0,acked=0,lastOk=0,wakeUntil=0,timer=null,shiftN=0,tickI=0,tickItems=[];
+var D=null,ver="",off=0,rev=-1,cH=1,cM=0,acked=0,lastOk=0,wakeUntil=0,timer=null,shiftN=0,tickI=0,tickItems=[];
 var WK=["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
 var THEMES={midnight:["午夜蓝","#060a18","#152448","#8fb4ff"],obsidian:["曜石金","#050505","#1c1a17","#d9b65d"],aurora:["极光","#03100f","#0d2a33","#5ee6c1"],dusk:["暮色","#140a16","#3a1d36","#ffb38a"],forest:["深林","#04110b","#113022","#a6e3b8"],ember:["炭火","#120806","#33140c","#ff8a5c"],mist:["晨雾","#eef1f6","#d9e0ea","#2f5bea"]};
 function $(i){return document.getElementById(i)}
@@ -3981,7 +3983,7 @@ setInterval(function(){if(tickItems.length<2)return;var t=$("tick");t.style.opac
 function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"?":"&")+"k="+encodeURIComponent(K),true);x.timeout=15000;
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
-function load(){req("GET","board/data",null,function(j){if(j&&j.ok){D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
+function load(){req("GET","board/data",null,function(j){if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
 function poll(){req("GET","board/rev",null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
 function now(){return Date.now()+off}
 function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())}else c.textContent="连不上路由器，重试中…"}
@@ -4007,6 +4009,8 @@ document.addEventListener("click",function(e){
   if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className="";e.stopPropagation()}
 },false);
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
+function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px"}
+window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});fit();setTimeout(fit,500);
 setInterval(function(){clock();tmrTick()},1000);
 setInterval(load,10000);setInterval(poll,1500);setInterval(conn,2000);
 clock();load();

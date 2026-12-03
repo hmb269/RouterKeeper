@@ -42,6 +42,8 @@ def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
     out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
+        out["timers"] = [60, 120]
     if not out.get("key"):
         import random
         out["key"] = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
