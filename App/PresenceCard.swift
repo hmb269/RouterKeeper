@@ -184,9 +184,12 @@ struct PresenceEvent: Decodable, Hashable {
     var name: String
     var text: String
     var at: String
+    var detail: String?      // 当时每台设备的情况，例如「Apple watch不在（12 秒没收到）；17air在（信号 -79 dBm）。以手表为准」
+    var dev: String?         // kind == "dev" 时是哪种设备
 
     var icon: String {
         switch kind {
+        case "dev": return dev == "watch" ? "applewatch" : (dev == "phone" ? "iphone" : "dot.radiowaves.left.and.right")
         case "arrive": return "house.fill"
         case "leave": return "figure.walk"
         case "nobody": return "house"
@@ -196,6 +199,7 @@ struct PresenceEvent: Decodable, Hashable {
 
     var color: Color {
         switch kind {
+        case "dev": return Color(white: 0.55)
         case "arrive": return Theme.up
         case "leave": return Color(red: 0.45, green: 0.75, blue: 1.0)
         case "nobody": return Color(white: 0.6)

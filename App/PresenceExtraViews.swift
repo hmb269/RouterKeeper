@@ -637,6 +637,7 @@ struct PresenceEventsView: View {
     @State private var filter = ""
     @State private var people: [String] = []
     @State private var loading = true
+    @AppStorage("presence.events.devices") private var showDevices = false
 
     private var shown: [PresenceEvent] { filter.isEmpty ? events : events.filter { $0.name == filter || (filter == "家里" && $0.name.isEmpty) } }
 
@@ -661,6 +662,9 @@ struct PresenceEventsView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.top, 8)
+                Toggle("显示每台设备自己的记录（手表、手机各自什么时候没信号）", isOn: $showDevices)
+                    .font(.footnote)
+                    .onChange(of: showDevices) { _, _ in Task { await load() } }
 
                 if loading {
                     ProgressView().padding(.top, 30)
@@ -671,13 +675,20 @@ struct PresenceEventsView: View {
                     CardSection(title: dayTitle(day.0) + "（\(day.1.count) 条）") {
                         ForEach(Array(day.1.enumerated()), id: \.offset) { i, e in
                             if i > 0 { RowDivider() }
-                            HStack(spacing: 10) {
-                                Image(systemName: e.icon).font(.system(size: 14, weight: .bold)).foregroundStyle(e.color).frame(width: 22)
-                                Text(e.text).font(.subheadline)
-                                Spacer()
-                                Text(String(e.at.dropFirst(11).prefix(5))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: e.icon).font(.system(size: e.kind == "dev" ? 12 : 14, weight: .bold)).foregroundStyle(e.color).frame(width: 22)
+                                    Text(e.kind == "dev" ? e.name + "的" + e.text : e.text)
+                                        .font(e.kind == "dev" ? .footnote : .subheadline)
+                                        .foregroundStyle(e.kind == "dev" ? .secondary : .primary)
+                                    Spacer()
+                                    Text(String(e.at.dropFirst(11).prefix(8))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                if let d = e.detail, !d.isEmpty {
+                                    Text(d).font(.caption2).foregroundStyle(.secondary).padding(.leading, 32).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            .padding(.vertical, 8)
+                            .padding(.vertical, e.kind == "dev" ? 5 : 8)
                         }
                     }
                 }
@@ -708,7 +719,7 @@ struct PresenceEventsView: View {
 
     private func load() async {
         defer { loading = false }
-        if let e = try? await api.get("presence.log", ["limit": 5000, "days": 30], as: PresenceEventsResp.self) {
+        if let e = try? await api.get("presence.log", ["limit": 5000, "days": 30, "devices": showDevices], as: PresenceEventsResp.self) {
             events = e.events
         }
         if let st = try? await api.get("presence.state", as: PresenceState.self, timeout: 15) {

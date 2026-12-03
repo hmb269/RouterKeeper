@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.3"
+VERSION = "5.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1686,6 +1686,36 @@ def _presence_log_add(ev):
     _write_json(PRESENCE_LOG_FILE, lg)
 
 
+_DEV_CN = {"watch": "手表", "phone": "手机", "pad": "平板", "mac": "电脑"}
+
+
+def _presence_dev_detail(d):
+    age, rssi = d.get("age", -1), d.get("rssi", -127)
+    if d.get("here"):
+        return f"信号 {rssi} dBm"
+    if age is None or age < 0:
+        return "开机后还没收到过"
+    return f"{age} 秒没收到（最后信号 {rssi} dBm）"
+
+
+def _presence_why(st, pid, home):
+    """到家 / 出门时,每台设备当时的情况:哪台没信号、哪台还在。"""
+    person = next((p for p in st.get("people", []) if p.get("id") == pid), {})
+    rule = person.get("rule", 0)
+    parts = []
+    for d in st.get("devices", []):
+        if d.get("person") != pid:
+            continue
+        nm = d.get("name") or _DEV_CN.get(d.get("type"), "设备")
+        parts.append(f"{nm}{'在' if d.get('here') else '不在'}（{_presence_dev_detail(d)}）")
+    if rule == 2:
+        m = next((d for d in st.get("devices", []) if d.get("id") == person.get("main")), None)
+        rule_t = f"以「{m.get('name')}」为准" if m else "以某台设备为准"
+    else:
+        rule_t = "以手表为准" if rule == 0 else "任一设备在家就算"
+    return "；".join(parts) + f"。{rule_t}"
+
+
 def _presence_announce(text, kind):
     n = _presence_notify_cfg()
     if not n.get("on"):
@@ -1700,9 +1730,10 @@ def _presence_announce(text, kind):
 
 
 def _presence_watch_loop():
-    """每 15 秒问一次 ESP32,谁到家 / 出门了就记一笔,按设置推送、让小爱念。"""
+    """每 5 秒问一次 ESP32,谁到家 / 出门了就记一笔,按设置推送、让小爱念。"""
     last = None           # {pid: (name, home)}
     last_any = None
+    last_dev = None       # {did: here}
     fails = 0
     time.sleep(20)
     while True:
@@ -1713,12 +1744,25 @@ def _presence_watch_loop():
             _presence_backup_tick(st)
             cur = {p["id"]: (p["name"], bool(p["home"])) for p in st.get("people", [])}
             anyone = any(h for _, h in cur.values())
+            pname = {p["id"]: p["name"] for p in st.get("people", [])}
+            devs = st.get("devices", [])
+            cur_dev = {d["id"]: bool(d.get("here")) for d in devs}
+            if last_dev is not None:
+                # 每台设备自己的变化也记下来(App 里「按天查看」打开「设备明细」才显示),方便查是哪台设备导致的
+                for d in devs:
+                    if d["id"] in last_dev and last_dev[d["id"]] != cur_dev[d["id"]]:
+                        h = cur_dev[d["id"]]
+                        _presence_log_add({"kind": "dev", "name": pname.get(d.get("person"), ""), "dev": d.get("type", ""),
+                                           "text": f"{d.get('name', '')}{'收到信号了' if h else '没信号了'}",
+                                           "detail": _presence_dev_detail(d)})
+            last_dev = cur_dev
             if last is not None:
                 for pid, (name, home) in cur.items():
                     if pid in last and last[pid][1] != home:
                         kind = "arrive" if home else "leave"
                         text = f"{name}{'到家了' if home else '出门了'}"
-                        _presence_log_add({"kind": kind, "name": name, "text": text})
+                        _presence_log_add({"kind": kind, "name": name, "text": text,
+                                           "detail": _presence_why(st, pid, home)})
                         log(f"[在家] {text}")
                         _presence_announce(text, kind)
                         n = _presence_notify_cfg()
@@ -1733,9 +1777,9 @@ def _presence_watch_loop():
             last, last_any = cur, anyone
         except Exception:
             fails += 1
-            if fails == 20:      # 连续 5 分钟连不上
+            if fails == 60:      # 连续 5 分钟连不上
                 _presence_log_add({"kind": "offline", "name": "", "text": "连不上 ESP32"})
-        time.sleep(15)
+        time.sleep(5)
 
 
 def presence_notify(data):
@@ -1772,6 +1816,8 @@ def presence_log(data):
     if data.get("days"):
         cut = f"{datetime.now() - timedelta(days=int(data['days'])):%Y-%m-%d}"
         evs = [e for e in evs if str(e.get("at", "")) >= cut]
+    if not data.get("devices"):
+        evs = [e for e in evs if e.get("kind") != "dev"]
     if data.get("name"):
         evs = [e for e in evs if e.get("name") == data["name"]]
     return {"events": evs[:int(data.get("limit") or 30)], "total": len(evs), "keep_days": PRESENCE_LOG_DAYS}

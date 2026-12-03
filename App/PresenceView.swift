@@ -574,14 +574,19 @@ struct PresenceView: View {
             } else {
                 ForEach(Array(events.prefix(6).enumerated()), id: \.offset) { i, e in
                     if i > 0 { RowDivider() }
-                    HStack(spacing: 10) {
-                        Image(systemName: e.icon)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(e.color)
-                            .frame(width: 22)
-                        Text(e.text).font(.subheadline)
-                        Spacer()
-                        Text(e.shortTime).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 10) {
+                            Image(systemName: e.icon)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(e.color)
+                                .frame(width: 22)
+                            Text(e.text).font(.subheadline)
+                            Spacer()
+                            Text(e.shortTime).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        if let d = e.detail, !d.isEmpty {
+                            Text(d).font(.caption2).foregroundStyle(.secondary).padding(.leading, 32).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.vertical, 8)
                 }
