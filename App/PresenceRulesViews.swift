@@ -283,6 +283,7 @@ struct PresenceSensorsView: View {
     @EnvironmentObject var api: RouterAPI
     @StateObject private var live = PresenceLive()
     @State private var edit: SensorDraft?
+    @State private var sunEdit: SunDraft?
     @State private var toast: String?
 
     var body: some View {
@@ -304,7 +305,9 @@ struct PresenceSensorsView: View {
                         Text("还没有，点右上角 + 添加").foregroundStyle(.secondary).padding(.top, 20)
                     }
                     ForEach(list) { v in
-                        Button { edit = SensorDraft(v) } label: { sensorCard(v, st: st) }
+                        Button {
+                            if let d = SunDraft(v) { sunEdit = d } else { edit = SensorDraft(v) }
+                        } label: { sensorCard(v, st: st) }
                             .buttonStyle(.plain)
                     }
                 } else if let e = live.error {
@@ -321,7 +324,10 @@ struct PresenceSensorsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { edit = SensorDraft() } label: { Image(systemName: "plus") }
+                Menu {
+                    Button { edit = SensorDraft() } label: { Label("按条件组合（在家、区域、天黑…）", systemImage: "square.stack.3d.up") }
+                    Button { sunEdit = SunDraft() } label: { Label("日出 / 日落时触发", systemImage: "sunset.fill") }
+                } label: { Image(systemName: "plus") }
                     .disabled((live.st?.sensors?.count ?? 0) >= 16)
             }
         }
@@ -329,6 +335,10 @@ struct PresenceSensorsView: View {
         .task(id: api.connectGeneration) { await live.poll(api, every: 3) }
         .sheet(item: $edit) { d in
             SensorEditSheet(draft: d, live: live) { m in toast = m; Task { await live.load(api) } }
+                .environmentObject(api)
+        }
+        .sheet(item: $sunEdit) { d in
+            SunSensorSheet(draft: d, live: live) { m in toast = m; Task { await live.load(api) } }
                 .environmentObject(api)
         }
     }
@@ -355,7 +365,10 @@ struct PresenceSensorsView: View {
                         Text(st.describe(c)).font(.caption)
                     }
                 }
-                if v.isPulse {
+                if let s = SunDraft(v) {
+                    Text("每天" + st.sunText(s.sunset ? "日落" : "日出", base: s.sunset ? st.sun?.set : st.sun?.rise, off: s.offset) + " 触发一下（家庭 App：检测到运动）")
+                        .font(.caption2).foregroundStyle(.secondary).padding(.top, 2)
+                } else if v.isPulse {
                     Text("条件\(SensorDraft.trigName(v.trig ?? 0))，触发 \(PresenceFmt.seconds(v.pulse ?? 10))（家庭 App：检测到运动）")
                         .font(.caption2).foregroundStyle(.secondary).padding(.top, 2)
                 }
@@ -552,8 +565,6 @@ struct SensorEditSheet: View {
         var out: [Template] = [
             Template(name: "有人回家了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 1),
             Template(name: "全家都出门了", conds: [PresenceState.Cond(kind: 5, target: 0, zone: 0, neg: false)], trig: 2),
-            Template(name: "日落前10分钟", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: true, a: 0, b: -10)], trig: 1),
-            Template(name: "日出", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: false, a: 0, b: 0)], trig: 1),
             Template(name: "天黑了", conds: [PresenceState.Cond(kind: 9, target: 0, zone: 0, neg: true, a: 0, b: 0)], trig: 0),
         ]
         for p in st.people {
@@ -900,5 +911,142 @@ struct PresenceBackupView: View {
             toast = try await api.get("presence.restore", ["file": b.file], as: PresenceResp.self, timeout: 30).msg
         } catch { toast = error.localizedDescription }
         await load()
+    }
+}
+
+
+// MARK: - 日出 / 日落时刻传感器（内部就是「天亮着 / 天黑了」条件 +「变成满足时触发一下」）
+
+struct SunDraft: Identifiable {
+    let id = UUID()
+    var sid = 0
+    var name = ""
+    var nameEdited = false
+    var sunset = true
+    var offset = 0
+    var pulse = 10
+
+    init() {}
+    /// 只有一个日出日落条件、变成满足时触发一下 → 用这个简单页面编辑
+    init?(_ v: PresenceState.VSensor) {
+        guard v.trig == 1, v.conds.count == 1, let c = v.conds.first, c.kind == 9 else { return nil }
+        sid = v.id; name = v.name; nameEdited = true; pulse = v.pulse ?? 10
+        sunset = c.neg
+        offset = c.neg ? (c.b ?? 0) : (c.a ?? 0)
+        if c.neg && (c.a ?? 0) != 0 || !c.neg && (c.b ?? 0) != 0 { return nil }
+    }
+
+    var autoName: String {
+        let n = sunset ? "日落" : "日出"
+        return offset == 0 ? n : (offset < 0 ? "\(n)前\(-offset)分钟" : "\(n)后\(offset)分钟")
+    }
+}
+
+struct SunSensorSheet: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: SunDraft
+    @ObservedObject var live: PresenceLive
+    let done: (String) -> Void
+    @State private var saving = false
+    @State private var error: String?
+    @State private var confirmDelete = false
+
+    private var isNew: Bool { draft.sid == 0 }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("", selection: $draft.sunset) {
+                        Text("日出").tag(false)
+                        Text("日落").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Stepper(value: $draft.offset, in: -180...180, step: 5) {
+                        HStack {
+                            Text("时间")
+                            Spacer()
+                            Text(draft.offset == 0 ? "准点" : (draft.offset < 0 ? "提前 \(-draft.offset) 分钟" : "推后 \(draft.offset) 分钟"))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let st = live.st, let s = st.sun {
+                        Text(s.ok ? "今天会在 " + st.sunText(draft.sunset ? "日落" : "日出", base: draft.sunset ? s.set : s.rise, off: draft.offset) + " 触发"
+                                  : "板子还没对上网络时间，联网后自动对时")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(s.ok ? Theme.up : .orange)
+                    }
+                } header: { Text("什么时候触发") } footer: {
+                    Text("每天按你家的位置自动算日出日落，时间会跟着季节变。")
+                }
+
+                Section("名字（家庭 App 里显示的）") {
+                    TextField(draft.autoName, text: Binding(get: { draft.nameEdited ? draft.name : draft.autoName },
+                                                            set: { draft.name = $0; draft.nameEdited = true }))
+                }
+
+                Section {
+                    Stepper(value: $draft.pulse, in: 3...300, step: draft.pulse < 30 ? 1 : 10) {
+                        HStack { Text("触发一下持续"); Spacer(); Text(PresenceFmt.seconds(draft.pulse)).foregroundStyle(.secondary) }
+                    }
+                } footer: {
+                    Text("家庭 App 里是运动传感器，到时间就「检测到运动」一下。自动化选它的「检测到运动时」，比如日落前 10 分钟开灯。")
+                }
+
+                if let st = live.st, BundledFirmware.newer("1.4.0", than: st.v) {
+                    Section {
+                        NavigationLink { PresenceFirmwareView() } label: {
+                            Label("板子上的程序是 v\(st.v)，要 v1.4.0 才支持，点这里升级", systemImage: "arrow.up.circle.fill")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                if !isNew {
+                    Section {
+                        Button(role: .destructive) { confirmDelete = true } label: { Label("删除这个传感器", systemImage: "trash") }
+                    }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.down) }
+                }
+            }
+            .glassList()
+            .navigationTitle(isNew ? "日出 / 日落传感器" : "编辑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else { Button("保存") { Task { await save() } } }
+                }
+            }
+            .confirmationDialog("删除这个传感器？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) { Task { await remove() } }
+            } message: { Text("家庭 App 里它也会消失，用到它的自动化要重新设。") }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        var name = (draft.nameEdited ? draft.name : draft.autoName).trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { name = draft.autoName }
+        // 日落：条件「天黑了」，日落偏移放 b；日出：条件「天亮着」，日出偏移放 a。变成满足的那一刻就是触发时间
+        let cond: [String: Any] = ["kind": 9, "target": 0, "zone": 0, "neg": draft.sunset,
+                                   "a": draft.sunset ? 0 : draft.offset, "b": draft.sunset ? draft.offset : 0]
+        do {
+            let r = try await api.get("presence.sensor", ["id": draft.sid, "name": name, "mode": 0, "on_delay": 0, "off_delay": 0,
+                                                         "trig": 1, "pulse": draft.pulse, "conds": [cond]], as: PresenceResp.self)
+            done(r.msg)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func remove() async {
+        do {
+            let r = try await api.get("presence.sensor_del", ["id": draft.sid], as: PresenceResp.self)
+            done(r.msg)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }

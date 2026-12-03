@@ -1,5 +1,6 @@
 import SwiftUI
 import CryptoKit
+import CoreLocation
 
 // MARK: - 虚拟设备
 
@@ -304,6 +305,9 @@ struct PresenceAdvancedView: View {
     @State private var clearWp = false
     @State private var lat = ""
     @State private var lon = ""
+    @State private var addr = ""
+    @State private var geoBusy = false
+    @State private var geoMsg: String?
     @State private var saving = false
     @State private var message: String?
     @State private var ok = true
@@ -360,6 +364,16 @@ struct PresenceAdvancedView: View {
                 }
 
                 Section {
+                    HStack {
+                        TextField("输入地址，例如 玉林市玉州区xx小区", text: $addr)
+                            .submitLabel(.search)
+                            .onSubmit { Task { await geocode() } }
+                        if geoBusy { ProgressView() } else {
+                            Button("查找") { Task { await geocode() } }
+                                .disabled(addr.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+                    if let geoMsg { Text(geoMsg).font(.caption).foregroundStyle(.secondary) }
                     LabeledContent("纬度") { TextField("22.63", text: $lat).multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation) }
                     LabeledContent("经度") { TextField("110.15", text: $lon).multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation) }
                     if let s = st.sun {
@@ -369,7 +383,7 @@ struct PresenceAdvancedView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } header: { Text("日出日落的位置") } footer: {
-                    Text("默认玉林（北纬 22.63、东经 110.15），在玉林不用改。地图 App 长按一个点就能看到经纬度。")
+                    Text("输入地址点「查找」会自动填好经纬度，再点下面的「保存」。默认是玉林，在玉林不用改；日出日落只看大概位置，填到区县就够了。")
                 }
 
                 Section {
@@ -406,6 +420,25 @@ struct PresenceAdvancedView: View {
         .confirmationDialog("清除 ESP32 的 Wi-Fi？", isPresented: $confirmWifi, titleVisibility: .visible) {
             Button("清除", role: .destructive) { Task { await call("presence.wifireset", lan: true) } }
         } message: { Text("板子会断网，要到板子旁边重新配网。") }
+    }
+
+    private func geocode() async {
+        let q = addr.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        geoBusy = true
+        defer { geoBusy = false }
+        do {
+            let marks = try await CLGeocoder().geocodeAddressString(q)
+            guard let m = marks.first, let loc = m.location else { geoMsg = "没找到这个地址"; return }
+            lat = String(format: "%.2f", loc.coordinate.latitude)
+            lon = String(format: "%.2f", loc.coordinate.longitude)
+            let place = [m.administrativeArea, m.locality, m.subLocality, m.name].compactMap { $0 }
+            var seen: [String] = []
+            for p in place where !seen.contains(p) { seen.append(p) }
+            geoMsg = "找到：" + seen.joined(separator: " ") + "，记得点「保存」"
+        } catch {
+            geoMsg = "没找到这个地址，换个写法试试（例如加上市、区）"
+        }
     }
 
     private func fill() {
