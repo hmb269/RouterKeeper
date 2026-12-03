@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.1"
+VERSION = "5.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3598,7 +3598,7 @@ def _board_http(handler, method):
     u = urlparse(handler.path)
     if not (u.path == "/board" or u.path.startswith("/board/")):
         return False
-    q = parse_qs(u.query)
+    q = parse_qs(u.query, keep_blank_values=True)
     key = (q.get("k") or [""])[0]
     c = _board_cfg()
 
@@ -3739,7 +3739,20 @@ def _board_alarm_api(q):
         with _board_lock:
             c = _read_json(BOARD_FILE, {})
             lst = _board_alarms_live(c)
-            if g("clear"):
+            if "set" in q:
+                # 快捷指令「获取所有闹钟」后整批同步:set=07:30,08:15 (空 = 没有开着的闹钟)
+                new = []
+                for part in re.split(r"[,，\s\n]+", g("set")):
+                    if part.strip():
+                        try:
+                            hm, at = _board_alarm_next(part)
+                            if hm not in [a["t"] for a in new]:
+                                new.append({"t": hm, "at": at, "label": ""})
+                        except ApiError:
+                            continue
+                lst = sorted(new, key=lambda a: a["at"])[:8]
+                msg = f"看板已同步 {len(lst)} 个闹钟" if lst else "没有开着的闹钟，看板上清空了"
+            elif g("clear"):
                 lst, msg = [], "看板上的闹钟都清掉了"
             elif g("del"):
                 hm, _ = _board_alarm_next(g("del"))

@@ -277,27 +277,31 @@ struct BoardSettingsView: View {
 
     private func alarmURL(_ info: BoardInfo) -> String {
         let host = api.settings.lanHost.trimmingCharacters(in: .whitespaces)
-        return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)/board/alarm?k=\(info.cfg.key)&t="
+        return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)/board/alarm?k=\(info.cfg.key)&set="
     }
 
     private func alarmSection(_ info: BoardInfo) -> some View {
         Section {
             Text(alarmURL(info)).font(.caption.monospaced()).textSelection(.enabled)
             Button { UIPasteboard.general.string = alarmURL(info); toast = "已复制，到快捷指令里粘贴" } label: {
-                Label("复制快捷指令用的网址", systemImage: "doc.on.doc")
+                Label("复制同步闹钟用的网址", systemImage: "doc.on.doc")
             }
             Button(role: .destructive) { Task { await save(extra: ["clear_alarms": true]) } } label: {
                 Label("清掉看板上显示的闹钟", systemImage: "alarm")
             }
         } header: { Text("闹钟显示在看板右下角") } footer: {
             Text("""
-            在「快捷指令」App 新建一个快捷指令，起名「设闹钟」，依次加 4 个动作：
-            1.「要求输入」：类型选「时间」，提示写「几点？」
-            2.「创建闹钟」：时间选「提供的输入」
-            3.「格式化日期」：日期选「提供的输入」，日期格式选「自定」，填 HH:mm
-            4.「获取 URL 内容」：网址粘贴上面复制的这串，在最后插入变量「格式化的日期」
-            以后点这个快捷指令（或对 Siri 说「设闹钟」）设闹钟，看板右下角就显示「闹钟 明天 07:30」，到点后自动消失。
-            想删看板上的某个闹钟：同样做法，把网址里的 &t= 改成 &del=。只在家里 Wi-Fi 下能发到看板。
+            照常喊 Siri「两小时后的闹钟」就行，手机自动把开着的闹钟同步到看板。
+            ① 快捷指令 App 新建「同步闹钟到看板」，加 4 个动作：
+            1.「获取所有闹钟」
+            2.「过滤闹钟」：条件「已启用」是「是」
+            3.「从列表中获取」不用加；直接加「获取闹钟的详细信息」选「时间」，再加「格式化日期」，格式「自定」填 HH:mm
+            4.「获取 URL 内容」：网址粘贴上面这串，在最后插入变量「格式化的日期」
+            ② 快捷指令 →「自动化」→ 新建个人自动化，「立即运行」、关掉「运行时通知」，各建一个：
+            · 「App」→ 时钟 →「已关闭」（在时钟里改了闹钟就同步）
+            · 「充电器」→「已连接」（晚上插上充电就同步）
+            · 「无线局域网」→ 家里的 Wi-Fi →「加入」（回到家就同步）
+            自动化都用「运行快捷指令」→ 选「同步闹钟到看板」。只在家里 Wi-Fi 下能同步到看板。
             """)
         }
     }
