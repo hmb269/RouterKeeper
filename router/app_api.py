@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.7"
+VERSION = "6.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3281,6 +3281,7 @@ BOARD_FILE = os.path.join(BASE_DIR, "board.json")
 _board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
                 "lunar_try": 0, "cooker": None, "cooker_at": 0}
 _board_lock = threading.RLock()
+_board_sem = threading.BoundedSemaphore(3)
 PUSH_RECENT_FILE = os.path.join(BASE_DIR, "push_recent.json")
 _push_local = threading.local()
 
@@ -3752,7 +3753,14 @@ def _board_http(handler, method):
                 pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
-            js(200, _board_data())                   # 不加锁:里面要等天气,锁住会卡住 App 的保存
+            # 同时最多 3 个在算,多的直接回「忙」,防止请求越堆越多把路由器内存吃光(6.5 以前就这么卡死过)
+            if not _board_sem.acquire(blocking=False):
+                js(503, {"ok": False, "msg": "忙,稍后再取"})
+            else:
+                try:
+                    js(200, _board_data())
+                finally:
+                    _board_sem.release()
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
             body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")
@@ -4606,8 +4614,9 @@ function fitClock(){
 function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"?":"&")+"k="+encodeURIComponent(K),true);x.timeout=15000;
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
-function load(){req("GET","board/data",null,function(j){if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
-function poll(){var pu=$("push");req("GET","board/rev"+(pu?"?tw="+pu.clientWidth+"&th="+pu.clientHeight:""),null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
+var busyL=0,busyP=0;
+function load(){if(busyL&&Date.now()-busyL<20000)return;busyL=Date.now();req("GET","board/data",null,function(j){busyL=0;if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
+function poll(){if(busyP&&Date.now()-busyP<20000)return;busyP=Date.now();var pu=$("push");req("GET","board/rev"+(pu?"?tw="+pu.clientWidth+"&th="+pu.clientHeight:""),null,function(j){busyP=0;if(j&&j.ok&&j.rev!==rev)load()})}
 function now(){return Date.now()+off}
 function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())+" · v"+ver}else c.textContent="连不上路由器，重试中…"}
 function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}

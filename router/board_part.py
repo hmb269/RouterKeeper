@@ -9,6 +9,7 @@ BOARD_FILE = os.path.join(BASE_DIR, "board.json")
 _board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
                 "lunar_try": 0, "cooker": None, "cooker_at": 0}
 _board_lock = threading.RLock()
+_board_sem = threading.BoundedSemaphore(3)
 PUSH_RECENT_FILE = os.path.join(BASE_DIR, "push_recent.json")
 _push_local = threading.local()
 
@@ -480,7 +481,14 @@ def _board_http(handler, method):
                 pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
-            js(200, _board_data())                   # 不加锁:里面要等天气,锁住会卡住 App 的保存
+            # 同时最多 3 个在算,多的直接回「忙」,防止请求越堆越多把路由器内存吃光(6.5 以前就这么卡死过)
+            if not _board_sem.acquire(blocking=False):
+                js(503, {"ok": False, "msg": "忙,稍后再取"})
+            else:
+                try:
+                    js(200, _board_data())
+                finally:
+                    _board_sem.release()
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
             body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")
