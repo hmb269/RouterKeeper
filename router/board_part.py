@@ -123,8 +123,11 @@ def _board_save(data):
         c["timer_speak"] = bool(data["timer_speak"])
     if data.get("mid") in ("photos", "said"):
         c["mid"] = data["mid"]
-    if data.get("photo_focus"):                      # App 正在调某张照片:看板马上切到这张
-        c["photo_focus"] = {"id": str(data["photo_focus"])[:16], "t": int(time.time() * 1000)}
+    if "photo_focus" in data:                        # App 正在调某张照片:看板马上切到这张、先不轮播;传空就是调完了
+        if data["photo_focus"]:
+            c["photo_focus"] = {"id": str(data["photo_focus"])[:16], "t": int(time.time() * 1000)}
+        else:
+            c.pop("photo_focus", None)
     if "photo_sec" in data:
         c["photo_sec"] = max(5, min(600, int(data["photo_sec"] or 15)))
     if isinstance(data.get("photos"), list):       # 只改顺序和显示方式;加照片、删照片走 board.photo_add / photo_del

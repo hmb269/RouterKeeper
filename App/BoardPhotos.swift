@@ -105,17 +105,51 @@ struct BoardPhotoEditSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
     @State private var confirmDel = false
+    @State private var dragStart: (Double, Double)?
+    @State private var zoomStart: Double?
+
+    /// 手指挪多少，照片就跟着挪多少（换算成 0–100 的位置）
+    private func dragGesture(_ box: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { v in
+                if dragStart == nil { dragStart = (photo.x, photo.y) }
+                guard let st = dragStart else { return }
+                let w = CGFloat(max(photo.w, 1)), h = CGFloat(max(photo.h, 1))
+                let base = photo.fit == "contain" ? min(box.width / w, box.height / h) : max(box.width / w, box.height / h)
+                let k = base * CGFloat(photo.z)
+                let spanX = box.width - w * k, spanY = box.height - h * k
+                if abs(spanX) > 1 { photo.x = clamp(st.0 + Double(v.translation.width / spanX * 100)) }
+                if abs(spanY) > 1 { photo.y = clamp(st.1 + Double(v.translation.height / spanY * 100)) }
+            }
+            .onEnded { _ in dragStart = nil }
+    }
+
+    private var zoomGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { v in
+                if zoomStart == nil { zoomStart = photo.z }
+                let z = (zoomStart ?? 1) * Double(v.magnification)
+                photo.z = (min(3, max(1, z)) * 100).rounded() / 100
+            }
+            .onEnded { _ in zoomStart = nil }
+    }
+
+    private func clamp(_ v: Double) -> Double { (min(100, max(0, v)) * 10).rounded() / 10 }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    BoardPhotoFrame(image: image, p: photo)
+                    GeometryReader { g in
+                        BoardPhotoFrame(image: image, p: photo)
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(dragGesture(g.size).simultaneously(with: zoomGesture))
+                    }
                         .aspectRatio(boardTileAspect, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         .listRowInsets(EdgeInsets(top: 12, leading: 40, bottom: 12, trailing: 40))
                         .listRowBackground(Color.clear)
-                } footer: { Text("这就是看板上的样子。边调边看 iPad，它会切到这张照片。") }
+                } footer: { Text("这就是看板上的样子：一根手指拖动挪位置，两根手指捏合放大缩小。边调边看 iPad，它会切到这张照片跟着变。") }
 
                 Section {
                     Picker("显示方式", selection: $photo.fit) {
@@ -124,8 +158,8 @@ struct BoardPhotoEditSheet: View {
                     }
                     .pickerStyle(.segmented)
                     VStack(alignment: .leading) {
-                        HStack { Text("放大"); Spacer(); Text(String(format: "%.1f 倍", photo.z)).foregroundStyle(.secondary) }
-                        Slider(value: $photo.z, in: 1...3, step: 0.1)
+                        HStack { Text("放大"); Spacer(); Text(String(format: "%.2f 倍", photo.z)).foregroundStyle(.secondary) }
+                        Slider(value: $photo.z, in: 1...3, step: 0.05)
                     }
                     VStack(alignment: .leading) {
                         HStack { Text("左右位置"); Spacer(); Text(posText(photo.x, "靠左", "靠右")).foregroundStyle(.secondary) }
@@ -163,7 +197,7 @@ struct BoardPhotoEditSheet: View {
             .confirmationDialog("从看板删掉这张照片？手机相册里的不受影响。", isPresented: $confirmDel, titleVisibility: .visible) {
                 Button("删掉", role: .destructive) { onDelete(); dismiss() }
             }
-            .task { await loadImage() }
+            .task(id: photo.id) { image = nil; await loadImage() }
         }
     }
 
@@ -186,24 +220,27 @@ struct BoardPhotoThumb: View {
     let p: BoardPhoto
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            if let img = phase.image {
-                img.resizable().scaledToFill()
-            } else if phase.error != nil {
-                Image(systemName: "photo").foregroundStyle(.secondary)
-            } else {
-                ProgressView()
+        Color.black.opacity(0.3)
+            .frame(height: 84)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else if phase.error != nil {
+                        Image(systemName: "photo").foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                    }
+                }
             }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 84)
-        .background(Color.black.opacity(0.3))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(alignment: .bottomTrailing) {
-            Text(p.fit == "contain" ? "完整" : "填满")
-                .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(5)
-        }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                Text(p.fit == "contain" ? "完整" : "填满")
+                    .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(5)
+            }
     }
 }

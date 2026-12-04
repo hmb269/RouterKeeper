@@ -203,7 +203,8 @@ struct BoardSettingsView: View {
     @State private var photoFocus: String?
     @State private var pickItems: [PhotosPickerItem] = []
     @State private var uploading: String?
-    @State private var editIdx: Int?
+    @State private var editing: EditTarget?
+    struct EditTarget: Identifiable { var id: String }
     @State private var switches: Set<Int> = []
     @State private var nightOn = true
     @State private var nightFrom = Date()
@@ -276,7 +277,7 @@ struct BoardSettingsView: View {
             guard ready, v != lastSaved else { return }
             saveTask?.cancel()
             saveTask = Task {
-                try? await Task.sleep(nanoseconds: 700_000_000)      // 拖颜色、打字时等手停下再存
+                try? await Task.sleep(nanoseconds: photoFocus != nil ? 250_000_000 : 700_000_000)   // 拖颜色、打字时等手停下再存；调照片时快一点，iPad 跟得上
                 if Task.isCancelled { return }
                 await save(quiet: true)
             }
@@ -449,7 +450,7 @@ struct BoardSettingsView: View {
                 if !photos.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
                         ForEach(Array(photos.enumerated()), id: \.element.id) { i, p in
-                            Button { photoFocus = p.id; editIdx = i; Task { await save(quiet: true) } } label: {
+                            Button { photoFocus = p.id; editing = EditTarget(id: p.id); Task { await save(quiet: true) } } label: {
                                 BoardPhotoThumb(url: BoardPhotoTool.url(host: lanHost, key: info.cfg.key, id: p.id, thumb: true), p: p)
                             }
                             .buttonStyle(.plain)
@@ -476,20 +477,26 @@ struct BoardSettingsView: View {
             guard !items.isEmpty else { return }
             Task { await upload(items) }
         }
-        .sheet(isPresented: Binding(get: { editIdx != nil }, set: { if !$0 { editIdx = nil; photoFocus = nil } })) {
-            if let i = editIdx, i < photos.count {
+        .sheet(item: $editing, onDismiss: endEdit) { t in
+            if let i = photos.firstIndex(where: { $0.id == t.id }) {
                 BoardPhotoEditSheet(photo: $photos[i], host: lanHost, key: info.cfg.key, index: i, count: photos.count,
                                     onMove: { d in movePhoto(i, d) },
-                                    onDelete: { Task { await deletePhoto(photos[i].id) } })
+                                    onDelete: { Task { await deletePhoto(t.id) } })
+                    .id(t.id)
             }
         }
+    }
+
+    /// 关掉调整页：告诉看板调完了，接着轮播
+    private func endEdit() {
+        photoFocus = ""
+        Task { await save(quiet: true); photoFocus = nil }
     }
 
     private func movePhoto(_ i: Int, _ d: Int) {
         let j = i + d
         guard j >= 0, j < photos.count else { return }
         photos.swapAt(i, j)
-        editIdx = j
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
@@ -517,8 +524,7 @@ struct BoardSettingsView: View {
     }
 
     private func deletePhoto(_ id: String) async {
-        editIdx = nil
-        photoFocus = nil
+        editing = nil
         do {
             _ = try await api.lan("board.photo_del", ["id": id], as: BoardOK.self)
             toast = "删掉了"
