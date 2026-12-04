@@ -62,11 +62,12 @@ struct BoardCfg: Decodable {
     var timers: [Int]
     var timerSpeak: Bool?
     var alarmMin: Int
+    var timerNames: [String]
     var switches: [Int]
     var night: BoardNight
     var nbaTeams: [String]
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, alarmMin, switches, night, nbaTeams }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -84,6 +85,7 @@ struct BoardCfg: Decodable {
         timers = (c.soft([Double].self, .timers, [60, 120])).map { Int($0) }
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
         alarmMin = Int(c.soft(Double.self, .alarmMin, 10))
+        timerNames = c.soft([String].self, .timerNames, [])
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
@@ -185,6 +187,7 @@ struct BoardSettingsView: View {
     @State private var countdowns: [BoardCountdown] = []
     @State private var says: [String] = []
     @State private var tms: [Int] = [60, 120, 121]   // 三个快捷倒计时（分钟），0 = 不用
+    @State private var tnames: [String] = ["", "", ""]   // 按钮标题，可不填
     @State private var nba: [String] = ["LAL", "PHI"]
     @State private var pickNBA = false
     @State private var switches: Set<Int> = []
@@ -208,7 +211,7 @@ struct BoardSettingsView: View {
     private var snapshot: String {
         [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message,
          countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|"),
-         tms.map(String.init).joined(separator: ","), nba.joined(separator: ","), "\(timerSpeak)", "\(alarmMin)", switches.sorted().map(String.init).joined(separator: ","),
+         tms.map(String.init).joined(separator: ","), tnames.joined(separator: "|"), nba.joined(separator: ","), "\(timerSpeak)", "\(alarmMin)", switches.sorted().map(String.init).joined(separator: ","),
          "\(nightOn)", hmStr(nightFrom), hmStr(nightTo), "\(nightLevel)"].joined(separator: "§")
     }
 
@@ -378,13 +381,13 @@ struct BoardSettingsView: View {
         Group {
             Section {
                 ForEach(0..<3, id: \.self) { k in
-                    DurationRow(title: "按钮 \(k + 1)", minutes: $tms[k])
+                    DurationRow(index: k + 1, name: $tnames[k], minutes: $tms[k])
                 }
                 Toggle("时间到了让小爱也说一声", isOn: $timerSpeak)
                 Picker("到点后全屏闪烁", selection: $alarmMin) {
                     ForEach([1, 3, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
                 }
-            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。时间到了全屏闪烁，闪够设定的时间自动回到正常页面，倒计时卡片上留一个「未确认」，点「知道了」才消掉。") }
+            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。填了标题（如「测血糖」），按钮和倒计时卡片中间就显示标题，到点也说「测血糖时间到了」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。时间到了全屏闪烁，闪够设定的时间自动回到正常页面，倒计时卡片上留一个「未确认」，点「知道了」才消掉。") }
 
             Section {
                 let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
@@ -485,6 +488,7 @@ struct BoardSettingsView: View {
             countdowns = c.countdowns
             says = c.says
             tms = (c.timers + [0, 0, 0]).prefix(3).map { $0 }
+            tnames = (c.timerNames + ["", "", ""]).prefix(3).map { $0 }
             nba = c.nbaTeams
             timerSpeak = c.timerSpeak ?? true
             alarmMin = c.alarmMin
@@ -512,6 +516,7 @@ struct BoardSettingsView: View {
             "timer_speak": timerSpeak,
             "alarm_min": alarmMin,
             "timers": tms.filter { $0 > 0 },
+            "timer_names": zip(tms, tnames).filter { $0.0 > 0 }.map { $0.1.trimmingCharacters(in: .whitespaces) },
             "nba_teams": nba,
             "switches": Array(switches),
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
@@ -536,23 +541,31 @@ struct BoardSettingsView: View {
 // MARK: - 倒计时时长（小时 + 分钟）
 
 private struct DurationRow: View {
-    let title: String
+    let index: Int
+    @Binding var name: String
     @Binding var minutes: Int
 
     var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Picker("", selection: Binding(get: { minutes / 60 }, set: { minutes = $0 * 60 + minutes % 60 })) {
-                ForEach(0..<13, id: \.self) { Text("\($0) 小时").tag($0) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("按钮 \(index)").foregroundStyle(minutes == 0 ? .secondary : .primary)
+                TextField("标题（可不填），如 测血糖", text: $name)
+                    .multilineTextAlignment(.trailing)
+                    .onChange(of: name) { _, v in if v.count > 8 { name = String(v.prefix(8)) } }
             }
-            .labelsHidden().pickerStyle(.menu)
-            Picker("", selection: Binding(get: { minutes % 60 }, set: { minutes = minutes / 60 * 60 + $0 })) {
-                ForEach(0..<60, id: \.self) { Text("\($0) 分钟").tag($0) }
+            HStack {
+                Spacer()
+                Picker("", selection: Binding(get: { minutes / 60 }, set: { minutes = $0 * 60 + minutes % 60 })) {
+                    ForEach(0..<13, id: \.self) { Text("\($0) 小时").tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu)
+                Picker("", selection: Binding(get: { minutes % 60 }, set: { minutes = minutes / 60 * 60 + $0 })) {
+                    ForEach(0..<60, id: \.self) { Text("\($0) 分钟").tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu)
             }
-            .labelsHidden().pickerStyle(.menu)
         }
-        .foregroundStyle(minutes == 0 ? .secondary : .primary)
+        .padding(.vertical, 2)
     }
 }
 

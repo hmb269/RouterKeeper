@@ -33,6 +33,7 @@ BOARD_DEFAULT = {
     "timers": [60, 120, 121],
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
+    "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -113,6 +114,8 @@ def _board_save(data):
         c["nba_teams"] = [str(x).upper() for x in data["nba_teams"] if str(x).upper() in NBA_TEAMS][:6]
     if isinstance(data.get("timers"), list):
         c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
+    if isinstance(data.get("timer_names"), list):
+        c["timer_names"] = [str(x or "").strip()[:8] for x in data["timer_names"]][:3]
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if "alarm_min" in data:
@@ -299,10 +302,12 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
+    out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
     if isinstance(t, dict) and t.get("end"):
-        out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
+        out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0),
+                        "name": t.get("name") or ""}
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
     said = _read_json(SAID_RECENT_FILE, [])
@@ -355,13 +360,14 @@ def _board_act(body):
         return r if isinstance(r, dict) else {"msg": "好了"}
     if act == "timer_start":
         m = max(1, min(1440, int(body.get("min") or 0)))
+        name = str(body.get("name") or "").strip()[:8]
         now = int(time.time())
         with _board_lock:
             c = _read_json(BOARD_FILE, {})
-            c["timer"] = {"start": now, "end": now + m * 60, "min": m}
+            c["timer"] = {"start": now, "end": now + m * 60, "min": m, "name": name}
             c["rev"] = int(c.get("rev") or 0) + 1
             _write_json(BOARD_FILE, c)
-        return {"msg": f"开始倒计时 {_dur_cn(m)}"}
+        return {"msg": f"开始倒计时 {name + ' ' if name else ''}{_dur_cn(m)}"}
     if act in ("timer_stop", "timer_ack"):
         with _board_lock:
             c = _read_json(BOARD_FILE, {})
@@ -492,7 +498,7 @@ def _board_loop():
                     c["timer"] = t
                     _write_json(BOARD_FILE, c)
             if due and c.get("timer_speak", True):
-                _speak_call({"from": "家庭看板", "text": f"倒计时{_dur_cn(t.get('min'))}到了".replace(" ", ""), "app": "sms"},
+                _speak_call({"from": "家庭看板", "text": (f"{t['name']}时间到了" if t.get("name") else f"倒计时{_dur_cn(t.get('min'))}到了").replace(" ", ""), "app": "sms"},
                             source="家庭看板", bypass=True)
         except Exception as e:
             log(f"看板计时出错: {e}")
