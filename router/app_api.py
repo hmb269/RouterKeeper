@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.4"
+VERSION = "6.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3335,8 +3335,12 @@ def _hex(v, d):
     return v if re.fullmatch(r"#[0-9a-fA-F]{6}", v) else d
 
 
+_board_tile_size = {}
+
+
 def board_get(data):
     c = _board_cfg()
+    c["tile_size"] = _read_json(BOARD_FILE, {}).get("tile_size") or [270, 234]
     virt = []
     try:
         virt = [{"id": v.get("id"), "name": v.get("name"), "type": v.get("type")}
@@ -3736,6 +3740,16 @@ def _board_http(handler, method):
                 handler.end_headers()
                 handler.wfile.write(body)
         elif u.path == "/board/rev" and method == "GET":
+            try:                                     # 看板顺便报一下中间卡片多大,App 的照片预览按这个比例画
+                tw, th = int((q.get("tw") or ["0"])[0]), int((q.get("th") or ["0"])[0])
+                if 100 < tw < 3000 and 100 < th < 3000 and [tw, th] != _board_tile_size.get("v"):
+                    _board_tile_size["v"] = [tw, th]
+                    with _board_lock:
+                        cc = _read_json(BOARD_FILE, {})
+                        cc["tile_size"] = [tw, th]
+                        _write_json(BOARD_FILE, cc)
+            except Exception:
+                pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
             with _board_lock:
@@ -4536,7 +4550,7 @@ function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
 function load(){req("GET","board/data",null,function(j){if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
-function poll(){req("GET","board/rev",null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
+function poll(){var pu=$("push");req("GET","board/rev"+(pu?"?tw="+pu.clientWidth+"&th="+pu.clientHeight:""),null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
 function now(){return Date.now()+off}
 function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())+" · v"+ver}else c.textContent="连不上路由器，重试中…"}
 function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}

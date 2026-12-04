@@ -63,8 +63,12 @@ def _hex(v, d):
     return v if re.fullmatch(r"#[0-9a-fA-F]{6}", v) else d
 
 
+_board_tile_size = {}
+
+
 def board_get(data):
     c = _board_cfg()
+    c["tile_size"] = _read_json(BOARD_FILE, {}).get("tile_size") or [270, 234]
     virt = []
     try:
         virt = [{"id": v.get("id"), "name": v.get("name"), "type": v.get("type")}
@@ -464,6 +468,16 @@ def _board_http(handler, method):
                 handler.end_headers()
                 handler.wfile.write(body)
         elif u.path == "/board/rev" and method == "GET":
+            try:                                     # 看板顺便报一下中间卡片多大,App 的照片预览按这个比例画
+                tw, th = int((q.get("tw") or ["0"])[0]), int((q.get("th") or ["0"])[0])
+                if 100 < tw < 3000 and 100 < th < 3000 and [tw, th] != _board_tile_size.get("v"):
+                    _board_tile_size["v"] = [tw, th]
+                    with _board_lock:
+                        cc = _read_json(BOARD_FILE, {})
+                        cc["tile_size"] = [tw, th]
+                        _write_json(BOARD_FILE, cc)
+            except Exception:
+                pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
             with _board_lock:

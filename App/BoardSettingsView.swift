@@ -70,8 +70,9 @@ struct BoardCfg: Decodable {
     var mid: String
     var photos: [BoardPhoto]
     var photoSec: Int
+    var tileSize: [Double]
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, mid, photos, photoSec }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, mid, photos, photoSec, tileSize }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -96,6 +97,7 @@ struct BoardCfg: Decodable {
         mid = c.soft(String.self, .mid, "photos")
         photos = c.soft([BoardPhoto].self, .photos, [])
         photoSec = Int(c.soft(Double.self, .photoSec, 15))
+        tileSize = c.soft([Double].self, .tileSize, [270, 234])
     }
 }
 
@@ -479,7 +481,7 @@ struct BoardSettingsView: View {
         }
         .sheet(item: $editing, onDismiss: endEdit) { t in
             if let i = photos.firstIndex(where: { $0.id == t.id }) {
-                BoardPhotoEditSheet(photo: $photos[i], host: lanHost, key: info.cfg.key, index: i, count: photos.count,
+                BoardPhotoEditSheet(photo: $photos[i], host: lanHost, key: info.cfg.key, aspect: tileAspect(info), index: i, count: photos.count,
                                     onMove: { d in movePhoto(i, d) },
                                     onDelete: { Task { await deletePhoto(t.id) } })
                     .id(t.id)
@@ -491,6 +493,13 @@ struct BoardSettingsView: View {
     private func endEdit() {
         photoFocus = ""
         Task { await save(quiet: true); photoFocus = nil }
+    }
+
+    /// iPad 上中间卡片的宽高比（看板自己报上来的，没报过就用默认）
+    private func tileAspect(_ info: BoardInfo) -> CGFloat {
+        let t = info.cfg.tileSize
+        guard t.count == 2, t[0] > 0, t[1] > 0 else { return boardTileAspect }
+        return CGFloat(t[0] / t[1])
     }
 
     private func movePhoto(_ i: Int, _ d: Int) {

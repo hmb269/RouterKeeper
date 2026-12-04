@@ -73,22 +73,24 @@ struct BoardPhotoFrame: View {
             let iw = w * k, ih = h * k
             let ox = (tw - iw) * CGFloat(p.x) / 100
             let oy = (th - ih) * CGFloat(p.y) / 100
-            ZStack(alignment: .topLeading) {
-                Color.black
-                if let image {
-                    if p.fit == "contain" || iw < tw || ih < th {
+            Color.black
+                .overlay {
+                    if let image, p.fit == "contain" || iw < tw || ih < th {
                         Image(uiImage: image).resizable().scaledToFill()
                             .frame(width: tw, height: th).blur(radius: 18).brightness(-0.25).clipped()
                     }
-                    Image(uiImage: image).resizable()
-                        .frame(width: iw, height: ih)
-                        .offset(x: ox, y: oy)
-                } else {
-                    ProgressView().frame(width: tw, height: th)
                 }
-            }
-            .frame(width: tw, height: th)
-            .clipped()
+                .overlay(alignment: .topLeading) {
+                    if let image {
+                        Image(uiImage: image).resizable()
+                            .frame(width: iw, height: ih)
+                            .offset(x: ox, y: oy)
+                    } else {
+                        ProgressView().frame(width: tw, height: th)
+                    }
+                }
+                .frame(width: tw, height: th, alignment: .topLeading)
+                .clipped()
         }
     }
 }
@@ -98,6 +100,7 @@ struct BoardPhotoEditSheet: View {
     @Binding var photo: BoardPhoto
     let host: String
     let key: String
+    var aspect: CGFloat = boardTileAspect
     let index: Int
     let count: Int
     var onMove: (Int) -> Void
@@ -145,7 +148,7 @@ struct BoardPhotoEditSheet: View {
                             .contentShape(Rectangle())
                             .highPriorityGesture(dragGesture(g.size).simultaneously(with: zoomGesture))
                     }
-                        .aspectRatio(boardTileAspect, contentMode: .fit)
+                        .aspectRatio(aspect, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         .listRowInsets(EdgeInsets(top: 12, leading: 40, bottom: 12, trailing: 40))
                         .listRowBackground(Color.clear)

@@ -425,7 +425,7 @@ function req(m,u,b,cb){var x=new XMLHttpRequest();x.open(m,u+(u.indexOf("?")<0?"
   x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}cb(x.status===200?j:null,j)};x.onerror=x.ontimeout=function(){cb(null)};
   if(b){x.setRequestHeader("Content-Type","application/json");x.send(JSON.stringify(b))}else x.send()}
 function load(){req("GET","board/data",null,function(j){if(j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;D=j;off=j.ts*1000-Date.now();rev=j.rev;lastOk=Date.now();render();clock()}conn()})}
-function poll(){req("GET","board/rev",null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
+function poll(){var pu=$("push");req("GET","board/rev"+(pu?"?tw="+pu.clientWidth+"&th="+pu.clientHeight:""),null,function(j){if(j&&j.ok&&j.rev!==rev)load()})}
 function now(){return Date.now()+off}
 function conn(){var a=(Date.now()-lastOk)/1000,c=$("conn");if(!lastOk)c.textContent="连接中…";else if(a<20){var n=new Date(lastOk);c.textContent="已同步 "+pad(n.getHours())+":"+pad(n.getMinutes())+" · v"+ver}else c.textContent="连不上路由器，重试中…"}
 function toast(t){var e=$("toast");e.textContent=t;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},2200)}
