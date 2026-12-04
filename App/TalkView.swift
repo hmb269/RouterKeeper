@@ -5,7 +5,7 @@ struct TalkView: View {
     @EnvironmentObject var api: RouterAPI
     @Environment(\.dismiss) private var dismiss
     @StateObject private var rec = VoiceRecorder()
-    @AppStorage("speakForce") private var force = true
+    private let force = false      // 按「有人才念 / 全部都念」来
     @State private var phase = Phase.recording
     @State private var info = ""
     @State private var pulse = false
@@ -28,9 +28,6 @@ struct TalkView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    Toggle(isOn: $force) { Text("没人也念").font(.footnote) }
-                        .toggleStyle(.switch)
-                        .fixedSize()
                 }
                 .padding(.horizontal, 20)
 

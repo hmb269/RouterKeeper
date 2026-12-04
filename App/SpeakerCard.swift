@@ -12,7 +12,7 @@ struct SpeakerCard: View {
     @State private var messageOK = true
     @State private var text = ""
     @AppStorage("speakLang") private var lang = ""
-    @AppStorage("speakForce") private var force = true      // 不管有没有人都念
+    private let force = false      // 自己发的也按「有人才念 / 全部都念」来，不单独开后门
     @State private var showTalk = false
     @State private var sending = false
     @StateObject private var rec = VoiceRecorder()
@@ -166,10 +166,6 @@ struct SpeakerCard: View {
                         .buttonStyle(.plain)
                 }
                 Spacer()
-                Toggle(isOn: $force) { Text("没人也念").font(.caption) }
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .fixedSize()
             }
         }
     }
