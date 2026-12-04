@@ -111,7 +111,7 @@ def _board_save(data):
     if isinstance(data.get("nba_teams"), list):
         c["nba_teams"] = [str(x).upper() for x in data["nba_teams"] if str(x).upper() in NBA_TEAMS][:6]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0})[:3]
+        c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
@@ -673,4 +673,5 @@ def _board_nba(teams):
                 "time": f"{dt:%H:%M}", "day": day, "week": "周" + wk[dt.weekday()]}
     return {"teams": [NBA_TEAMS[t] for t in teams],
             "games": [fmt(g) for g in sorted(out_today, key=lambda g: g["t"])][:2],
-            "next": [fmt(g, g["team"]) for g in out_next if g["id"] not in [x["id"] for x in out_today]][:2]}
+            "next": [fmt(g, g["team"]) for g in sorted(out_next, key=lambda g: g["t"])
+                     if g["id"] not in [x["id"] for x in out_today]][:2]}

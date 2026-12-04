@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.5"
+VERSION = "5.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3381,7 +3381,7 @@ def _board_save(data):
     if isinstance(data.get("nba_teams"), list):
         c["nba_teams"] = [str(x).upper() for x in data["nba_teams"] if str(x).upper() in NBA_TEAMS][:6]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0})[:3]
+        c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
@@ -3943,7 +3943,8 @@ def _board_nba(teams):
                 "time": f"{dt:%H:%M}", "day": day, "week": "周" + wk[dt.weekday()]}
     return {"teams": [NBA_TEAMS[t] for t in teams],
             "games": [fmt(g) for g in sorted(out_today, key=lambda g: g["t"])][:2],
-            "next": [fmt(g, g["team"]) for g in out_next if g["id"] not in [x["id"] for x in out_today]][:2]}
+            "next": [fmt(g, g["team"]) for g in sorted(out_next, key=lambda g: g["t"])
+                     if g["id"] not in [x["id"] for x in out_today]][:2]}
 
 
 BOARD_HTML = r'''<!doctype html>
@@ -4035,6 +4036,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .nr{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:12px;font-size:17px;white-space:nowrap}
 .nr .nt{-webkit-flex:1;flex:1;font-size:17px}
 .nr .sc{font-size:22px;font-weight:300;margin-left:8px}
+.nn{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;font-size:26px;font-weight:300;color:var(--fg2);letter-spacing:.06em}
 .nx{margin-top:auto;font-size:13px;color:var(--fg2);line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nx b{color:var(--fg3);font-weight:400;margin-right:8px;letter-spacing:.08em}
 .sd{font-size:21px;color:var(--fg);margin-top:16px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
@@ -4209,15 +4211,15 @@ var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
   var G=N.games||[],X=N.next||[],h='<div class="th"><span>NBA</span><span>'+esc((N.teams||[]).join(" · "))+'</span></div>';
-  function vs(g){return'<b>'+esc(g.team)+'</b><i>'+(g.home?"vs":"@")+'</i>'+esc(g.opp)+'<small>'+(g.home?"主场":"客场")+'</small>'}
+  function vs(g){return'<b>'+esc(g.team)+'</b><i>VS</i>'+esc(g.opp)+'<small>'+(g.home?"主场":"客场")+'</small>'}
   function res(g){return g.my>g.op?'<span style="color:var(--acc)">胜</span>':'<span style="color:var(--fg3)">负</span>'}
   if(G.length===1){var g=G[0];h+='<div class="ng"><div class="nt">'+vs(g)+'</div>';
     if(g.state==="pre")h+='<div class="ns">'+g.time+'</div><div class="nd">'+g.day+'开打</div>';
     else h+='<div class="ns"><span class="'+(g.my>=g.op?"w":"")+'">'+g.my+'</span><em>:</em>'+g.op+'</div><div class="nd'+(g.state==="in"?" live":"")+'">'+(g.state==="in"?"● 直播中　":"")+esc(g.detail)+(g.state==="post"?"　"+res(g):"")+'</div>';
     h+='</div>'}
   else for(var i=0;i<G.length;i++){var q=G[i];h+='<div class="nr"><div class="nt">'+vs(q)+'</div><div class="sc">'+(q.state==="pre"?q.time:(q.my+" : "+q.op))+'</div></div><div class="nd'+(q.state==="in"?" live":"")+'">'+(q.state==="pre"?q.day+"开打":esc(q.detail)+(q.state==="post"?"　"+res(q):""))+'</div>'}
-  if(X.length){h+='<div class="nx">';for(var j=0;j<X.length&&j<(G.length?1:2);j++){var n=X[j];h+='<div><b>下一场</b>'+n.day+' '+n.week+' '+n.time+'　'+esc(n.team)+(n.home?" vs ":" @ ")+esc(n.opp)+'</div>'}h+='</div>'}
-  if(!G.length&&!X.length)h+='<div class="nd" style="margin-top:16px">'+(N.error?"比分暂时获取不到":"最近一周没有比赛")+'</div>';
+  if(!G.length)h+='<div class="nn">'+(N.error?"比分暂时获取不到":"今天没有比赛")+'</div>';
+  if(X.length){h+='<div class="nx">';for(var j=0;j<X.length&&j<(G.length?1:2);j++){var n=X[j];h+='<div><b>下一场</b>'+n.day+' '+n.week+' '+n.time+'　'+esc(n.team)+" VS "+esc(n.opp)+'</div>'}h+='</div>'}
   $("nba").innerHTML=h;
 }
 var actsKey="";
