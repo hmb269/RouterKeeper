@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.5"
+VERSION = "6.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3752,8 +3752,7 @@ def _board_http(handler, method):
                 pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
-            with _board_lock:
-                js(200, _board_data())
+            js(200, _board_data())                   # 不加锁:里面要等天气,锁住会卡住 App 的保存
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
             body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")
@@ -4016,7 +4015,7 @@ def _nba_day(key, today_key):
     return games
 
 
-def _board_nba(teams):
+def _board_nba_fetch(teams):
     teams = [t for t in teams if t in NBA_TEAMS] or ["LAL", "PHI"]
     now = datetime.now()                                   # 路由器是北京时间
     today = now.date()
@@ -4121,6 +4120,44 @@ def board_photo_del(data):
         except Exception:
             pass
     return {"ok": True, "msg": "删掉了"}
+
+
+# 比分在后台线程里取,看板要数据时直接给上次的结果,不等网络(ESPN 慢的时候不能把整个看板卡住)
+_nba_bg = {"key": None, "data": None, "at": 0.0, "busy": False}
+
+
+def _board_nba(teams):
+    key = ",".join(t for t in teams if t in NBA_TEAMS) or "LAL,PHI"
+    st = _nba_bg
+    live = any(g.get("state") == "in" for g in ((st["data"] or {}).get("games") or []))
+    stale = st["key"] != key or time.time() - st["at"] > (30 if live else 120)
+    if stale and not st["busy"]:
+        st["busy"] = True
+
+        def job():
+            try:
+                d = _board_nba_fetch(key.split(","))
+            except Exception as e:
+                d = dict(st["data"] or {"games": [], "next": []}) if st["key"] == key else {"games": [], "next": []}
+                d["error"] = str(e)[:80]
+            st.update(key=key, data=d, at=time.time(), busy=False)
+            _board_bump_rev()
+
+        threading.Thread(target=job, daemon=True).start()
+    if st["key"] == key and st["data"] is not None:
+        return st["data"]
+    return {"teams": [NBA_TEAMS[t] for t in key.split(",") if t in NBA_TEAMS], "games": [], "next": [], "loading": True}
+
+
+def _board_bump_rev():
+    """后台拿到新数据:让看板马上来取"""
+    try:
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+    except Exception:
+        pass
 
 
 BOARD_HTML = r'''<!doctype html>
@@ -4479,7 +4516,7 @@ function renderNBA(){
     else h+='<div class="ns"><span class="'+(g.my>=g.op?"w":"")+'">'+g.my+'</span><em>:</em>'+g.op+'</div><div class="nd'+(g.state==="in"?" live":"")+'">'+(g.state==="in"?"● 直播中　":"")+esc(g.detail)+(g.state==="post"?"　"+res(g):"")+'</div>';
     h+='</div>'}
   else for(var i=0;i<G.length;i++){var q=G[i];h+='<div class="nr"><div class="nt">'+vs(q)+'</div><div class="sc">'+(q.state==="pre"?q.time:(q.my+" : "+q.op))+'</div></div><div class="nd'+(q.state==="in"?" live":"")+'">'+(q.state==="pre"?q.day+"开打":esc(q.detail)+(q.state==="post"?"　"+res(q):""))+'</div>'}
-  if(!G.length)h+='<div class="nn">'+(N.error?"比分暂时获取不到":"今天没有比赛")+'</div>';
+  if(!G.length)h+='<div class="nn">'+(N.loading?"正在获取比赛…":N.error&&!X.length?"比分暂时获取不到":"今天没有比赛")+'</div>';
   if(X.length){h+='<div class="nx">';for(var j=0;j<X.length&&j<(G.length?1:2);j++){var n=X[j];h+='<div><b>下一场</b>'+n.day+' '+n.week+' '+n.time+'　'+esc(n.team)+" VS "+esc(n.opp)+'</div>'}h+='</div>'}
   $("nba").innerHTML=h;
 }

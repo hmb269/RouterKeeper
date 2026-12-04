@@ -480,8 +480,7 @@ def _board_http(handler, method):
                 pass
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
-            with _board_lock:
-                js(200, _board_data())
+            js(200, _board_data())                   # 不加锁:里面要等天气,锁住会卡住 App 的保存
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
             body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")
@@ -744,7 +743,7 @@ def _nba_day(key, today_key):
     return games
 
 
-def _board_nba(teams):
+def _board_nba_fetch(teams):
     teams = [t for t in teams if t in NBA_TEAMS] or ["LAL", "PHI"]
     now = datetime.now()                                   # 路由器是北京时间
     today = now.date()
@@ -849,3 +848,41 @@ def board_photo_del(data):
         except Exception:
             pass
     return {"ok": True, "msg": "删掉了"}
+
+
+# 比分在后台线程里取,看板要数据时直接给上次的结果,不等网络(ESPN 慢的时候不能把整个看板卡住)
+_nba_bg = {"key": None, "data": None, "at": 0.0, "busy": False}
+
+
+def _board_nba(teams):
+    key = ",".join(t for t in teams if t in NBA_TEAMS) or "LAL,PHI"
+    st = _nba_bg
+    live = any(g.get("state") == "in" for g in ((st["data"] or {}).get("games") or []))
+    stale = st["key"] != key or time.time() - st["at"] > (30 if live else 120)
+    if stale and not st["busy"]:
+        st["busy"] = True
+
+        def job():
+            try:
+                d = _board_nba_fetch(key.split(","))
+            except Exception as e:
+                d = dict(st["data"] or {"games": [], "next": []}) if st["key"] == key else {"games": [], "next": []}
+                d["error"] = str(e)[:80]
+            st.update(key=key, data=d, at=time.time(), busy=False)
+            _board_bump_rev()
+
+        threading.Thread(target=job, daemon=True).start()
+    if st["key"] == key and st["data"] is not None:
+        return st["data"]
+    return {"teams": [NBA_TEAMS[t] for t in key.split(",") if t in NBA_TEAMS], "games": [], "next": [], "loading": True}
+
+
+def _board_bump_rev():
+    """后台拿到新数据:让看板马上来取"""
+    try:
+        with _board_lock:
+            c = _read_json(BOARD_FILE, {})
+            c["rev"] = int(c.get("rev") or 0) + 1
+            _write_json(BOARD_FILE, c)
+    except Exception:
+        pass

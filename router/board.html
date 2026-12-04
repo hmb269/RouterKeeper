@@ -354,7 +354,7 @@ function renderNBA(){
     else h+='<div class="ns"><span class="'+(g.my>=g.op?"w":"")+'">'+g.my+'</span><em>:</em>'+g.op+'</div><div class="nd'+(g.state==="in"?" live":"")+'">'+(g.state==="in"?"● 直播中　":"")+esc(g.detail)+(g.state==="post"?"　"+res(g):"")+'</div>';
     h+='</div>'}
   else for(var i=0;i<G.length;i++){var q=G[i];h+='<div class="nr"><div class="nt">'+vs(q)+'</div><div class="sc">'+(q.state==="pre"?q.time:(q.my+" : "+q.op))+'</div></div><div class="nd'+(q.state==="in"?" live":"")+'">'+(q.state==="pre"?q.day+"开打":esc(q.detail)+(q.state==="post"?"　"+res(q):""))+'</div>'}
-  if(!G.length)h+='<div class="nn">'+(N.error?"比分暂时获取不到":"今天没有比赛")+'</div>';
+  if(!G.length)h+='<div class="nn">'+(N.loading?"正在获取比赛…":N.error&&!X.length?"比分暂时获取不到":"今天没有比赛")+'</div>';
   if(X.length){h+='<div class="nx">';for(var j=0;j<X.length&&j<(G.length?1:2);j++){var n=X[j];h+='<div><b>下一场</b>'+n.day+' '+n.week+' '+n.time+'　'+esc(n.team)+" VS "+esc(n.opp)+'</div>'}h+='</div>'}
   $("nba").innerHTML=h;
 }
