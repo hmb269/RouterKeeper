@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.1"
+VERSION = "7.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -6981,11 +6981,20 @@ def _mi_check_now():
 
 
 def _mi_loop():
-    time.sleep(180)
+    time.sleep(20)
     last = 0
     while True:
         try:
             _mi_patch_log(_g.get("_speak"))
+            _mi_patch_tts(_g.get("_speak"))
+            if not _mi_local_cfg().get("token") and not _mi_local_cfg().get("tried"):
+                c0 = _mi_local_cfg()
+                c0["tried"] = True
+                _write_json(MI_LOCAL_FILE, c0)
+                try:
+                    mi_local_detect({})
+                except Exception as e:
+                    log(f"[音箱] 本地念:自动查找没成功:{e}")
             if time.time() - last > 6 * 3600:
                 last = time.time()
                 _mi_check_now()
@@ -7014,7 +7023,8 @@ def mi_status(data):
     return {"state": c.get("state") or "unknown", "at": c.get("at") or "", "err": c.get("err") or "",
             "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
             "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
-            "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info()}
+            "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info(),
+            "local": {k: v for k, v in _mi_local_cfg().items() if k != "token"} | {"ready": bool(_mi_local_cfg().get("token"))}}
 
 
 def mi_save(data):
@@ -7128,8 +7138,12 @@ def mi_lock_kitchen(data):
     if not d:
         raise ApiError("云端设备列表里没找到厨房传感器")
     ip, tk = str(d.get("localip") or ""), str(d.get("token") or "")
-    if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) or not re.fullmatch(r"[0-9a-fA-F]{32}", tk):
-        raise ApiError("云端给的 IP 或密钥格式不对，没改")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", tk):
+        raise ApiError("云端没给它的设备密钥，没改")
+    if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):          # 云端不给 IP:在家里网段打招呼找
+        ip = _mi_hello_scan({int(did)}).get(int(did), "") if did.isdigit() else ""
+    if not ip:
+        raise ApiError("这个传感器在家里网络里不回应，不支持本地直连，只能继续走小米云端（不影响使用，只是要小米账号登录正常）")
     fn = getattr(sp, "__file__", "") or "/root/speaker/speak.py"
     src = open(fn, encoding="utf-8").read()
     new, n1 = re.subn(r'^OCCUPY_IP\s*=.*$', f'OCCUPY_IP = "{ip}"', src, count=1, flags=re.M)
@@ -7144,6 +7158,221 @@ def mi_lock_kitchen(data):
     subprocess.Popen(["sh", "-c", "sleep 2; /etc/init.d/task-trigger restart"], start_new_session=True)
     return {"ip": ip, "msg": f"厨房传感器改成本地直连了（{ip}）。路由管家正在重启，10 秒后生效。建议在路由器里给 {ip} 设成静态地址"}
 
+
+
+# ---------- 小爱音箱本地念文字 ----------
+# 实测触屏音箱 Pro 8(x08e)在家里用设备密钥直接发 MIoT 动作就能念,不用登录小米。
+# 念文字时先试本地,不行再走 speak.py 原来的云端;喊话(播放录音)只能走云端,不动。
+
+MI_LOCAL_FILE = os.path.join(BASE_DIR, "mi_local.json")
+_mi_local_lock = threading.Lock()
+
+
+def _mi_local_cfg():
+    c = _read_json(MI_LOCAL_FILE, {})
+    return c if isinstance(c, dict) else {}
+
+
+def _mi_subnet():
+    for ip in sorted(_local_ips()):
+        if ip.startswith("192.168.") or ip.startswith("10.") or ip.startswith("172."):
+            return ip.rsplit(".", 1)[0]
+    return "192.168.31"
+
+
+def _mi_hello_scan(want, subnet=None, wait=2.5):
+    """向整个网段发小米局域网「打招呼」包,按回包里的设备 ID 找 IP。want: {did(int)}"""
+    subnet = subnet or _mi_subnet()
+    so = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    so.setblocking(False)
+    hello = bytes.fromhex("21310020" + "ff" * 28)
+    found = {}
+    try:
+        for _ in range(2):
+            for i in range(1, 255):
+                try:
+                    so.sendto(hello, (f"{subnet}.{i}", 54321))
+                except OSError:
+                    pass
+            end = time.time() + wait
+            while time.time() < end:
+                try:
+                    d, (ip, _p) = so.recvfrom(1024)
+                    if len(d) >= 16:
+                        k = int.from_bytes(d[8:12], "big")
+                        if k in want:
+                            found[k] = ip
+                except (BlockingIOError, OSError):
+                    time.sleep(0.05)
+            if want and all(k in found for k in want):
+                break
+    finally:
+        so.close()
+    return found
+
+
+def _mi_tts_pair(sp):
+    """speak.py 里写的 MIoT 播报 siid/aiid,没写就用 x08e 的 7-3"""
+    for k in dir(sp):
+        v = getattr(sp, k, None)
+        if re.search(r"TTS|SPEAK|MIOT", k) and isinstance(v, (tuple, list)) and len(v) == 2 \
+                and all(isinstance(x, int) for x in v):
+            return int(v[0]), int(v[1])
+    return 7, 3
+
+
+def mi_local_detect(data=None):
+    """从云端拿音箱的设备 ID 和密钥(只要登录一次),在家里网段找到 IP,存下来"""
+    sp = _g.get("_speak")
+    if sp is None or not hasattr(sp, "_account"):
+        raise ApiError("小爱模块没加载")
+    import asyncio
+
+    async def run():
+        from aiohttp import ClientSession
+        from miservice import MiIOService
+        async with ClientSession() as s:
+            return await MiIOService(sp._account(s)).device_list()
+
+    try:
+        devs = asyncio.run(run()) or []
+    except Exception as e:
+        raise ApiError(f"从云端查音箱失败（小米账号要先登录正常）：{str(e)[:100]}")
+    spk = [d for d in devs if "wifispeaker" in str(d.get("model", "")).lower()
+           and re.fullmatch(r"[0-9a-fA-F]{32}", str(d.get("token") or "")) and str(d.get("did", "")).isdigit()]
+    if not spk:
+        raise ApiError("云端没找到带密钥的小爱音箱")
+    found = _mi_hello_scan({int(d["did"]) for d in spk})
+    name_hint = ""
+    for k in ("SPEAKER_NAME", "DEVICE_NAME", "MI_DID", "SPEAKER"):
+        v = getattr(sp, k, "")
+        if isinstance(v, str) and v:
+            name_hint = v
+            break
+    pick = None
+    for d in spk:
+        if int(d["did"]) in found and name_hint and (name_hint in str(d.get("name")) or name_hint == str(d.get("did"))):
+            pick = d
+    pick = pick or next((d for d in spk if int(d["did"]) in found and "x08" in str(d.get("model"))), None) \
+        or next((d for d in spk if int(d["did"]) in found), None)
+    if not pick:
+        raise ApiError("家里网络里没有一台小爱音箱回应，这几台都不支持本地念，只能走云端")
+    siid, aiid = _mi_tts_pair(sp)
+    with _mi_local_lock:
+        c = _mi_local_cfg()
+        c.update(did=str(pick["did"]), name=pick.get("name") or "音箱", model=pick.get("model"),
+                 token=pick["token"], ip=found[int(pick["did"])], siid=siid, aiid=aiid)
+        c.setdefault("on", True)
+        _write_json(MI_LOCAL_FILE, c)
+    log(f"[音箱] 本地念:找到 {c['name']}({c['ip']})")
+    return mi_status({})
+
+
+def _mi_local_say(text):
+    """本地念一句。成功返回 True;不行返回 False(调用方再走云端)"""
+    c = _mi_local_cfg()
+    sp = _g.get("_speak")
+    Local = getattr(sp, "_MiioLocal", None)
+    if not (c.get("on") and c.get("token") and c.get("did") and Local and text):
+        return False
+
+    def once(ip):
+        r = Local(ip, c["token"]).call("action", {"did": c["did"], "siid": int(c.get("siid") or 7),
+                                                  "aiid": int(c.get("aiid") or 3), "in": [str(text)[:500]]})
+        return isinstance(r, dict) and r.get("code") == 0
+
+    ip = c.get("ip") or ""
+    try:
+        if ip and once(ip):
+            c2 = _mi_local_cfg()
+            c2.update(ok_at=f"{datetime.now():%m-%d %H:%M}", err="")
+            _write_json(MI_LOCAL_FILE, c2)
+            return True
+    except Exception as e:
+        c["err"] = str(e)[:80]
+    try:                                                  # IP 可能变了:重新找一次
+        new = _mi_hello_scan({int(c["did"])}).get(int(c["did"]))
+        if new and new != ip and once(new):
+            c2 = _mi_local_cfg()
+            c2.update(ip=new, ok_at=f"{datetime.now():%m-%d %H:%M}", err="")
+            _write_json(MI_LOCAL_FILE, c2)
+            log(f"[音箱] 本地念:音箱换了地址 {ip} → {new}")
+            return True
+    except Exception as e:
+        c["err"] = str(e)[:80]
+    c2 = _mi_local_cfg()
+    c2["err"] = c.get("err") or "音箱没回应"
+    _write_json(MI_LOCAL_FILE, c2)
+    return False
+
+
+def _mi_patch_tts(sp):
+    """找到 speak.py 里调 text_to_speech 的那个函数,包一层:先本地念,不行再走原来的云端。"""
+    if sp is None or getattr(sp, "_rk_tts_patched", False):
+        return
+    import inspect
+    target = None
+    for k, f in list(vars(sp).items()):
+        if not (inspect.isfunction(f) and getattr(f, "__module__", "") == sp.__name__):
+            continue
+        try:
+            body = inspect.getsource(f)
+        except Exception:
+            continue
+        if "text_to_speech" in body and "play_by_url" not in body:
+            target = (k, f)
+            break
+    if not target:
+        sp._rk_tts_patched = True
+        log("[音箱] 本地念:没找到 speak.py 里念文字的函数,只走云端")
+        return
+    name, orig = target
+    params = list(inspect.signature(orig).parameters)
+
+    def pick_text(a, kw):
+        for p in ("text", "msg", "content"):
+            if isinstance(kw.get(p), str):
+                return kw[p]
+        return next((x for x in a if isinstance(x, str)), "")
+
+    def plain(a, kw):                                    # 指定了粤语之类的口音就交给云端
+        extra = [x for x in list(a)[1:] + [v for k, v in kw.items() if k not in ("text", "msg", "content")]]
+        return not any(isinstance(x, str) and x and x.lower() not in ("default", "默认", "zh", "mandarin") for x in extra)
+
+    if inspect.iscoroutinefunction(orig):
+        async def wrapped(*a, **kw):
+            t = pick_text(a, kw)
+            if t and plain(a, kw) and _mi_local_say(t):
+                return None
+            return await orig(*a, **kw)
+    else:
+        def wrapped(*a, **kw):
+            t = pick_text(a, kw)
+            if t and plain(a, kw) and _mi_local_say(t):
+                return None
+            return orig(*a, **kw)
+    wrapped._rk_orig = orig
+    setattr(sp, name, wrapped)
+    sp._rk_tts_patched = True
+    log(f"[音箱] 本地念:已接上 {name}({', '.join(params)})")
+
+
+def mi_local_save(data):
+    with _mi_local_lock:
+        c = _mi_local_cfg()
+        if "on" in data:
+            c["on"] = bool(data["on"])
+        _write_json(MI_LOCAL_FILE, c)
+    return mi_status({})
+
+
+def mi_local_test(data):
+    if not _mi_local_cfg().get("token"):
+        mi_local_detect({})
+    ok = _mi_local_say(str(data.get("text") or "本地念测试"))
+    r = mi_status({})
+    r["msg"] = "音箱在家里直接念了，没经过小米云端" if ok else f"本地念不了：{_mi_local_cfg().get('err') or '音箱没回应'}"
+    return r
 
 ACTIONS = {
     "ping": ping,
@@ -7197,6 +7426,9 @@ ACTIONS = {
     "mi.check": mi_check,
     "mi.update": mi_update,
     "mi.lock_kitchen": mi_lock_kitchen,
+    "mi.local_detect": mi_local_detect,
+    "mi.local_save": mi_local_save,
+    "mi.local_test": mi_local_test,
     "board.save": board_save,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,

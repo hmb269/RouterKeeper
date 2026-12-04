@@ -13,6 +13,15 @@ struct MiKitchen: Decodable {
     var ip: String?
 }
 
+struct MiLocal: Decodable {
+    var on: Bool?
+    var ready: Bool?
+    var name: String?
+    var ip: String?
+    var okAt: String?
+    var err: String?
+}
+
 struct MiStatus: Decodable {
     var state: String
     var at: String
@@ -23,6 +32,7 @@ struct MiStatus: Decodable {
     var channels: [String]
     var allChannels: [Channel]?
     var kitchen: MiKitchen?
+    var local: MiLocal?
     var speakers: [String]?
     var msg: String?
 }
@@ -50,6 +60,7 @@ struct MiLoginView: View {
                 statusSection(st)
                 updateSection
                 helpSection
+                localSection(st)
                 kitchenSection(st)
                 channelSection(st)
             } else if error == nil {
@@ -191,6 +202,52 @@ struct MiLoginView: View {
         }
     }
 
+    // MARK: 音箱本地念
+
+    private func localSection(_ s: MiStatus) -> some View {
+        Section {
+            let l = s.local
+            Toggle("念文字先在家里直接发给音箱", isOn: Binding(
+                get: { l?.on ?? true },
+                set: { v in Task { await call("mi.local_save", ["on": v]) } }))
+            if l?.ready == true {
+                HStack {
+                    Text(l?.name ?? "音箱")
+                    Spacer()
+                    Text(l?.ip ?? "").foregroundStyle(.secondary)
+                }
+                if let ok = l?.okAt, !ok.isEmpty {
+                    Text("上次本地念成功：\(ok)").font(.caption).foregroundStyle(.secondary)
+                }
+                if let e = l?.err, !e.isEmpty {
+                    Text("上次本地没念成：\(e)（已自动改走云端）").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("还没找到能本地念的音箱").foregroundStyle(.secondary)
+            }
+            Button {
+                Task { await call("mi.local_test", ["text": "本地念测试"], busyKey: "ltest") }
+            } label: { Label(busy == "ltest" ? "正在试…" : "让音箱本地念一句试试", systemImage: "speaker.wave.2.fill") }
+                .disabled(busy != nil)
+            Button {
+                Task { await call("mi.local_detect", [:], busyKey: "ldetect") }
+            } label: { Label(busy == "ldetect" ? "正在找…" : "重新查找音箱", systemImage: "magnifyingglass") }
+                .disabled(busy != nil)
+        } header: { Text("小爱念文字走本地") } footer: {
+            Text("打开后，念文字（消息播报、在卡片里打字让它念）先在家里直接发给音箱，不经过小米云端，小米账号失效也照样念；本地不行会自动改走云端。喊话（播放录音）只能走云端。你在外面发文字也一样，路由器在家里替你发给音箱。")
+        }
+    }
+
+    private func call(_ action: String, _ data: [String: Any], busyKey: String? = nil) async {
+        if let busyKey { busy = busyKey }
+        defer { if busyKey != nil { busy = nil } }
+        do {
+            let r = try await api.get(action, data, as: MiStatus.self, timeout: 40)
+            apply(r)
+            if let m = r.msg { toast = m }
+        } catch { toast = error.localizedDescription }
+    }
+
     // MARK: 厨房传感器
 
     private func kitchenSection(_ s: MiStatus) -> some View {
@@ -213,7 +270,7 @@ struct MiLoginView: View {
                 Text("小爱模块没加载").foregroundStyle(.secondary)
             }
         } header: { Text("少依赖小米云端") } footer: {
-            Text("电饭锅已经是本地直连了。厨房传感器改成本地直连后，小米登录失效也不影响它，只有小爱念消息还要登录。要先登录正常才能改；改完建议在路由器里给它设静态地址。")
+            Text("电饭锅已经是本地直连了。厨房传感器能不能本地直连要看型号：在家里网络里不回应的就只能走云端（不影响使用，只是要小米账号登录正常）。")
         }
     }
 
