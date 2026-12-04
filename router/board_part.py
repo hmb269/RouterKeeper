@@ -790,12 +790,27 @@ def _board_nba_fetch(teams):
 
 
 # ---------------- 相册 ----------------
-# App 在手机上把照片缩到长边 1600、再做一张 360 的缩略图，走内网通道传上来。
-# 路由器空间有限：最多 60 张、总共 40 MB。
+# App 在手机上把照片缩到长边 1280、再做一张 300 的缩略图，走内网通道传上来。
+# 路由器闪存很小，存满了整个路由管家都会出问题（6.3~6.6 就因为这个停过）：
+# 最多 40 张、总共 15 MB，而且存完以后闪存至少还要剩 25 MB，不够就不收。
 
 PHOTO_DIR = os.path.join(BASE_DIR, "board_photos")
-PHOTO_MAX_N = 60
-PHOTO_MAX_BYTES = 40 * 1024 * 1024
+PHOTO_MAX_N = 40
+PHOTO_MAX_BYTES = 15 * 1024 * 1024
+PHOTO_KEEP_FREE = 25 * 1024 * 1024
+
+
+def _disk_free():
+    try:
+        st = os.statvfs(BASE_DIR)
+        return st.f_bavail * st.f_frsize
+    except Exception:
+        return 0
+
+
+def board_photo_space(data):
+    return {"used": _photo_bytes(), "max": PHOTO_MAX_BYTES, "free": _disk_free(), "keep": PHOTO_KEEP_FREE,
+            "n": len(_read_json(BOARD_FILE, {}).get("photos") or []), "max_n": PHOTO_MAX_N}
 
 
 def _photo_bytes():
@@ -811,16 +826,21 @@ def board_photo_add(data):
         jpg = base64.b64decode(data.get("jpg") or "")
         thumb = base64.b64decode(data.get("thumb") or "")
     except Exception:
-        return {"ok": False, "msg": "照片数据坏了"}
+        raise ApiError("照片数据坏了")
     if jpg[:2] != b"\xff\xd8" or thumb[:2] != b"\xff\xd8":
-        return {"ok": False, "msg": "只收 JPEG"}
+        raise ApiError("只收 JPEG")
+    if len(jpg) > 1200 * 1024:
+        raise ApiError("这张照片太大了，请更新 App 后再加")
     with _board_lock:
         c = _read_json(BOARD_FILE, {})
         ps = c.get("photos") or []
         if len(ps) >= PHOTO_MAX_N:
-            return {"ok": False, "msg": f"最多 {PHOTO_MAX_N} 张，先删几张"}
-        if _photo_bytes() + len(jpg) + len(thumb) > PHOTO_MAX_BYTES:
-            return {"ok": False, "msg": "路由器上放照片的空间满了（40 MB），先删几张"}
+            raise ApiError(f"最多 {PHOTO_MAX_N} 张，先删几张")
+        need = len(jpg) + len(thumb)
+        if _photo_bytes() + need > PHOTO_MAX_BYTES:
+            raise ApiError("照片已经占满 15 MB 了，先删几张再加")
+        if _disk_free() - need < PHOTO_KEEP_FREE:
+            raise ApiError(f"路由器闪存只剩 {_disk_free() // 1048576} MB，再放照片会影响路由管家运行，不收了")
         os.makedirs(PHOTO_DIR, exist_ok=True)
         pid = "%x%04x" % (int(time.time()), random.randint(0, 0xFFFF))
         with open(os.path.join(PHOTO_DIR, pid + ".jpg"), "wb") as f:
@@ -832,7 +852,7 @@ def board_photo_add(data):
         c["photos"] = ps
         c["rev"] = int(c.get("rev") or 0) + 1
         _write_json(BOARD_FILE, c)
-    return {"ok": True, "data": {"id": pid, "n": len(ps)}, "msg": "加好了"}
+    return {"id": pid, "n": len(ps)}
 
 
 def board_photo_del(data):
@@ -847,7 +867,7 @@ def board_photo_del(data):
             os.remove(os.path.join(PHOTO_DIR, pid + suf + ".jpg"))
         except Exception:
             pass
-    return {"ok": True, "msg": "删掉了"}
+    return {"n": len(c["photos"])}
 
 
 # 比分在后台线程里取,看板要数据时直接给上次的结果,不等网络(ESPN 慢的时候不能把整个看板卡住)

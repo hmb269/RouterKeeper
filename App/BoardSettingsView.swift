@@ -206,6 +206,7 @@ struct BoardSettingsView: View {
     @State private var pickItems: [PhotosPickerItem] = []
     @State private var uploading: String?
     @State private var editing: EditTarget?
+    @State private var spaceText: String?
     struct EditTarget: Identifiable { var id: String }
     @State private var switches: Set<Int> = []
     @State private var nightOn = true
@@ -460,6 +461,9 @@ struct BoardSettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                if let spaceText {
+                    Text(spaceText).font(.footnote).foregroundStyle(.secondary)
+                }
                 PhotosPicker(selection: $pickItems, maxSelectionCount: 20, matching: .images) {
                     Label(uploading ?? "从手机相册选照片", systemImage: "photo.badge.plus")
                 }
@@ -472,9 +476,10 @@ struct BoardSettingsView: View {
             }
         } header: { Text("中间卡片") } footer: {
             Text(mid == "photos"
-                 ? "选好的照片会缩小后存到路由器上（最多 60 张），看板轮流播放，淡入淡出。点缩略图可以调这张照片怎么显示：填满还是完整、放大多少、对准哪里。在 iPad 上点照片可以全屏看。加照片要连着家里 Wi-Fi。"
+                 ? "选好的照片会缩小后存到路由器上（最多 40 张、15 MB，路由器闪存不够时会拒收），看板轮流播放，淡入淡出。点缩略图可以调这张照片怎么显示：填满还是完整、放大多少、对准哪里。在 iPad 上点照片可以全屏看。加照片要连着家里 Wi-Fi。"
                  : "显示小爱音箱最近播报的内容，可以往前翻。")
         }
+        .task(id: photos.count) { await loadSpace() }
         .onChange(of: pickItems) { _, items in
             guard !items.isEmpty else { return }
             Task { await upload(items) }
@@ -502,6 +507,15 @@ struct BoardSettingsView: View {
         return CGFloat(t[0] / t[1])
     }
 
+    struct PhotoSpace: Decodable { var used: Double; var max: Double; var free: Double; var n: Int; var maxN: Int }
+
+    /// 路由器闪存很小：显示照片占了多少、路由器还剩多少
+    private func loadSpace() async {
+        guard mid == "photos", let sp = try? await api.lan("board.photo_space", [:], as: PhotoSpace.self) else { return }
+        let mb = { (v: Double) in String(format: "%.1f", v / 1_048_576) }
+        spaceText = "照片 \(sp.n)/\(sp.maxN) 张，占 \(mb(sp.used)) / \(mb(sp.max)) MB；路由器闪存还剩 \(mb(sp.free)) MB"
+    }
+
     private func movePhoto(_ i: Int, _ d: Int) {
         let j = i + d
         guard j >= 0, j < photos.count else { return }
@@ -514,8 +528,8 @@ struct BoardSettingsView: View {
         for (n, it) in items.enumerated() {
             uploading = "正在上传 \(n + 1) / \(items.count)…"
             guard let data = try? await it.loadTransferable(type: Data.self), let img = UIImage(data: data),
-                  let big = BoardPhotoTool.jpeg(img, maxSide: 1600, q: 0.82),
-                  let small = BoardPhotoTool.jpeg(img, maxSide: 360, q: 0.75) else { fail += 1; continue }
+                  let big = BoardPhotoTool.jpeg(img, maxSide: 1280, q: 0.78),
+                  let small = BoardPhotoTool.jpeg(img, maxSide: 300, q: 0.72) else { fail += 1; continue }
             let d: [String: Any] = ["jpg": big.0.base64EncodedString(), "thumb": small.0.base64EncodedString(), "w": big.1, "h": big.2]
             do {
                 _ = try await api.lan("board.photo_add", d, as: BoardPhotoAddResp.self, timeout: 40)
@@ -523,7 +537,7 @@ struct BoardSettingsView: View {
             } catch {
                 fail += 1
                 lastErr = error.localizedDescription
-                if lastErr.contains("最多") || lastErr.contains("空间") || lastErr.contains("连不上") { break }
+                if lastErr.contains("最多") || lastErr.contains("MB") || lastErr.contains("连不上") || lastErr.contains("没有回应") { break }
             }
         }
         uploading = nil
