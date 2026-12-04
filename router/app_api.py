@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.8"
+VERSION = "5.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4309,7 +4309,7 @@ function renderActs(){
   var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
   if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时</span><span></span></div><div class="tmC"><div class="tmN">'+(T.name?'<b>'+esc(T.name)+'</b>'+esc(T.label):esc(T.label))+'</div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'　·　'+fmtT(T.end)+' 到</div></div><div class="btn stop" data-stop="1">取消</div>'}
   else if(TD){t.className="tile done";t.innerHTML='<div class="th"><span>倒计时</span><span class="unack">未确认</span></div><div class="tmC"><div class="tmD">'+esc(TD.name?TD.name+"时间到了":TD.label.replace(/ /g,"")+"到了")+'</div><div class="tmS">开始 '+fmtT(TD.start)+'　·　到点 '+fmtT(TD.end)+'</div></div><div class="btn stop" data-ack="1">知道了</div>'}
-  else{t.className="tile";var g='<div class="th"><span>倒计时</span><span class="lk" data-custom="1">其它时间…</span></div>';var ts=D.timers||[];var tn=D.timer_names||[];for(var k=0;k<ts.length&&k<3;k++){g+='<div class="btn tb" data-tm="'+ts[k]+'" data-nm="'+esc(tn[k]||"")+'">'+icon("timer")+(tn[k]?esc(tn[k])+'<small>'+durCn(ts[k])+'</small>':durCn(ts[k]))+'</div>'}if(!ts.length)g+='<div class="btn tb" data-custom="1">设置时间…</div>';t.innerHTML=g}
+  else{t.className="tile";var g='<div class="th"><span>倒计时</span><span class="lk" data-custom="1">其它时间…</span></div>';var ts=D.timers||[];var tn=D.timer_names||[];for(var k=0;k<ts.length&&k<3;k++){g+='<div class="btn tb" data-tm="'+ts[k]+'" data-nm="'+esc(tn[k]||"")+'">'+icon("timer")+durCn(ts[k])+'</div>'}if(!ts.length)g+='<div class="btn tb" data-custom="1">设置时间…</div>';t.innerHTML=g}
   tmrTick();
 }
 function tmrTick(){
