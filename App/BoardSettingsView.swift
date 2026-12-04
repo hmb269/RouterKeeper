@@ -209,10 +209,22 @@ struct BoardSettingsView: View {
 
     /// 所有设置拼成一串：变了就自动保存（iPad 上一两秒内跟着变）
     private var snapshot: String {
-        [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message,
-         countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|"),
-         tms.map(String.init).joined(separator: ","), tnames.joined(separator: "|"), nba.joined(separator: ","), "\(timerSpeak)", "\(alarmMin)", switches.sorted().map(String.init).joined(separator: ","),
-         "\(nightOn)", hmStr(nightFrom), hmStr(nightTo), "\(nightLevel)"].joined(separator: "§")
+        var a: [String] = [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message]
+        let cds: String = countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|")
+        a.append(cds)
+        let tm: String = tms.map { String($0) }.joined(separator: ",")
+        a.append(tm)
+        a.append(tnames.joined(separator: "|"))
+        a.append(nba.joined(separator: ","))
+        a.append("\(timerSpeak)")
+        a.append("\(alarmMin)")
+        let sw: String = switches.sorted().map { String($0) }.joined(separator: ",")
+        a.append(sw)
+        a.append("\(nightOn)")
+        a.append(hmStr(nightFrom))
+        a.append(hmStr(nightTo))
+        a.append("\(nightLevel)")
+        return a.joined(separator: "§")
     }
 
     private static let order = ["midnight", "obsidian", "aurora", "dusk", "forest", "ember", "mist"]
