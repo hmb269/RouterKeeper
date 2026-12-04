@@ -49,7 +49,6 @@ struct MiLoginView: View {
     @State private var showWeb = false
     @State private var showHelp = false
     @State private var selected: [String] = []
-    @State private var confirmKitchen = false
 
     var body: some View {
         Form {
@@ -61,7 +60,6 @@ struct MiLoginView: View {
                 updateSection
                 helpSection
                 localSection(st)
-                kitchenSection(st)
                 channelSection(st)
             } else if error == nil {
                 Section { HStack { ProgressView(); Text("读取中…").foregroundStyle(.secondary) } }
@@ -81,9 +79,6 @@ struct MiLoginView: View {
                 showWeb = false
                 Task { await update() }
             }
-        }
-        .confirmationDialog("把厨房人体传感器改成在家里直接查？会重启一下路由管家（10 秒）。", isPresented: $confirmKitchen, titleVisibility: .visible) {
-            Button("改成本地直连") { Task { await lockKitchen() } }
         }
     }
 
@@ -248,32 +243,6 @@ struct MiLoginView: View {
         } catch { toast = error.localizedDescription }
     }
 
-    // MARK: 厨房传感器
-
-    private func kitchenSection(_ s: MiStatus) -> some View {
-        Section {
-            if let k = s.kitchen, k.loaded == true {
-                HStack {
-                    Text("厨房人体传感器")
-                    Spacer()
-                    Text(k.local == true ? "本地直连 \(k.ip ?? "")" : "走小米云端").foregroundStyle(.secondary)
-                }
-                if k.local != true {
-                    Button {
-                        confirmKitchen = true
-                    } label: {
-                        Label(busy == "kitchen" ? "正在改…" : "改成本地直连", systemImage: "house.fill")
-                    }
-                    .disabled(busy != nil || s.state == "bad" || k.did != true)
-                }
-            } else {
-                Text("小爱模块没加载").foregroundStyle(.secondary)
-            }
-        } header: { Text("少依赖小米云端") } footer: {
-            Text("电饭锅已经是本地直连了。厨房传感器能不能本地直连要看型号：在家里网络里不回应的就只能走云端（不影响使用，只是要小米账号登录正常）。")
-        }
-    }
-
     // MARK: 提醒渠道
 
     private func channelSection(_ s: MiStatus) -> some View {
@@ -335,18 +304,6 @@ struct MiLoginView: View {
             toast = r.msg
             passToken = ""
             deviceId = ""
-        } catch { toast = error.localizedDescription }
-    }
-
-    private func lockKitchen() async {
-        busy = "kitchen"
-        defer { busy = nil }
-        struct R: Decodable { var msg: String? }
-        do {
-            let r = try await api.get("mi.lock_kitchen", as: R.self, timeout: 45)
-            toast = r.msg
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
-            await load()
         } catch { toast = error.localizedDescription }
     }
 
