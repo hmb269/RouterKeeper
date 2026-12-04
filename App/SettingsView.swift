@@ -93,6 +93,23 @@ struct SettingsView: View {
 
                 AppearanceCard()
 
+                CardSection(footer: "小爱念消息要登录小米账号。登录失效时会提醒你，在这里填新的 passToken 就能换上，在外面也能换。") {
+                    NavigationLink {
+                        MiLoginView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            GradientIcon(symbol: "person.badge.key.fill", colors: (Color(red: 1.0, green: 0.55, blue: 0.25), Color(red: 1.0, green: 0.35, blue: 0.35)), size: 34)
+                            Text("小米账号").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!api.isConnected)
+                }
+
                 CardSection(footer: "路由器没按时推送时由 Cloudflare 补发；路由器离线时提醒你。") {
                     NavigationLink {
                         CloudSettingsView()

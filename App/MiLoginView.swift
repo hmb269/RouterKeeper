@@ -1,0 +1,379 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+// MARK: - 小米账号登录凭据（passToken）
+// 小爱念消息、厨房人体检测要用小米账号登录云端。passToken 失效时路由器会推送提醒，
+// 在这里填新的（或在 App 里登录小米自动拿到），点「更新」就换上。走 MQTT，在外面也能更新。
+
+struct MiKitchen: Decodable {
+    var loaded: Bool?
+    var did: Bool?
+    var local: Bool?
+    var ip: String?
+}
+
+struct MiStatus: Decodable {
+    var state: String
+    var at: String
+    var err: String
+    var source: String?
+    var user: String
+    var hasToken: Bool
+    var channels: [String]
+    var allChannels: [Channel]?
+    var kitchen: MiKitchen?
+    var speakers: [String]?
+    var msg: String?
+}
+
+struct MiLoginView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var st: MiStatus?
+    @State private var error: String?
+    @State private var userId = ""
+    @State private var passToken = ""
+    @State private var deviceId = ""
+    @State private var busy: String?
+    @State private var toast: String?
+    @State private var showWeb = false
+    @State private var showHelp = false
+    @State private var selected: [String] = []
+    @State private var confirmKitchen = false
+
+    var body: some View {
+        Form {
+            if let error, st == nil {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+            if let st {
+                statusSection(st)
+                updateSection
+                helpSection
+                kitchenSection(st)
+                channelSection(st)
+            } else if error == nil {
+                Section { HStack { ProgressView(); Text("读取中…").foregroundStyle(.secondary) } }
+            }
+        }
+        .glassList()
+        .navigationTitle("小米账号")
+        .navigationBarTitleDisplayMode(.inline)
+        .toast($toast)
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $showWeb) {
+            MiWebLoginSheet { uid, tok, did in
+                userId = uid
+                passToken = tok
+                deviceId = did
+                showWeb = false
+                Task { await update() }
+            }
+        }
+        .confirmationDialog("把厨房人体传感器改成在家里直接查？会重启一下路由管家（10 秒）。", isPresented: $confirmKitchen, titleVisibility: .visible) {
+            Button("改成本地直连") { Task { await lockKitchen() } }
+        }
+    }
+
+    // MARK: 状态
+
+    private func statusSection(_ s: MiStatus) -> some View {
+        Section {
+            HStack(spacing: 12) {
+                let look = stateLook(s.state)
+                Image(systemName: look.0).font(.title2).foregroundStyle(look.1).frame(width: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(look.2).font(.headline)
+                    Text(s.at.isEmpty ? "还没检查过" : "\(s.at) · \(s.source ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !s.user.isEmpty {
+                    Text("账号 \(s.user)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if s.state == "bad", !s.err.isEmpty {
+                Text(s.err).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+            Button {
+                Task { await check() }
+            } label: {
+                Label(busy == "check" ? "正在检查…" : "现在检查一次", systemImage: "arrow.clockwise")
+            }
+            .disabled(busy != nil)
+        } footer: {
+            Text("路由器每 6 小时自己查一次；小爱或厨房检测一出现登录失败，也会马上推送提醒你（12 小时内只提醒一次）。")
+        }
+    }
+
+    private func stateLook(_ s: String) -> (String, Color, String) {
+        switch s {
+        case "ok": return ("checkmark.seal.fill", .green, "登录正常")
+        case "bad": return ("exclamationmark.triangle.fill", .red, "登录失效，需要换新的 passToken")
+        default: return ("questionmark.circle", .secondary, "还不知道，点下面检查一次")
+        }
+    }
+
+    // MARK: 更新
+
+    private var updateSection: some View {
+        Section {
+            Button {
+                showWeb = true
+            } label: {
+                Label("在 App 里登录小米，自动获取并更新", systemImage: "person.badge.key.fill")
+            }
+            .disabled(busy != nil)
+            TextField("userId（一串数字）", text: $userId)
+                .keyboardType(.numberPad)
+                .font(.system(.body, design: .monospaced))
+            TextField("passToken（V1: 开头）", text: $passToken, axis: .vertical)
+                .lineLimit(2...5)
+                .font(.system(.footnote, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button {
+                Task { await update() }
+            } label: {
+                HStack {
+                    if busy == "update" { ProgressView() }
+                    Text(busy == "update" ? "正在试登录…" : "更新").bold()
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .disabled(busy != nil || userId.isEmpty || passToken.isEmpty)
+        } header: { Text("换新的登录凭据") } footer: {
+            Text("路由器会先拿新的试登录，成功才换上；不成功就保持原样，不会把现在的弄坏。手机不在家里 Wi-Fi 也能更新。")
+        }
+    }
+
+    // MARK: 说明
+
+    private var helpSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showHelp) {
+                VStack(alignment: .leading, spacing: 12) {
+                    helpBlock("方法一：用手机（最简单，推荐）", [
+                        "点上面「在 App 里登录小米，自动获取并更新」。",
+                        "在弹出的小米登录页里，用小爱那个小米账号登录。要验证码、短信就按提示做。",
+                        "登录成功后 App 自动拿到 userId 和 passToken，并马上更新到路由器，什么都不用复制。",
+                        "这个登录页用完就清空，不会在手机上留下小米的登录。",
+                    ])
+                    helpBlock("方法二：用电脑浏览器", [
+                        "电脑用 Edge 或 Chrome 打开 account.xiaomi.com，登录小爱那个小米账号。",
+                        "按 F12，点上方「应用程序」（Chrome 叫 Application），看不到就点 >> 展开。",
+                        "左边点开「Cookie」→「https://account.xiaomi.com」。",
+                        "右边找到 userId 和 passToken 两行，双击「值」那一格，Ctrl+C 复制。passToken 要整串复制。",
+                        "把两个值发到手机（比如微信文件传输助手，用完删掉），粘贴到上面两个框里，点「更新」。",
+                    ])
+                    helpBlock("要注意", [
+                        "passToken 相当于小米账号密码，别发给别人，也别贴到聊天里。",
+                        "改小米密码、在小米账号里「退出所有设备」，passToken 都会失效，要按上面再拿一次。",
+                    ])
+                }
+                .padding(.vertical, 6)
+            } label: {
+                Label("怎么拿 passToken", systemImage: "questionmark.circle")
+            }
+        }
+    }
+
+    private func helpBlock(_ title: String, _ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.subheadline.weight(.semibold))
+            ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
+                HStack(alignment: .top, spacing: 6) {
+                    Text("\(i + 1).").font(.footnote).foregroundStyle(.secondary).frame(width: 18, alignment: .trailing)
+                    Text(l).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    // MARK: 厨房传感器
+
+    private func kitchenSection(_ s: MiStatus) -> some View {
+        Section {
+            if let k = s.kitchen, k.loaded == true {
+                HStack {
+                    Text("厨房人体传感器")
+                    Spacer()
+                    Text(k.local == true ? "本地直连 \(k.ip ?? "")" : "走小米云端").foregroundStyle(.secondary)
+                }
+                if k.local != true {
+                    Button {
+                        confirmKitchen = true
+                    } label: {
+                        Label(busy == "kitchen" ? "正在改…" : "改成本地直连", systemImage: "house.fill")
+                    }
+                    .disabled(busy != nil || s.state == "bad" || k.did != true)
+                }
+            } else {
+                Text("小爱模块没加载").foregroundStyle(.secondary)
+            }
+        } header: { Text("少依赖小米云端") } footer: {
+            Text("电饭锅已经是本地直连了。厨房传感器改成本地直连后，小米登录失效也不影响它，只有小爱念消息还要登录。要先登录正常才能改；改完建议在路由器里给它设静态地址。")
+        }
+    }
+
+    // MARK: 提醒渠道
+
+    private func channelSection(_ s: MiStatus) -> some View {
+        Section {
+            let all = s.allChannels ?? []
+            if all.isEmpty {
+                Text("还没有推送渠道，先到「推送」页添加").foregroundStyle(.secondary)
+            }
+            ForEach(all) { c in
+                Button {
+                    if let i = selected.firstIndex(of: c.id) { selected.remove(at: i) } else { selected.append(c.id) }
+                    Task { await saveChannels() }
+                } label: {
+                    HStack(spacing: 10) {
+                        let ic = ChannelIcon.of(c)
+                        IconTile(symbol: ic.0, color: ic.1, size: 28)
+                        Text(c.name).foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: selected.contains(c.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected.contains(c.id) ? Theme.accent : Color.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        } header: { Text("失效提醒推到哪里") }
+    }
+
+    // MARK: 请求
+
+    private func apply(_ r: MiStatus) {
+        st = r
+        selected = r.channels
+        error = nil
+    }
+
+    private func load() async {
+        do { apply(try await api.get("mi.status", as: MiStatus.self)) } catch { self.error = error.localizedDescription }
+    }
+
+    private func check() async {
+        busy = "check"
+        defer { busy = nil }
+        do {
+            let r = try await api.get("mi.check", as: MiStatus.self, timeout: 45)
+            apply(r)
+            toast = r.msg
+        } catch { toast = error.localizedDescription }
+    }
+
+    private func update() async {
+        busy = "update"
+        defer { busy = nil }
+        var d: [String: Any] = ["user_id": userId.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "pass_token": passToken.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if !deviceId.isEmpty { d["device_id"] = deviceId }
+        do {
+            let r = try await api.get("mi.update", d, as: MiStatus.self, timeout: 60)
+            apply(r)
+            toast = r.msg
+            passToken = ""
+            deviceId = ""
+        } catch { toast = error.localizedDescription }
+    }
+
+    private func lockKitchen() async {
+        busy = "kitchen"
+        defer { busy = nil }
+        struct R: Decodable { var msg: String? }
+        do {
+            let r = try await api.get("mi.lock_kitchen", as: R.self, timeout: 45)
+            toast = r.msg
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            await load()
+        } catch { toast = error.localizedDescription }
+    }
+
+    private func saveChannels() async {
+        do { apply(try await api.get("mi.save", ["channels": selected], as: MiStatus.self)) } catch { toast = error.localizedDescription }
+    }
+}
+
+// MARK: - App 里登录小米，读出 passToken
+
+struct MiWebLoginSheet: View {
+    var onGot: (String, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var hint = "用小爱那个小米账号登录，登录成功会自动关掉"
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text(hint).font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(8)
+                MiWebView(onGot: { u, t, d in
+                    hint = "拿到了，正在更新到路由器…"
+                    onGot(u, t, d)
+                })
+            }
+            .navigationTitle("登录小米")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+    }
+}
+
+struct MiWebView: UIViewRepresentable {
+    var onGot: (String, String, String) -> Void
+
+    func makeCoordinator() -> Coord { Coord(onGot: onGot) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()          // 用完就清空，不在手机上留小米登录
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.navigationDelegate = context.coordinator
+        context.coordinator.web = wv
+        if let u = URL(string: "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_locale=zh_CN") {
+            wv.load(URLRequest(url: u))
+        }
+        context.coordinator.startPolling()
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coord) { coordinator.stop() }
+
+    final class Coord: NSObject, WKNavigationDelegate {
+        let onGot: (String, String, String) -> Void
+        weak var web: WKWebView?
+        private var timer: Timer?
+        private var done = false
+
+        init(onGot: @escaping (String, String, String) -> Void) { self.onGot = onGot }
+
+        func startPolling() {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.look() }
+        }
+
+        func stop() { timer?.invalidate(); timer = nil }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { look() }
+
+        /// 登录成功后 account.xiaomi.com 会种下 passToken 和 userId 两个 cookie
+        private func look() {
+            guard !done, let store = web?.configuration.websiteDataStore.httpCookieStore else { return }
+            store.getAllCookies { [weak self] cookies in
+                guard let self, !self.done else { return }
+                let mine = cookies.filter { $0.domain.contains("xiaomi.com") }
+                func val(_ n: String) -> String { mine.first(where: { $0.name == n && !$0.value.isEmpty })?.value ?? "" }
+                let tok = val("passToken"), uid = val("userId")
+                guard tok.hasPrefix("V1:"), !uid.isEmpty else { return }
+                self.done = true
+                self.stop()
+                let did = val("deviceId")
+                DispatchQueue.main.async { self.onGot(uid, tok, did) }
+            }
+        }
+    }
+}

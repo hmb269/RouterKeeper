@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.0"
+VERSION = "7.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -6872,6 +6872,279 @@ def camhealth_test(data):
     return {"msg": f"已发到 {len(r)} 个渠道"}
 
 
+# ---------- 小米账号登录凭据（passToken）：失效提醒 + 在 App 里/远程更新 ----------
+# 小爱念消息、厨房人体检测都要用小米账号登录云端。passToken 过一段时间可能被小米作废
+# （风控、改密码、退出所有设备）。这里：
+#   1. 盯着 speak.py 的日志，一出现 Login failed 就推送提醒（12 小时内只提醒一次）；每 6 小时也主动查一次
+#   2. mi.update：App 填新的 userId + passToken，当场试登录，成功才替换（走 MQTT，在外面也能更新）
+#   3. mi.lock_kitchen：把厨房传感器的 IP 和设备密钥写进 speak.py，以后不用登录云端也能查
+
+MI_TOKEN_DEFAULT = "/root/speaker/.mi.token"
+MI_CFG_FILE = os.path.join(BASE_DIR, "mi_login.json")
+_mi_lock = threading.Lock()
+
+
+def _mi_cfg():
+    c = _read_json(MI_CFG_FILE, {})
+    return c if isinstance(c, dict) else {}
+
+
+def _mi_token_path():
+    return getattr(_g.get("_speak"), "MI_TOKEN_FILE", None) or MI_TOKEN_DEFAULT
+
+
+def _mi_channels(c=None):
+    c = c if c is not None else _mi_cfg()
+    if c.get("channels") is not None:
+        return list(c["channels"])
+    try:
+        return _camh_channels(_camh_cfg())
+    except Exception:
+        return []
+
+
+def _mi_set_state(ok, err="", source=""):
+    with _mi_lock:
+        c = _mi_cfg()
+        was = c.get("state")
+        c.update(state="ok" if ok else "bad", at=f"{datetime.now():%Y-%m-%d %H:%M}", err=str(err)[:200], source=source)
+        tell_bad = (not ok) and (was != "bad" or time.time() - float(c.get("told_at") or 0) > 12 * 3600)
+        tell_ok = ok and was == "bad"
+        if tell_bad:
+            c["told_at"] = time.time()
+        if ok:
+            c.pop("told_at", None)
+        _write_json(MI_CFG_FILE, c)
+    ch = _mi_channels(c)
+    if not ch:
+        return
+    try:
+        if tell_bad:
+            log("[小米账号] 登录失效,推送提醒")
+            send_to(ch, "⚠️ 小米账号登录失效",
+                    "小爱念消息、厨房人体检测现在用不了。\n"
+                    "打开路由管家 → 设置 → 小米账号，按说明拿新的 passToken 填进去，点「更新」。在外面也能更新。\n"
+                    f"原因：{str(err)[:120]}")
+        elif tell_ok and source != "update":
+            send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常")
+    except Exception as e:
+        log(f"[小米账号] 推送失败: {e}")
+
+
+def _mi_patch_log(sp):
+    """包一层 speak.py 的 _log:看到 Login failed 就记下来并提醒。"""
+    if sp is None:
+        return
+    cur = getattr(sp, "_log", None)
+    if not callable(cur) or getattr(cur, "_rk_mi", False):
+        return
+
+    def inner(msg, *a, **kw):
+        r = cur(msg, *a, **kw)
+        try:
+            t = str(msg)
+            if "Login fail" in t or "验证码输入错误" in t or "70016" in t:
+                threading.Thread(target=_mi_set_state, args=(False, t, "日志"), daemon=True).start()
+        except Exception:
+            pass
+        return r
+
+    inner._rk_mi = True
+    try:
+        sp._log = inner
+    except Exception:
+        pass
+
+
+def _mi_check_now():
+    """主动查一次:用 speak.py 自己的登录方式列一下音箱。"""
+    sp = _g.get("_speak")
+    if sp is None or not hasattr(sp, "_account"):
+        raise ApiError("小爱模块没加载")
+    import asyncio
+
+    async def run():
+        from aiohttp import ClientSession
+        from miservice import MiNAService
+        async with ClientSession() as s:
+            return await MiNAService(sp._account(s)).device_list()
+
+    try:
+        devs = asyncio.run(run())
+        if not isinstance(devs, list):
+            raise RuntimeError(f"返回不对:{str(devs)[:80]}")
+        _mi_set_state(True, "", "检查")
+        return [d.get("name") or d.get("alias") or "音箱" for d in devs]
+    except Exception as e:
+        _mi_set_state(False, str(e), "检查")
+        return None
+
+
+def _mi_loop():
+    time.sleep(180)
+    last = 0
+    while True:
+        try:
+            _mi_patch_log(_g.get("_speak"))
+            if time.time() - last > 6 * 3600:
+                last = time.time()
+                _mi_check_now()
+        except Exception as e:
+            log(f"[小米账号] 检查出错: {e}")
+        time.sleep(60)
+
+
+def _mi_mask(uid):
+    uid = str(uid or "")
+    return uid[:3] + "***" + uid[-2:] if len(uid) > 5 else ("***" if uid else "")
+
+
+def _mi_kitchen_info():
+    sp = _g.get("_speak")
+    if sp is None:
+        return {"loaded": False}
+    return {"loaded": True, "did": any(re.match(r"^(OCCUPY|AINICE|KITCHEN)\w*DID$", k) and getattr(sp, k, None) for k in dir(sp)),
+            "local": bool(getattr(sp, "OCCUPY_IP", "") and getattr(sp, "OCCUPY_TOKEN", "")),
+            "ip": getattr(sp, "OCCUPY_IP", "") or ""}
+
+
+def mi_status(data):
+    c = _mi_cfg()
+    tok = _read_json(_mi_token_path() + ".bak", {}) or _read_json(_mi_token_path(), {})
+    return {"state": c.get("state") or "unknown", "at": c.get("at") or "", "err": c.get("err") or "",
+            "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
+            "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
+            "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info()}
+
+
+def mi_save(data):
+    with _mi_lock:
+        c = _mi_cfg()
+        if isinstance(data.get("channels"), list):
+            c["channels"] = [str(x) for x in data["channels"]][:10]
+        _write_json(MI_CFG_FILE, c)
+    return mi_status({})
+
+
+def mi_check(data):
+    names = _mi_check_now()
+    r = mi_status({})
+    r["speakers"] = names or []
+    r["msg"] = f"登录正常，找到 {len(names)} 个音箱" if names is not None else "登录不上，按说明换一个新的 passToken"
+    return r
+
+
+def mi_update(data):
+    import asyncio, random, shutil, string
+    uid = re.sub(r"\D", "", str(data.get("user_id") or ""))
+    tok = str(data.get("pass_token") or "").strip().strip("\"'").strip()
+    if tok.lower().startswith("passtoken="):
+        tok = tok.split("=", 1)[1].strip().strip("\"'")
+    if not (5 <= len(uid) <= 15):
+        raise ApiError("userId 不对：应该是一串纯数字")
+    if not tok.startswith("V1:") or len(tok) < 40 or re.search(r"\s", tok):
+        raise ApiError("passToken 不对：应该是 V1: 开头的一长串，中间不能有空格，要整串复制")
+    path = _mi_token_path()
+    bak = path + ".bak"
+    if not os.path.isdir(os.path.dirname(path)):
+        raise ApiError(f"路由器上没有 {os.path.dirname(path)}，小爱模块没装？")
+    old_file = open(path, "rb").read() if os.path.exists(path) else None
+    old_bak = _read_json(bak, {})
+
+    async def attempt(t):
+        from aiohttp import ClientSession
+        from miservice import MiAccount, MiNAService
+        with open(path, "w") as f:
+            json.dump(t, f)
+        async with ClientSession() as s:
+            acc = MiAccount(s, "", "", path)          # 不给密码:只用 passToken 登,不会触发密码登录和验证码
+            devs = await MiNAService(acc).device_list()
+            io_ok = bool(await acc.login("xiaomiio"))
+            return devs, io_ok
+
+    tries = []
+    given = re.sub(r"[^0-9A-Za-z_-]", "", str(data.get("device_id") or ""))[:40]
+    if given:
+        tries.append(given)                       # App 里登录时浏览器自己的设备号,和 passToken 最配
+    if old_bak.get("deviceId") and str(old_bak.get("userId")) == uid and old_bak["deviceId"] not in tries:
+        tries.append(old_bak["deviceId"])
+    tries.append("".join(random.choices(string.ascii_uppercase + string.digits, k=16)))
+    last = ""
+    with _mi_lock:
+        for did in tries:
+            try:
+                devs, io_ok = asyncio.run(attempt({"deviceId": did, "userId": uid, "passToken": tok}))
+                if isinstance(devs, list):
+                    cur = _read_json(path, {})
+                    _write_json(bak, {"deviceId": cur.get("deviceId") or did, "userId": uid,
+                                      "passToken": cur.get("passToken") or tok})
+                    names = [d.get("name") or d.get("alias") or "音箱" for d in devs]
+                    log(f"[小米账号] App 里更新了 passToken,登录成功,音箱 {names}")
+                    break
+            except Exception as e:
+                last = str(e)
+        else:
+            if old_file is not None:                  # 新的不行:原样放回去,不把现在能用的弄坏
+                with open(path, "wb") as f:
+                    f.write(old_file)
+            elif os.path.exists(path):
+                os.remove(path)
+            m = re.search(r"'desc(?:ription)?':\s*'([^']+)'", last)
+            raise ApiError("这个 passToken 登不上" + (f"（小米说：{m.group(1)}）" if m else "")
+                           + "。多半是复制不完整或已经过期，重新登录一次再抄")
+    _mi_set_state(True, "", "update")
+    r = mi_status({})
+    r["speakers"] = names
+    r["msg"] = f"更新成功，找到音箱：{'、'.join(names) or '无'}" + ("" if io_ok else "（米家设备那部分登录没过，厨房检测可能还不行）")
+    return r
+
+
+def mi_lock_kitchen(data):
+    """厨房人体传感器:从云端查出它的局域网 IP 和设备密钥,写进 speak.py,以后直接在家里查,不用登录云端。"""
+    import asyncio, shutil
+    sp = _g.get("_speak")
+    if sp is None:
+        raise ApiError("小爱模块没加载")
+    did = str(getattr(sp, "OCCUPY_DID", "") or "")
+    if not did:
+        for k in dir(sp):
+            if re.match(r"^(OCCUPY|AINICE|KITCHEN)\w*DID$", k) and getattr(sp, k, None):
+                did = str(getattr(sp, k))
+                break
+    if not did:
+        raise ApiError("speak.py 里没有 OCCUPY_DID（厨房传感器的设备 ID），没法自动查")
+
+    async def run():
+        from aiohttp import ClientSession
+        from miservice import MiIOService
+        async with ClientSession() as s:
+            return await MiIOService(sp._account(s)).device_list()
+
+    try:
+        devs = asyncio.run(run())
+    except Exception as e:
+        raise ApiError(f"从云端查设备失败（小米账号登录正常吗？）：{str(e)[:100]}")
+    d = next((x for x in devs or [] if str(x.get("did")) == did), None)
+    if not d:
+        raise ApiError("云端设备列表里没找到厨房传感器")
+    ip, tk = str(d.get("localip") or ""), str(d.get("token") or "")
+    if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) or not re.fullmatch(r"[0-9a-fA-F]{32}", tk):
+        raise ApiError("云端给的 IP 或密钥格式不对，没改")
+    fn = getattr(sp, "__file__", "") or "/root/speaker/speak.py"
+    src = open(fn, encoding="utf-8").read()
+    new, n1 = re.subn(r'^OCCUPY_IP\s*=.*$', f'OCCUPY_IP = "{ip}"', src, count=1, flags=re.M)
+    new, n2 = re.subn(r'^OCCUPY_TOKEN\s*=.*$', f'OCCUPY_TOKEN = "{tk}"', new, count=1, flags=re.M)
+    if not (n1 and n2):
+        raise ApiError("speak.py 里没找到 OCCUPY_IP / OCCUPY_TOKEN 这两行，没改")
+    if not os.path.exists(fn + ".rkbak"):
+        shutil.copy(fn, fn + ".rkbak")
+    with open(fn, "w", encoding="utf-8") as f:
+        f.write(new)
+    log(f"[厨房] 改成本地直连 {ip},2 秒后重启路由管家生效")
+    subprocess.Popen(["sh", "-c", "sleep 2; /etc/init.d/task-trigger restart"], start_new_session=True)
+    return {"ip": ip, "msg": f"厨房传感器改成本地直连了（{ip}）。路由管家正在重启，10 秒后生效。建议在路由器里给 {ip} 设成静态地址"}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -6919,6 +7192,11 @@ ACTIONS = {
     "presence.person": presence_person,
     "presence.order": presence_order,
     "board.get": board_get,
+    "mi.status": mi_status,
+    "mi.save": mi_save,
+    "mi.check": mi_check,
+    "mi.update": mi_update,
+    "mi.lock_kitchen": mi_lock_kitchen,
     "board.save": board_save,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
@@ -7094,6 +7372,7 @@ def start(g):
     threading.Thread(target=_presence_watch_loop, daemon=True).start()
     threading.Thread(target=_rule_event_loop, daemon=True).start()
     threading.Thread(target=_board_loop, daemon=True).start()
+    threading.Thread(target=_mi_loop, daemon=True).start()
     threading.Thread(target=_camh_loop, daemon=True).start()
     try:
         _ensure_script_files()
