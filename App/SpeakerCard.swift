@@ -13,6 +13,7 @@ struct SpeakerCard: View {
     @State private var text = ""
     @AppStorage("speakLang") private var lang = ""
     @AppStorage("speakForce") private var force = true      // 不管有没有人都念
+    @State private var showTalk = false
     @State private var sending = false
     @StateObject private var rec = VoiceRecorder()
     @FocusState private var focused: Bool
@@ -173,45 +174,28 @@ struct SpeakerCard: View {
         }
     }
 
-    // MARK: - 按住说话
+    // MARK: - 喊话（点一下进全屏录音，说完点发送或取消。不用按住，上下滑动时不会误触）
 
     private var talkButton: some View {
-        let active = rec.recording
-        return HStack(spacing: 8) {
-            Image(systemName: active ? "waveform" : "mic.fill")
-                .font(.system(size: 16, weight: .bold))
-                .symbolEffect(.variableColor.iterative, isActive: active)
-            Text(active ? (rec.cancelHint ? "松开取消" : "松开发送 · \(rec.seconds) 秒") : (sending ? "正在发给音箱…" : "按住说话，喊话到音箱"))
-                .font(.subheadline.weight(.semibold))
+        Button {
+            focused = false
+            showTalk = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill").font(.system(size: 16, weight: .bold))
+                Text(sending ? "正在发给音箱…" : "喊话到音箱").font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .foregroundStyle(active ? (rec.cancelHint ? Color.white : Color.black.opacity(0.85)) : .primary)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(active ? AnyShapeStyle(rec.cancelHint ? Theme.down.gradient : Theme.accent.gradient)
-                           : AnyShapeStyle(Color.white.opacity(0.08)),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { g in
-                    if !rec.recording && !rec.starting && !sending {
-                        focused = false
-                        Task { await rec.start() }
-                    }
-                    rec.cancelHint = g.translation.height < -60       // 往上滑取消
-                }
-                .onEnded { _ in
-                    let cancel = rec.cancelHint
-                    rec.cancelHint = false
-                    guard let url = rec.stop() else {
-                        if let e = rec.error { messageOK = false; message = e }
-                        return
-                    }
-                    if cancel { try? FileManager.default.removeItem(at: url); return }
-                    Task { await sendVoice(url) }
-                }
-        )
+        .buttonStyle(.plain)
         .disabled(sending)
+        .fullScreenCover(isPresented: $showTalk, onDismiss: { Task { await load() } }) {
+            TalkView().environmentObject(api)
+        }
     }
 
     // MARK: - 请求

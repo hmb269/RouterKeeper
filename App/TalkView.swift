@@ -76,6 +76,16 @@ struct TalkView: View {
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                    Button {
+                        if let u = rec.stop() { try? FileManager.default.removeItem(at: u) }
+                        dismiss()
+                    } label: {
+                        Text("取消，不发了")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 26).padding(.vertical, 12)
+                            .glassCapsule()
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Spacer()
@@ -105,7 +115,7 @@ struct TalkView: View {
 
     private var subtitle: String {
         switch phase {
-        case .recording: return "说完点下面的按钮发送，最长 60 秒"
+        case .recording: return "说完点圆按钮发送；不想发了点「取消」。最长 60 秒"
         case .sending: return api.isConnected ? "马上就好" : "正在连路由器…"
         case .done, .failed: return info
         }
