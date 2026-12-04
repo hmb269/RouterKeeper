@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.9"
+VERSION = "7.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1426,6 +1426,12 @@ def cloud_status(data):
 PRESENCE_FILE = os.path.join(BASE_DIR, "presence.json")
 PRESENCE_BRIDGE_STATE = "/tmp/abo_presence/state.json"
 _presence_cache = {"host": "", "at": 0}
+# 上次连上 ESP32 用的地址存到文件里:路由器重启后 DHCP 分配表(/tmp)是空的,先试这个地址就能马上连上
+PRESENCE_HOST_FILE = os.path.join(BASE_DIR, "presence_host.json")
+try:
+    _presence_cache["host"] = str(_read_json(PRESENCE_HOST_FILE, {}).get("host") or "")
+except Exception:
+    pass
 _presence_lock = threading.Lock()
 _no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -1488,6 +1494,11 @@ def _esp_host():
         try:
             st = _esp_http(h, "/api/state", timeout=4)
             if isinstance(st, dict) and "people" in st and "node" in st:
+                if h != _presence_cache["host"] and re.match(r"^\d+\.\d+\.\d+\.\d+$", h):
+                    try:
+                        _write_json(PRESENCE_HOST_FILE, {"host": h})
+                    except Exception:
+                        pass
                 _presence_cache["host"] = h
                 _presence_cache["at"] = time.time()
                 return h, st

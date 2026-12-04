@@ -116,7 +116,7 @@ struct CookerCard: View {
     private var detail: String? {
         guard let st else { return nil }
         var parts: [String] = []
-        if !st.online, let e = st.error, !e.isEmpty { parts.append("可能断电或断网了") }
+        if !st.online, let e = st.error, !e.isEmpty { parts.append("路由器读不到它：" + String(e.prefix(60))) }
         if let s = st.sinceSec {
             parts.append((st.code == 2 ? "已经煮了 " : "已经保温 ") + dur(s))
         }
