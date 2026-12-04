@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.9"
+VERSION = "6.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4113,6 +4113,10 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .unack{color:#ff8a7a;border:1px solid rgba(255,138,122,.55);background:rgba(255,138,122,.12);border-radius:99px;padding:2px 10px;letter-spacing:.04em;-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
 .tile.done{border-color:rgba(255,138,122,.55)}
 .sl{-webkit-flex:1;flex:1;overflow:hidden;margin-top:6px}
+.sv{-webkit-flex:1;flex:1;overflow:hidden;position:relative;margin-top:8px;-webkit-mask-image:-webkit-linear-gradient(top,#000 82%,transparent);-webkit-transition:opacity .35s;transition:opacity .35s}
+#sx .sh{font-size:12px;color:var(--fg3);letter-spacing:.04em}
+#sx .sh b{font-weight:400;color:var(--acc);margin-left:8px}
+#sx .st{font-size:19px;line-height:1.5;color:var(--fg);margin-top:4px;padding-bottom:6px;white-space:pre-line;word-wrap:break-word}
 .si{padding:6px 0;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .si .sh+.st{margin-left:10px}
 .si.first{border-top:0;padding-top:2px}
@@ -4276,6 +4280,24 @@ function renderCooker(){
   }
   $("cooker").innerHTML='<div class="th"><span>'+esc(C.name||"电饭锅")+'</span><span><i class="dot'+(C.online===false?" off":"")+'"></i>'+(C.online===false?"离线":"在线")+'</span></div><div class="ckm">'+pot(st)+'<div><div class="cks" style="color:'+(st==="miss"?"var(--warn)":(st==="cook"||st==="warm"?"var(--acc)":"var(--fg)"))+'">'+esc(big)+'</div><div class="ckd">'+sub+'</div></div></div>'+(mh?'<div class="meals">'+mh+'</div>':"")+((C.today&&C.today.length)?'<div class="ckf">今天煮过　'+C.today.join(" · ")+'</div>':'<div class="ckf">今天还没煮过</div>');
 }
+var sayKey="",sayI=0,sayT=null;
+function saidList(){var L=D&&D.said||[];return L instanceof Array?L:[L]}
+function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?(\s*星期.)?\s*/,"").replace(/\n{2,}/g,"\n")}
+// 一次显示一条：放得下就停 7 秒换下一条；放不下就停 2.5 秒后慢慢往上滚到底，再停 2.5 秒换下一条
+function sayShow(){
+  clearTimeout(sayT);var L=saidList(),box=$("sv"),sx=$("sx");if(!box)return;
+  sx.style.webkitTransition=sx.style.transition="none";sx.style.webkitTransform=sx.style.transform="translateY(0)";
+  if(!L.length){sx.innerHTML='<div class="px">小爱音箱播报的内容会显示在这里</div>';$("sn").textContent="";box.style.opacity=1;return}
+  if(sayI>=L.length)sayI=0;var P=L[sayI];
+  sx.innerHTML='<div class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</div><div class="st">'+esc(sayClean(P.text))+'</div>';
+  $("sn").textContent=(L.length>1?(sayI+1)+" / "+L.length+"　":"")+ago(P.t);
+  box.style.opacity=1;
+  var over=sx.offsetHeight-box.clientHeight;
+  if(over>4){var dur=Math.max(2,over/26);
+    sayT=setTimeout(function(){var tr="-webkit-transform "+dur+"s linear";sx.style.webkitTransition=tr;sx.style.transition="transform "+dur+"s linear";sx.style.webkitTransform=sx.style.transform="translateY(-"+over+"px)";sayT=setTimeout(sayNext,(dur+2.5)*1000)},2500)}
+  else sayT=setTimeout(sayNext,L.length>1?7000:30000);
+}
+function sayNext(){var L=saidList();sayI=L.length?(sayI+1)%L.length:0;$("sv").style.opacity=0;sayT=setTimeout(sayShow,380)}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
@@ -4298,13 +4320,11 @@ function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚�
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
   var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  var L=D.said||[];if(!(L instanceof Array))L=[L];
-  var h='<div class="th"><span>小爱刚说</span><span>'+(L.length?ago(L[0].t):"")+'</span></div>';
-  if(L.length){h+='<div class="sl">';for(var q=0;q<L.length;q++){var P=L[q];h+=q?'<div class="si"><span class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</span><span class="st">'+esc(P.text)+'</span></div>':'<div class="si first"><div class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</div><div class="st">'+esc(P.text)+'</div></div>'}h+='</div>'}
-  else h+='<div class="px" style="margin-top:14px">小爱音箱播报的内容会显示在这里</div>';
+  if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';
+  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}
+  var h="";
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
-  $("push").innerHTML=h;
-  var sl=$("push").querySelector(".sl");if(sl){var b=sl.getBoundingClientRect().bottom+1,it=sl.children;for(var z=1;z<it.length;z++)if(it[z].getBoundingClientRect().bottom>b){for(var y=z;y<it.length;y++)it[y].style.display="none";break}}
+  $("swb").innerHTML=h;
   var t=$("tmr");
   var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
   if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时</span><span></span></div><div class="tmC"><div class="tmN">'+(T.name?'<b>'+esc(T.name)+'</b>'+esc(T.label):esc(T.label))+'</div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'　·　'+fmtT(T.end)+' 到</div></div><div class="btn stop" data-stop="1">取消</div>'}
