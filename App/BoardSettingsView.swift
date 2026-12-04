@@ -61,11 +61,12 @@ struct BoardCfg: Decodable {
     var says: [String]
     var timers: [Int]
     var timerSpeak: Bool?
+    var alarmMin: Int
     var switches: [Int]
     var night: BoardNight
     var nbaTeams: [String]
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, switches, night, nbaTeams }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, alarmMin, switches, night, nbaTeams }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -82,6 +83,7 @@ struct BoardCfg: Decodable {
         says = c.soft([String].self, .says, [])
         timers = (c.soft([Double].self, .timers, [60, 120])).map { Int($0) }
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
+        alarmMin = Int(c.soft(Double.self, .alarmMin, 10))
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
@@ -196,6 +198,7 @@ struct BoardSettingsView: View {
     @State private var cdYearly = false
     @State private var newSay = ""
     @State private var timerSpeak = true
+    @State private var alarmMin = 10
     @State private var savedMessage = ""
     @State private var ready = false
     @State private var lastSaved = ""
@@ -205,7 +208,7 @@ struct BoardSettingsView: View {
     private var snapshot: String {
         [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message,
          countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|"),
-         tms.map(String.init).joined(separator: ","), nba.joined(separator: ","), "\(timerSpeak)", switches.sorted().map(String.init).joined(separator: ","),
+         tms.map(String.init).joined(separator: ","), nba.joined(separator: ","), "\(timerSpeak)", "\(alarmMin)", switches.sorted().map(String.init).joined(separator: ","),
          "\(nightOn)", hmStr(nightFrom), hmStr(nightTo), "\(nightLevel)"].joined(separator: "§")
     }
 
@@ -378,7 +381,10 @@ struct BoardSettingsView: View {
                     DurationRow(title: "按钮 \(k + 1)", minutes: $tms[k])
                 }
                 Toggle("时间到了让小爱也说一声", isOn: $timerSpeak)
-            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。") }
+                Picker("到点后全屏闪烁", selection: $alarmMin) {
+                    ForEach([1, 3, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
+                }
+            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。时间到了全屏闪烁，闪够设定的时间自动回到正常页面，倒计时卡片上留一个「未确认」，点「知道了」才消掉。") }
 
             Section {
                 let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
@@ -481,6 +487,7 @@ struct BoardSettingsView: View {
             tms = (c.timers + [0, 0, 0]).prefix(3).map { $0 }
             nba = c.nbaTeams
             timerSpeak = c.timerSpeak ?? true
+            alarmMin = c.alarmMin
             switches = Set(c.switches)
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
             info = i
@@ -503,6 +510,7 @@ struct BoardSettingsView: View {
             "city": city, "lat": lat, "lon": lon,
             "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
             "timer_speak": timerSpeak,
+            "alarm_min": alarmMin,
             "timers": tms.filter { $0 > 0 },
             "nba_teams": nba,
             "switches": Array(switches),

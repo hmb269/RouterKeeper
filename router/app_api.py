@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.6"
+VERSION = "5.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3303,6 +3303,7 @@ BOARD_DEFAULT = {
     "timers": [60, 120, 121],
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
+    "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -3384,6 +3385,8 @@ def _board_save(data):
         c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if "alarm_min" in data:
+        c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
         c["switches"] = [int(x) for x in data["switches"]][:6]
     if isinstance(data.get("night"), dict):
@@ -3565,6 +3568,7 @@ def _board_data():
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
+    out["alarm_min"] = int(c.get("alarm_min") or 10)
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
     if isinstance(t, dict) and t.get("end"):
@@ -3572,7 +3576,7 @@ def _board_data():
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
     said = _read_json(SAID_RECENT_FILE, [])
-    out["said"] = said[-1] if said else None
+    out["said"] = list(reversed(said[-8:]))
     try:
         out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
     except Exception as e:
@@ -3768,20 +3772,61 @@ def _board_loop():
 # ---------- 小爱刚说了什么:包一层 speak.py 的 enqueue / play_voice ----------
 
 SAID_RECENT_FILE = os.path.join(BASE_DIR, "said_recent.json")
+try:                                                  # 5.5 记错成发件人名字的那几条,不要了
+    _old = _read_json(SAID_RECENT_FILE, [])
+    if _old and any("from" not in x for x in _old):
+        _write_json(SAID_RECENT_FILE, [x for x in _old if "from" in x])
+except Exception:
+    pass
 
 
-def _said_text(a, kw):
-    for v in list(a) + [kw.get("text"), kw.get("msg"), kw.get("content")]:
-        if isinstance(v, str) and v.strip():
-            return v.strip()
+_SAID_TEXT_KEYS = ("text", "msg", "message", "content", "tts", "words", "body", "say")
+_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title", "app")
+
+
+def _said_text(fn, a, kw):
+    """从 enqueue 的参数里找出「念的那句话」。
+    speak.py 的 enqueue 一般是 (来源/发件人, 内容, …),只拿第一个字符串会拿到「周周」「家庭看板」这种来源名。"""
+    args = {}
+    while getattr(fn, "_rk_orig", None) is not None:   # 总开关那层包装没有参数名,往里找原函数
+        fn = fn._rk_orig
+    try:
+        import inspect
+        args = dict(inspect.signature(fn).bind_partial(*a, **kw).arguments)
+        for k, v in list(args.items()):              # **kwargs 展开
+            if isinstance(v, dict) and k not in _SAID_TEXT_KEYS:
+                for k2, v2 in v.items():
+                    args.setdefault(k2, v2)
+    except Exception:
+        args = dict(kw)
+        for i2, v in enumerate(a):
+            args["_%d" % i2] = v
+    text = frm = ""
+    for k in _SAID_TEXT_KEYS:
+        v = args.get(k)
         if isinstance(v, dict):
-            for k in ("text", "msg", "content", "tts"):
-                if isinstance(v.get(k), str) and v[k].strip():
-                    return v[k].strip()
-    return ""
+            v = next((v[x] for x in _SAID_TEXT_KEYS if isinstance(v.get(x), str)), "")
+        if isinstance(v, str) and v.strip():
+            text = v.strip()
+            break
+    for k in _SAID_FROM_KEYS:
+        v = args.get(k)
+        if isinstance(v, str) and v.strip() and v.strip() != text:
+            frm = v.strip()
+            break
+    if not text:                                     # 参数名认不出:取最长的那个字符串
+        strs = [v.strip() for v in list(a) + list(kw.values()) if isinstance(v, str) and v.strip()]
+        for v in list(a) + list(kw.values()):
+            if isinstance(v, dict):
+                strs += [x.strip() for k, x in v.items() if isinstance(x, str) and x.strip() and k in _SAID_TEXT_KEYS]
+        if strs:
+            text = max(strs, key=len)
+            if not frm:
+                frm = next((x for x in strs if x != text and len(x) <= 12), "")
+    return text, frm
 
 
-def _said_record(text):
+def _said_record(text, frm=""):
     text = str(text or "").strip()
     if not text:
         return
@@ -3790,7 +3835,7 @@ def _said_record(text):
             lst = _read_json(SAID_RECENT_FILE, [])
             if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
                 return                                    # 同一句话同时走了两层,只记一次
-            lst.append({"t": int(time.time()), "text": text[:300]})
+            lst.append({"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]})
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
         pass
@@ -3804,7 +3849,10 @@ def _said_patch(sp):
         def inner(*a, **kw):
             r = fn(*a, **kw)
             if not (isinstance(r, dict) and r.get("muted")):
-                _said_record("（一段语音喊话）" if voice else _said_text(a, kw))
+                if voice:
+                    _said_record("（一段语音喊话）")
+                else:
+                    _said_record(*_said_text(fn, a, kw))
             return r
         inner._rk_orig = fn
         return inner
@@ -4049,8 +4097,21 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .btn svg{width:16px;height:16px;vertical-align:-3px;margin-right:6px}
 .tb{display:block;margin:10px 0 0;padding:12px 10px;font-size:17px;border-radius:16px}
 .tb:first-of-type{margin-top:14px}
-.tmL{font-size:58px;font-weight:200;color:var(--acc);line-height:1;margin-top:18px;letter-spacing:-.02em}
-.tmS{font-size:14px;color:var(--fg2);margin-top:8px}
+.tmC{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;text-align:center}
+.tmN{font-size:16px;color:var(--fg2);letter-spacing:.08em}
+.tmL{font-size:56px;font-weight:200;color:var(--acc);line-height:1;margin-top:4px;letter-spacing:-.02em}
+.tmD{font-size:34px;font-weight:300;color:var(--acc);line-height:1.1}
+.tmS{font-size:14px;color:var(--fg2);margin-top:8px;margin-bottom:10px}
+.unack{color:#ff8a7a;border:1px solid rgba(255,138,122,.55);background:rgba(255,138,122,.12);border-radius:99px;padding:2px 10px;letter-spacing:.04em;-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
+.tile.done{border-color:rgba(255,138,122,.55)}
+.sl{-webkit-flex:1;flex:1;overflow:hidden;margin-top:6px}
+.si{padding:6px 0;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.si .sh+.st{margin-left:10px}
+.si.first{border-top:0;padding-top:2px}
+.si .sh{font-size:12px;color:var(--fg3);letter-spacing:.04em}
+.si .sh b{font-weight:400;color:var(--acc);margin-left:8px}
+.si .st{font-size:15px;color:var(--fg2);line-height:1.4}
+.si.first .st{margin-left:0;margin-top:1px;font-size:17px;line-height:1.35;color:var(--fg);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
 .tile.run{background:var(--acc12);border-color:var(--acc22)}
 .tile .stop{margin-top:auto;display:block;margin-left:0;margin-right:0}
 #night{position:absolute;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
@@ -4228,21 +4289,30 @@ function durCn(m){m=+m;if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小�
 function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚刚":(a<60?a+" 分钟前":(a<1440?Math.floor(a/60)+" 小时前":Math.floor(a/1440)+" 天前"))}
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
-  var key=JSON.stringify([D.timers,D.switches,T,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  var P=D.said,h='<div class="th"><span>小爱刚说</span><span>'+(P?ago(P.t)+"　"+fmtT(P.t):"")+'</span></div>';
-  h+=P?'<div class="sd">'+esc(P.text)+'</div>':'<div class="px" style="margin-top:14px">小爱音箱播报的内容会显示在这里</div>';
-  if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:auto">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
+  var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
+  var L=D.said||[];if(!(L instanceof Array))L=[L];
+  var h='<div class="th"><span>小爱刚说</span><span>'+(L.length?ago(L[0].t):"")+'</span></div>';
+  if(L.length){h+='<div class="sl">';for(var q=0;q<L.length;q++){var P=L[q];h+=q?'<div class="si"><span class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</span><span class="st">'+esc(P.text)+'</span></div>':'<div class="si first"><div class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</div><div class="st">'+esc(P.text)+'</div></div>'}h+='</div>'}
+  else h+='<div class="px" style="margin-top:14px">小爱音箱播报的内容会显示在这里</div>';
+  if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
   $("push").innerHTML=h;
+  var sl=$("push").querySelector(".sl");if(sl){var b=sl.getBoundingClientRect().bottom+1,it=sl.children;for(var z=1;z<it.length;z++)if(it[z].getBoundingClientRect().bottom>b){for(var y=z;y<it.length;y++)it[y].style.display="none";break}}
   var t=$("tmr");
-  if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时 '+esc(T.label)+'</span><span>'+fmtT(T.end)+' 到</span></div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'</div><div class="btn stop" data-stop="1">取消</div>'}
+  var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
+  if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时</span><span></span></div><div class="tmC"><div class="tmN">'+esc(T.label)+'</div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'　·　'+fmtT(T.end)+' 到</div></div><div class="btn stop" data-stop="1">取消</div>'}
+  else if(TD){t.className="tile done";t.innerHTML='<div class="th"><span>倒计时</span><span class="unack">未确认</span></div><div class="tmC"><div class="tmD">'+esc(TD.label.replace(/ /g,""))+'到了</div><div class="tmS">开始 '+fmtT(TD.start)+'　·　到点 '+fmtT(TD.end)+'</div></div><div class="btn stop" data-ack="1">知道了</div>'}
   else{t.className="tile";var g='<div class="th"><span>倒计时</span><span class="lk" data-custom="1">其它时间…</span></div>';var ts=D.timers||[];for(var k=0;k<ts.length&&k<3;k++){g+='<div class="btn tb" data-tm="'+ts[k]+'">'+icon("timer")+durCn(ts[k])+'</div>'}if(!ts.length)g+='<div class="btn tb" data-custom="1">设置时间…</div>';t.innerHTML=g}
   tmrTick();
 }
 function tmrTick(){
   var T=D&&D.timer;if(!T)return;var left=Math.round((T.end*1000-now())/1000);
   if(left>0){var el=$("tmrLeft");if(el){var hh=Math.floor(left/3600),mm=Math.floor(left%3600/60),ss=left%60;el.textContent=(hh?hh+":"+pad(mm):mm)+":"+pad(ss)}return}
-  if(acked===T.end)return;
-  if($("alarm").className!=="show"){$("alarmT").textContent=T.label.replace(/ /g,"")+"到了";$("alarmS").textContent="开始 "+fmtT(T.start)+"　·　到点 "+fmtT(T.end);$("alarm").className="show";wakeUntil=Date.now()+300000;night(new Date());actsKey="";renderActs()}
+  if($("tmrLeft")){actsKey="";renderActs();return}
+  var A=$("alarm");
+  if(acked===T.end){if(A.className==="show")A.className="";return}
+  var flash=-left<(D.alarm_min||10)*60;          // 闪够设定的分钟数就回到正常页面,卡片上留「未确认」
+  if(flash&&A.className!=="show"){$("alarmT").textContent=T.label.replace(/ /g,"")+"到了";$("alarmS").textContent="开始 "+fmtT(T.start)+"　·　到点 "+fmtT(T.end);A.className="show";wakeUntil=Date.now()+(D.alarm_min||10)*60000;night(new Date())}
+  else if(!flash&&A.className==="show"){A.className="";actsKey="";renderActs()}
 }
 function adj(v0){var n=parseInt(v0.substr(1),10);
   if(v0[0]==="h")cH=Math.max(0,Math.min(23,cH+n));
@@ -4286,13 +4356,13 @@ document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTo
 document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
 function tap(t0){
   wakeUntil=Date.now()+30000;night(new Date());
-  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
+  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
   if(!t||t===document.body)return false;
   handle(t);return true;
 }
 function handle(t){
-  if(t.id==="alarm"){t.className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}return}
+  if(t.id==="alarm"||t.getAttribute("data-ack")){$("alarm").className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}actsKey="";renderActs();return}
   if(t.id==="ov2"){t.style.display="none";return}
   if(t.getAttribute("data-custom")){showCustom();return}
   if((v0=t.getAttribute("data-adj"))){if(holdI||Date.now()-holdEnd<400)return;adj(v0);return}

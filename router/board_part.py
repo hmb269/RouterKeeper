@@ -33,6 +33,7 @@ BOARD_DEFAULT = {
     "timers": [60, 120, 121],
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
+    "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -114,6 +115,8 @@ def _board_save(data):
         c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if "alarm_min" in data:
+        c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
         c["switches"] = [int(x) for x in data["switches"]][:6]
     if isinstance(data.get("night"), dict):
@@ -295,6 +298,7 @@ def _board_data():
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
+    out["alarm_min"] = int(c.get("alarm_min") or 10)
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
     if isinstance(t, dict) and t.get("end"):
@@ -302,7 +306,7 @@ def _board_data():
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
     said = _read_json(SAID_RECENT_FILE, [])
-    out["said"] = said[-1] if said else None
+    out["said"] = list(reversed(said[-8:]))
     try:
         out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
     except Exception as e:
@@ -498,20 +502,61 @@ def _board_loop():
 # ---------- 小爱刚说了什么:包一层 speak.py 的 enqueue / play_voice ----------
 
 SAID_RECENT_FILE = os.path.join(BASE_DIR, "said_recent.json")
+try:                                                  # 5.5 记错成发件人名字的那几条,不要了
+    _old = _read_json(SAID_RECENT_FILE, [])
+    if _old and any("from" not in x for x in _old):
+        _write_json(SAID_RECENT_FILE, [x for x in _old if "from" in x])
+except Exception:
+    pass
 
 
-def _said_text(a, kw):
-    for v in list(a) + [kw.get("text"), kw.get("msg"), kw.get("content")]:
-        if isinstance(v, str) and v.strip():
-            return v.strip()
+_SAID_TEXT_KEYS = ("text", "msg", "message", "content", "tts", "words", "body", "say")
+_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title", "app")
+
+
+def _said_text(fn, a, kw):
+    """从 enqueue 的参数里找出「念的那句话」。
+    speak.py 的 enqueue 一般是 (来源/发件人, 内容, …),只拿第一个字符串会拿到「周周」「家庭看板」这种来源名。"""
+    args = {}
+    while getattr(fn, "_rk_orig", None) is not None:   # 总开关那层包装没有参数名,往里找原函数
+        fn = fn._rk_orig
+    try:
+        import inspect
+        args = dict(inspect.signature(fn).bind_partial(*a, **kw).arguments)
+        for k, v in list(args.items()):              # **kwargs 展开
+            if isinstance(v, dict) and k not in _SAID_TEXT_KEYS:
+                for k2, v2 in v.items():
+                    args.setdefault(k2, v2)
+    except Exception:
+        args = dict(kw)
+        for i2, v in enumerate(a):
+            args["_%d" % i2] = v
+    text = frm = ""
+    for k in _SAID_TEXT_KEYS:
+        v = args.get(k)
         if isinstance(v, dict):
-            for k in ("text", "msg", "content", "tts"):
-                if isinstance(v.get(k), str) and v[k].strip():
-                    return v[k].strip()
-    return ""
+            v = next((v[x] for x in _SAID_TEXT_KEYS if isinstance(v.get(x), str)), "")
+        if isinstance(v, str) and v.strip():
+            text = v.strip()
+            break
+    for k in _SAID_FROM_KEYS:
+        v = args.get(k)
+        if isinstance(v, str) and v.strip() and v.strip() != text:
+            frm = v.strip()
+            break
+    if not text:                                     # 参数名认不出:取最长的那个字符串
+        strs = [v.strip() for v in list(a) + list(kw.values()) if isinstance(v, str) and v.strip()]
+        for v in list(a) + list(kw.values()):
+            if isinstance(v, dict):
+                strs += [x.strip() for k, x in v.items() if isinstance(x, str) and x.strip() and k in _SAID_TEXT_KEYS]
+        if strs:
+            text = max(strs, key=len)
+            if not frm:
+                frm = next((x for x in strs if x != text and len(x) <= 12), "")
+    return text, frm
 
 
-def _said_record(text):
+def _said_record(text, frm=""):
     text = str(text or "").strip()
     if not text:
         return
@@ -520,7 +565,7 @@ def _said_record(text):
             lst = _read_json(SAID_RECENT_FILE, [])
             if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
                 return                                    # 同一句话同时走了两层,只记一次
-            lst.append({"t": int(time.time()), "text": text[:300]})
+            lst.append({"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]})
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
         pass
@@ -534,7 +579,10 @@ def _said_patch(sp):
         def inner(*a, **kw):
             r = fn(*a, **kw)
             if not (isinstance(r, dict) and r.get("muted")):
-                _said_record("（一段语音喊话）" if voice else _said_text(a, kw))
+                if voice:
+                    _said_record("（一段语音喊话）")
+                else:
+                    _said_record(*_said_text(fn, a, kw))
             return r
         inner._rk_orig = fn
         return inner
