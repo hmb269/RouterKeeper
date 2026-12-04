@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.2"
+VERSION = "7.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1468,8 +1468,8 @@ def _presence_candidates():
     out = []
     c = _presence_cfg()
     if c["host"]:
-        return [c["host"]]
-    if _presence_cache["host"]:
+        out.append(c["host"])                  # 填了固定地址先试它,连不上再照旧找
+    if _presence_cache["host"] and _presence_cache["host"] not in out:
         out.append(_presence_cache["host"])
     try:
         with open("/tmp/dhcp.leases", encoding="utf-8", errors="ignore") as f:
@@ -1507,7 +1507,7 @@ def _esp_host():
         except Exception as e:
             errs.append(f"{h}: {e.__class__.__name__}")
     if _presence_cfg()["host"]:
-        raise ApiError(f"连不上 ESP32({_presence_cfg()['host']})。看看板子是不是断电、断网,或者地址填错了")
+        raise ApiError(f"连不上 ESP32(先试了 {_presence_cfg()['host']},也在网络里找过)。看看板子是不是断电、断网")
     raise ApiError("找不到 ESP32。确认它通电、连上了 Wi-Fi(灯是绿色或青色),或者在设置里手动填它的 IP")
 
 
@@ -4837,6 +4837,7 @@ def _cooker_mod():
     if not m or not hasattr(m, "command"):
         raise ApiError("电饭锅模块没加载(task_trigger 里没启动 cooker.py)")
     _cooker_patch(m)
+    _cooker_ip_patch(m)
     return m
 
 
@@ -4884,6 +4885,68 @@ def _cooker_patch(ck):
         ck._rk_wrap_patched = True
     except Exception:
         pass
+
+
+# 电饭锅的固定 IP(可不填):cooker.py 找电饭锅时先试这个地址,它不回应再照旧在家里网络里挨个找
+COOKER_IP_FILE = os.path.join(BASE_DIR, "cooker_ip.json")
+
+
+def _miio_hello_did(ip, timeout=1.5):
+    """向一个地址打小米局域网招呼,返回它的设备 ID;不回应返回 None"""
+    so = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    so.settimeout(timeout)
+    try:
+        so.sendto(bytes.fromhex("21310020" + "ff" * 28), (ip, 54321))
+        d, _ = so.recvfrom(1024)
+        return int.from_bytes(d[8:12], "big") if len(d) >= 16 else None
+    except Exception:
+        return None
+    finally:
+        so.close()
+
+
+def _cooker_ip_patch(ck):
+    if ck is None or getattr(ck, "_rk_ip_patched", False) or not callable(getattr(ck, "discover", None)):
+        return
+    orig = ck.discover
+
+    def discover(did, *a, **kw):
+        ip = str(_read_json(COOKER_IP_FILE, {}).get("ip") or "")
+        if ip:
+            try:
+                if _miio_hello_did(ip) == int(did):
+                    return ip
+                log(f"[电饭锅] 固定地址 {ip} 没回应,改成在网络里找")
+            except Exception:
+                pass
+        return orig(did, *a, **kw)
+
+    discover._rk_orig = orig
+    try:
+        ck.discover = discover
+        ck._rk_ip_patched = True
+    except Exception:
+        pass
+
+
+def cooker_ip_save(data):
+    ck, path = _cooker_file()
+    _cooker_ip_patch(ck)
+    ip = str(data.get("ip") or "").strip()
+    if ip:
+        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+            raise ApiError("IP 格式不对，像 192.168.31.166 这样")
+        did = getattr(ck, "COOKER_DID", None)
+        got = _miio_hello_did(ip, 2)
+        if got is None:
+            raise ApiError(f"{ip} 没有回应：确认电饭锅插着电、IP 没填错")
+        if did and str(got) != str(did):
+            raise ApiError(f"{ip} 上是别的小米设备，不是电饭锅")
+    _write_json(COOKER_IP_FILE, {"ip": ip})
+    log(f"[电饭锅] 固定地址设为 {ip or '(不用,自动找)'}")
+    out = _cooker_settings_out(ck, _read(path))
+    out["msg"] = f"已保存：先连 {ip}，连不上再自动找" if ip else "已清空：每次自动在家里网络里找"
+    return out
 
 
 def _cooker_check(to=""):
@@ -5195,7 +5258,7 @@ def _cooker_settings_out(ck, src):
             periods.append({"name": str(x[0]), "from": str(x[1]), "to": str(x[2])})
     except Exception:
         pass
-    return {"params": params, "periods": periods}
+    return {"params": params, "periods": periods, "ip": str(_read_json(COOKER_IP_FILE, {}).get("ip") or "")}
 
 
 def cooker_settings(data):
@@ -7472,6 +7535,7 @@ ACTIONS = {
     "backup.import": backup_import,
     "cooker.check": cooker_check,
     "cooker.settings": cooker_settings,
+    "cooker.ip_save": cooker_ip_save,
     "cooker.param_save": cooker_param_save,
     "cooker.periods_save": cooker_periods_save,
     "proxy.test": proxy_test,
@@ -7586,6 +7650,7 @@ def _cooker_patch_loop():
         m = _g.get("_cooker") or sys.modules.get("cooker")
         if m is not None and hasattr(m, "command"):
             _cooker_patch(m)
+            _cooker_ip_patch(m)
             return
         time.sleep(1)
 

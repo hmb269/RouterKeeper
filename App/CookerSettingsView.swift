@@ -10,6 +10,8 @@ struct CookerPeriod: Codable, Hashable {
 struct CookerSettings: Decodable {
     var params: [ScriptParam]
     var periods: [CookerPeriod]
+    var ip: String?
+    var msg: String?
 }
 
 /// 电饭锅设置：饭点时段 + cooker.py 里的提醒开关（改完马上生效）
@@ -26,6 +28,8 @@ struct CookerSettingsView: View {
     @State private var widgetDiag: String? = WidgetDiag.load()
     @State private var prefs = WidgetPrefs.load()
     @State private var albumOK = AlbumShare.exists
+    @State private var ipText = ""
+    @State private var ipSaving = false
 
     struct EditablePeriod: Identifiable, Hashable {
         let id = UUID()
@@ -95,6 +99,23 @@ struct CookerSettingsView: View {
                     Text("饭点时段")
                 } footer: {
                     Text("「这顿煮了没」按这些时段判断：比如午饭 10:00–13:30，这段时间里煮过就算煮了。可以跨零点，比如早餐 20:00 到 09:00：晚上预约明早的饭，就算早餐已预约。")
+                }
+
+                Section {
+                    HStack {
+                        TextField("不填 = 自动找，例如 192.168.31.166", text: $ipText)
+                            .keyboardType(.decimalPad)
+                            .font(.system(.body, design: .monospaced))
+                        if ipText != (settings?.ip ?? "") {
+                            Button(ipSaving ? "保存中…" : "保存") { Task { await saveIP() } }
+                                .buttonStyle(.borderless)
+                                .disabled(ipSaving)
+                        }
+                    }
+                } header: {
+                    Text("电饭锅 IP")
+                } footer: {
+                    Text("填了以后路由器先直接连这个地址，连不上再自动在家里网络里找，所以填错或地址变了也不会连不上。IP 在米家里看：电饭锅 →「…」→ 更多设置 → 网络信息；再到路由器的 DHCP 列表里把它「设为静态」。")
                 }
 
                 if let params = settings?.params, !params.isEmpty {
@@ -301,8 +322,25 @@ struct CookerSettingsView: View {
 
     // MARK: - 请求
 
+    private func saveIP() async {
+        ipSaving = true
+        defer { ipSaving = false }
+        do {
+            let s = try await api.get("cooker.ip_save", ["ip": ipText.trimmingCharacters(in: .whitespaces)], as: CookerSettings.self, timeout: 20)
+            let keep = periods, wasDirty = dirty
+            apply(s)
+            if wasDirty { periods = keep; dirty = true }
+            ok = true
+            message = s.msg ?? "已保存"
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
+
     private func apply(_ s: CookerSettings) {
         settings = s
+        ipText = s.ip ?? ""
         periods = s.periods.map { EditablePeriod(name: $0.name, from: hm($0.from), to: hm($0.to)) }
         dirty = false
     }
