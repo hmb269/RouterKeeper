@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "5.4"
+VERSION = "5.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3300,7 +3300,8 @@ BOARD_DEFAULT = {
     "message": "",
     "countdowns": [],                   # [{"name": "春节", "date": "2027-02-06"}]
     "says": ["吃饭了", "饭煮好了，快来吃", "该睡觉了"],
-    "timers": [60, 120],
+    "timers": [60, 120, 121],
+    "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -3377,8 +3378,10 @@ def _board_save(data):
         c["countdowns"] = out
     if isinstance(data.get("says"), list):
         c["says"] = [str(s).strip()[:40] for s in data["says"] if str(s).strip()][:8]
+    if isinstance(data.get("nba_teams"), list):
+        c["nba_teams"] = [str(x).upper() for x in data["nba_teams"] if str(x).upper() in NBA_TEAMS][:6]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"]})[:4]
+        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0})[:3]
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
@@ -3568,6 +3571,12 @@ def _board_data():
         out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
+    said = _read_json(SAID_RECENT_FILE, [])
+    out["said"] = said[-1] if said else None
+    try:
+        out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
+    except Exception as e:
+        out["nba"] = {"error": str(e)[:80], "games": [], "next": []}
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -3736,6 +3745,10 @@ def _board_loop():
         log(f"推送记录挂钩失败: {e}")
     while True:
         try:
+            _said_patch(_g.get("_speak"))
+        except Exception:
+            pass
+        try:
             with _board_lock:
                 c = _read_json(BOARD_FILE, {})
                 t = c.get("timer")
@@ -3752,6 +3765,187 @@ def _board_loop():
         time.sleep(3)
 
 
+# ---------- 小爱刚说了什么:包一层 speak.py 的 enqueue / play_voice ----------
+
+SAID_RECENT_FILE = os.path.join(BASE_DIR, "said_recent.json")
+
+
+def _said_text(a, kw):
+    for v in list(a) + [kw.get("text"), kw.get("msg"), kw.get("content")]:
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, dict):
+            for k in ("text", "msg", "content", "tts"):
+                if isinstance(v.get(k), str) and v[k].strip():
+                    return v[k].strip()
+    return ""
+
+
+def _said_record(text):
+    text = str(text or "").strip()
+    if not text:
+        return
+    try:
+        with _board_lock:
+            lst = _read_json(SAID_RECENT_FILE, [])
+            if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
+                return                                    # 同一句话同时走了两层,只记一次
+            lst.append({"t": int(time.time()), "text": text[:300]})
+            _write_json(SAID_RECENT_FILE, lst[-20:])
+    except Exception:
+        pass
+
+
+def _said_patch(sp):
+    if sp is None or getattr(sp, "_rk_said_patched", False):
+        return
+
+    def wrap(fn, voice):
+        def inner(*a, **kw):
+            r = fn(*a, **kw)
+            if not (isinstance(r, dict) and r.get("muted")):
+                _said_record("（一段语音喊话）" if voice else _said_text(a, kw))
+            return r
+        inner._rk_orig = fn
+        return inner
+
+    if callable(getattr(sp, "enqueue", None)):
+        sp.enqueue = wrap(sp.enqueue, False)
+    if callable(getattr(sp, "play_voice", None)):
+        sp.play_voice = wrap(sp.play_voice, True)
+    sp._rk_said_patched = True
+
+
+# ---------- NBA:关注球队今天的比赛 / 下一场(ESPN 公开比分接口) ----------
+
+NBA_TEAMS = {
+    "ATL": "老鹰", "BOS": "凯尔特人", "BKN": "篮网", "CHA": "黄蜂", "CHI": "公牛", "CLE": "骑士", "DAL": "独行侠",
+    "DEN": "掘金", "DET": "活塞", "GSW": "勇士", "HOU": "火箭", "IND": "步行者", "LAC": "快船", "LAL": "湖人",
+    "MEM": "灰熊", "MIA": "热火", "MIL": "雄鹿", "MIN": "森林狼", "NOP": "鹈鹕", "NYK": "尼克斯", "OKC": "雷霆",
+    "ORL": "魔术", "PHI": "76人", "PHX": "太阳", "POR": "开拓者", "SAC": "国王", "SAS": "马刺", "TOR": "猛龙",
+    "UTA": "爵士", "WAS": "奇才",
+}
+_NBA_ALIAS = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+_nba_cache = {}          # key -> (at, games, live)
+
+
+def _nba_detail(state, d):
+    d = str(d or "")
+    if state == "post":
+        return "已结束" + ("（加时）" if "OT" in d else "")
+    if state == "pre":
+        return ""
+    if "Halftime" in d:
+        return "中场休息"
+    m = re.match(r"End of (\d)", d)
+    if m:
+        return f"第{m.group(1)}节结束"
+    m = re.match(r"(\d)(?:st|nd|rd|th) Quarter", d)
+    if m:
+        return f"第{m.group(1)}节"
+    m = re.search(r"Q(\d)\s*([\d:.]+)?", d)
+    if m:
+        return f"第{m.group(1)}节 {m.group(2) or ''}".strip()
+    m = re.search(r"(\d?)OT\s*([\d:.]+)?", d)
+    if m:
+        return f"加时 {m.group(2) or ''}".strip()
+    return d
+
+
+def _nba_day(key, today_key):
+    now = time.time()
+    hit = _nba_cache.get(key)
+    if hit:
+        at, games, live = hit
+        ttl = 30 if live else (180 if key >= today_key else 3 * 3600)
+        if now - at < ttl:
+            return games
+    url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={key}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 RouterKeeper"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            j = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        if hit:
+            return hit[1]
+        raise ApiError(f"NBA 比分获取失败:{e}")
+    games, live = [], False
+    for e in j.get("events") or []:
+        try:
+            comp = (e.get("competitions") or [{}])[0]
+            cs = comp.get("competitors") or []
+            h = next(c for c in cs if c.get("homeAway") == "home")
+            a = next(c for c in cs if c.get("homeAway") == "away")
+            st = ((e.get("status") or {}).get("type") or {})
+            ds = str(e.get("date") or "")
+            t = None
+            for fmt in ("%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+                try:
+                    import calendar
+                    t = calendar.timegm(datetime.strptime(ds, fmt).timetuple())
+                    break
+                except ValueError:
+                    continue
+            if t is None:
+                continue
+            code = lambda c: _NBA_ALIAS.get(c["team"].get("abbreviation", ""), c["team"].get("abbreviation", ""))
+            state = st.get("state") or "pre"
+            live = live or state == "in"
+            games.append({"id": e.get("id"), "t": t, "state": state, "detail": _nba_detail(state, st.get("shortDetail")),
+                          "home": code(h), "away": code(a),
+                          "hs": int(h.get("score") or 0) if str(h.get("score") or "").isdigit() else 0,
+                          "as": int(a.get("score") or 0) if str(a.get("score") or "").isdigit() else 0})
+        except Exception:
+            continue
+    _nba_cache[key] = (now, games, live)
+    return games
+
+
+def _board_nba(teams):
+    teams = [t for t in teams if t in NBA_TEAMS] or ["LAL", "PHI"]
+    now = datetime.now()                                   # 路由器是北京时间
+    today = now.date()
+    tkey = today.strftime("%Y%m%d")
+    wk = "一二三四五六日"
+    seen, mine = set(), []
+    # ESPN 按美国日期分,北京某天的比赛在美国日期的前一天和当天;往后最多看 7 天找下一场
+    for off in range(-1, 8):
+        key = (today + timedelta(days=off)).strftime("%Y%m%d")
+        for g in _nba_day(key, tkey):
+            if g["id"] in seen or (g["home"] not in teams and g["away"] not in teams):
+                continue
+            seen.add(g["id"])
+            mine.append(g)
+        if off >= 1:
+            later = [g for g in mine if g["t"] > time.time()]
+            if all(any(t in (g["home"], g["away"]) for g in later) for t in teams):
+                break
+    out_today, out_next = [], []
+    for t in teams:
+        gs = sorted([g for g in mine if t in (g["home"], g["away"])], key=lambda g: g["t"])
+        for g in gs:
+            d = datetime.fromtimestamp(g["t"]).date()
+            if d == today and g["id"] not in [x["id"] for x in out_today]:
+                out_today.append(g)
+        nxt = next((g for g in gs if g["t"] > time.time() and datetime.fromtimestamp(g["t"]).date() > today), None)
+        if nxt and not any(g for g in out_today if t in (g["home"], g["away"]) and g["state"] != "post"):
+            out_next.append(dict(nxt, team=t))
+
+    def fmt(g, team=None):
+        team = team or (g["home"] if g["home"] in teams else g["away"])
+        my_home = g["home"] == team
+        dt = datetime.fromtimestamp(g["t"])
+        dd = (dt.date() - today).days
+        day = "今天" if dd == 0 else ("明天" if dd == 1 else ("后天" if dd == 2 else f"{dt.month}月{dt.day}日"))
+        return {"id": g["id"], "team": NBA_TEAMS.get(team, team), "opp": NBA_TEAMS.get(g["away"] if my_home else g["home"], ""),
+                "home": my_home, "state": g["state"], "detail": g["detail"],
+                "my": g["hs"] if my_home else g["as"], "op": g["as"] if my_home else g["hs"],
+                "time": f"{dt:%H:%M}", "day": day, "week": "周" + wk[dt.weekday()]}
+    return {"teams": [NBA_TEAMS[t] for t in teams],
+            "games": [fmt(g) for g in sorted(out_today, key=lambda g: g["t"])][:2],
+            "next": [fmt(g, g["team"]) for g in out_next if g["id"] not in [x["id"] for x in out_today]][:2]}
+
+
 BOARD_HTML = r'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -3765,9 +3959,10 @@ BOARD_HTML = r'''<!doctype html>
 :root{--bg1:#060a18;--bg2:#152448;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.62);--fg3:rgba(243,245,250,.36);--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--acc12:rgba(143,180,255,.12);--acc22:rgba(143,180,255,.22);--warn:#ffb45e;--ok:#7be0a6}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;cursor:pointer}
 html,body{height:100%;overflow:hidden;background:var(--bg2)}
+body{position:relative}
 body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
-#bg{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
-#glow{position:fixed;left:-20%;top:-20%;width:140%;height:140%;pointer-events:none;opacity:.9;transition:opacity 1s}
+#bg{position:absolute;left:0;top:-80px;right:0;bottom:-80px;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%);transition:background 1s}
+#glow{position:absolute;left:-20%;top:-20%;width:140%;height:140%;overflow:hidden;pointer-events:none;opacity:.9;transition:opacity 1s}
 #glow i{position:absolute;border-radius:50%;display:block}
 #glow .g1{width:62vw;height:62vw;left:2%;top:4%;background:radial-gradient(circle,var(--acc22) 0%,rgba(0,0,0,0) 68%);-webkit-animation:drift1 48s ease-in-out infinite alternate;animation:drift1 48s ease-in-out infinite alternate}
 #glow .g2{width:54vw;height:54vw;right:4%;bottom:6%;background:radial-gradient(circle,var(--acc12) 0%,rgba(0,0,0,0) 70%);-webkit-animation:drift2 60s ease-in-out infinite alternate;animation:drift2 60s ease-in-out infinite alternate}
@@ -3790,26 +3985,27 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .note{font-size:16px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:22px}
 .note .t{color:var(--acc);margin-right:10px;font-size:13px;letter-spacing:.12em}
 .note b{color:var(--fg);font-weight:500}
-.side{width:292px;-webkit-flex:none;flex:none;border-left:1px solid var(--line);padding-left:30px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;position:relative}
+.side{width:310px;-webkit-flex:none;flex:none;border-left:1px solid var(--line);padding-left:30px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;position:relative}
 .stat{position:absolute;right:-8px;top:-10px;font-size:11px;color:var(--fg3);display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
 #gear{width:32px;height:32px;margin-left:2px;opacity:.55;padding:8px}
-.wnow{margin-top:34px;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
-.wicon{width:54px;height:54px;margin-right:14px}
-.wtemp{font-size:64px;font-weight:200;line-height:1}
-.wtemp sup{font-size:26px;vertical-align:top;position:relative;top:6px;margin-left:2px;color:var(--fg2)}
-.wtext{margin-top:12px;font-size:20px;color:var(--fg)}
-.wtext span{display:block;font-size:15px;color:var(--fg2);margin-top:5px}
+.wnow{margin-top:30px;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center}
+.wicon{width:84px;height:84px;margin-right:16px}
+.wtemp{font-size:108px;font-weight:200;line-height:1;letter-spacing:-.03em}
+.wtemp sup{font-size:40px;vertical-align:top;position:relative;top:10px;margin-left:2px;color:var(--fg2)}
+.wtext{margin-top:14px;font-size:27px;color:var(--fg)}
+.wtext span{display:block;font-size:17px;color:var(--fg2);margin-top:8px}
 .days{margin-top:auto}
-.day{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
-.day svg{width:26px;height:26px;margin:0 14px 0 2px;-webkit-flex:none;flex:none}
-.day .dn{width:46px;font-size:15px;color:var(--fg2)}
-.day .dx{-webkit-flex:1;flex:1;font-size:13px;color:var(--fg3)}
+.day{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
+.day svg{width:32px;height:32px;margin:0 14px 0 2px;-webkit-flex:none;flex:none}
+.day .dn{width:54px;font-size:18px;color:var(--fg2)}
+.day .dx{-webkit-flex:1;flex:1;font-size:15px;color:var(--fg3)}
 .day .dx.r{color:var(--acc)}
-.day .dt{font-size:18px;font-weight:300}
+.day .dt{font-size:22px;font-weight:300}
 .day .dt span{color:var(--fg3)}
 .tiles{height:236px;-webkit-flex:none;flex:none;display:-webkit-flex;display:flex;margin-top:24px}
 .tile{-webkit-flex:1;flex:1;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:20px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;position:relative;overflow:hidden}
 .tile+.tile{margin-left:18px}
+.th .lk{color:var(--acc);letter-spacing:.04em;padding:6px 0 6px 12px}
 .th{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:13px;color:var(--fg3);letter-spacing:.12em;white-space:nowrap}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
 .dot.off{background:#ff6b6b}
@@ -3826,6 +4022,22 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .meal.miss{color:var(--warn);border-color:rgba(255,180,94,.45);background:rgba(255,180,94,.10);-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
 @-webkit-keyframes pulse{50%{opacity:.55}}@keyframes pulse{50%{opacity:.55}}
 .ckf{margin-top:10px;font-size:12px;color:var(--fg3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ng{margin-top:14px}
+.nt{font-size:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt b{font-weight:500;color:var(--acc)}
+.nt i{font-style:normal;color:var(--fg3);margin:0 8px;font-size:15px}
+.nt small{font-size:12px;color:var(--fg3);margin-left:8px;padding:1px 6px;border:1px solid var(--line);border-radius:6px}
+.ns{font-size:46px;font-weight:200;line-height:1.1;margin-top:6px;letter-spacing:-.01em}
+.ns em{font-style:normal;color:var(--fg3);margin:0 10px;font-size:30px;vertical-align:6px}
+.ns .w{color:var(--acc)}
+.nd{font-size:14px;color:var(--fg2);margin-top:2px}
+.nd.live{color:#ff6b6b}
+.nr{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:12px;font-size:17px;white-space:nowrap}
+.nr .nt{-webkit-flex:1;flex:1;font-size:17px}
+.nr .sc{font-size:22px;font-weight:300;margin-left:8px}
+.nx{margin-top:auto;font-size:13px;color:var(--fg2);line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nx b{color:var(--fg3);font-weight:400;margin-right:8px;letter-spacing:.08em}
+.sd{font-size:21px;color:var(--fg);margin-top:16px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .pt{font-size:19px;color:var(--fg);margin-top:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .px{font-size:15px;color:var(--fg2);margin-top:8px;line-height:1.55;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .sw{display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;margin:10px 0 -8px -4px}
@@ -3839,7 +4051,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .tmS{font-size:14px;color:var(--fg2);margin-top:8px}
 .tile.run{background:var(--acc12);border-color:var(--acc22)}
 .tile .stop{margin-top:auto;display:block;margin-left:0;margin-right:0}
-#night{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
+#night{position:absolute;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #ov{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
 #ov.show{display:-webkit-flex;display:flex}
 .panel{width:640px;background:var(--bg2);border:1px solid var(--line);border-radius:28px;padding:28px}
@@ -3889,7 +4101,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
     </div>
   </div>
   <div class="tiles">
-    <div class="tile" id="cooker"></div>
+    <div class="tile" id="nba"></div>
     <div class="tile" id="push"></div>
     <div class="tile" id="tmr"></div>
   </div>
@@ -3976,7 +4188,7 @@ function render(){
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day"><div class="dn">'+d.name+'</div>'+icon(d.icon,"var(--fg2)")+'<div class="dx'+(d.rain>=30?' r">降雨 '+d.rain+'%':'">'+esc(d.text))+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div></div>'}
     $("days").innerHTML=h;
   }else{$("weather").innerHTML='<div class="wtext" style="margin-top:34px">天气获取中…</div>';$("days").innerHTML=""}
-  renderCooker();renderActs();buildTicker();
+  renderNBA();renderActs();buildTicker();
 }
 function renderCooker(){
   var C=D.cooker||{},st="idle",big="空闲",sub="",anyMiss=false;
@@ -3993,22 +4205,35 @@ function renderCooker(){
   }
   $("cooker").innerHTML='<div class="th"><span>'+esc(C.name||"电饭锅")+'</span><span><i class="dot'+(C.online===false?" off":"")+'"></i>'+(C.online===false?"离线":"在线")+'</span></div><div class="ckm">'+pot(st)+'<div><div class="cks" style="color:'+(st==="miss"?"var(--warn)":(st==="cook"||st==="warm"?"var(--acc)":"var(--fg)"))+'">'+esc(big)+'</div><div class="ckd">'+sub+'</div></div></div>'+(mh?'<div class="meals">'+mh+'</div>':"")+((C.today&&C.today.length)?'<div class="ckf">今天煮过　'+C.today.join(" · ")+'</div>':'<div class="ckf">今天还没煮过</div>');
 }
+var nbaKey="";
+function renderNBA(){
+  var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
+  var G=N.games||[],X=N.next||[],h='<div class="th"><span>NBA</span><span>'+esc((N.teams||[]).join(" · "))+'</span></div>';
+  function vs(g){return'<b>'+esc(g.team)+'</b><i>'+(g.home?"vs":"@")+'</i>'+esc(g.opp)+'<small>'+(g.home?"主场":"客场")+'</small>'}
+  function res(g){return g.my>g.op?'<span style="color:var(--acc)">胜</span>':'<span style="color:var(--fg3)">负</span>'}
+  if(G.length===1){var g=G[0];h+='<div class="ng"><div class="nt">'+vs(g)+'</div>';
+    if(g.state==="pre")h+='<div class="ns">'+g.time+'</div><div class="nd">'+g.day+'开打</div>';
+    else h+='<div class="ns"><span class="'+(g.my>=g.op?"w":"")+'">'+g.my+'</span><em>:</em>'+g.op+'</div><div class="nd'+(g.state==="in"?" live":"")+'">'+(g.state==="in"?"● 直播中　":"")+esc(g.detail)+(g.state==="post"?"　"+res(g):"")+'</div>';
+    h+='</div>'}
+  else for(var i=0;i<G.length;i++){var q=G[i];h+='<div class="nr"><div class="nt">'+vs(q)+'</div><div class="sc">'+(q.state==="pre"?q.time:(q.my+" : "+q.op))+'</div></div><div class="nd'+(q.state==="in"?" live":"")+'">'+(q.state==="pre"?q.day+"开打":esc(q.detail)+(q.state==="post"?"　"+res(q):""))+'</div>'}
+  if(X.length){h+='<div class="nx">';for(var j=0;j<X.length&&j<(G.length?1:2);j++){var n=X[j];h+='<div><b>下一场</b>'+n.day+' '+n.week+' '+n.time+'　'+esc(n.team)+(n.home?" vs ":" @ ")+esc(n.opp)+'</div>'}h+='</div>'}
+  if(!G.length&&!X.length)h+='<div class="nd" style="margin-top:16px">'+(N.error?"比分暂时获取不到":"最近一周没有比赛")+'</div>';
+  $("nba").innerHTML=h;
+}
 var actsKey="";
 function fmtT(ts){var d=new Date(ts*1000);return pad(d.getHours())+":"+pad(d.getMinutes())}
 function durCn(m){m=+m;if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小时"+(m%60?" "+(m%60)+" 分钟":"")}
 function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚刚":(a<60?a+" 分钟前":(a<1440?Math.floor(a/60)+" 小时前":Math.floor(a/1440)+" 天前"))}
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
-  var key=JSON.stringify([D.timers,D.switches,T,D.push,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  var P=D.push,h='<div class="th"><span>最近推送</span><span>'+(P?ago(P.t)+"　"+fmtT(P.t):"")+'</span></div>';
-  if(P){var tt=P.title||"",tx=P.text||"";if(!tt){var nl=tx.indexOf("\n");if(nl>0&&nl<40){tt=tx.substr(0,nl);tx=tx.substr(nl+1)}}
-    h+=(tt?'<div class="pt">'+esc(tt)+'</div>':"")+'<div class="px">'+esc(tx).replace(/\n/g," ")+'</div>'}
-  else h+='<div class="px" style="margin-top:14px">还没有推送记录</div>';
+  var key=JSON.stringify([D.timers,D.switches,T,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
+  var P=D.said,h='<div class="th"><span>小爱刚说</span><span>'+(P?ago(P.t)+"　"+fmtT(P.t):"")+'</span></div>';
+  h+=P?'<div class="sd">'+esc(P.text)+'</div>':'<div class="px" style="margin-top:14px">小爱音箱播报的内容会显示在这里</div>';
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:auto">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
   $("push").innerHTML=h;
   var t=$("tmr");
   if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时 '+esc(T.label)+'</span><span>'+fmtT(T.end)+' 到</span></div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'</div><div class="btn stop" data-stop="1">取消</div>'}
-  else{t.className="tile";var g='<div class="th"><span>倒计时</span></div>';var ts=D.timers||[];for(var k=0;k<ts.length&&k<3;k++){g+='<div class="btn tb" data-tm="'+ts[k]+'">'+icon("timer")+durCn(ts[k])+'</div>'}g+='<div class="btn tb" data-custom="1">自定义…</div>';t.innerHTML=g}
+  else{t.className="tile";var g='<div class="th"><span>倒计时</span><span class="lk" data-custom="1">其它时间…</span></div>';var ts=D.timers||[];for(var k=0;k<ts.length&&k<3;k++){g+='<div class="btn tb" data-tm="'+ts[k]+'">'+icon("timer")+durCn(ts[k])+'</div>'}if(!ts.length)g+='<div class="btn tb" data-custom="1">设置时间…</div>';t.innerHTML=g}
   tmrTick();
 }
 function tmrTick(){
@@ -4080,7 +4305,9 @@ function handle(t){
   if((v=t.getAttribute("data-th"))){act({act:"theme",theme:v},"已换成「"+THEMES[v][0]+"」");$("ov").className=""}
 }
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
-function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px";clockFitted=false;fitClock()}
+function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;
+  if(window.navigator.standalone&&window.screen){var A=Math.max(screen.width,screen.height),B=Math.min(screen.width,screen.height);if(w>h){w=A;h=B}else{w=B;h=A}}
+  d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px";clockFitted=false;fitClock()}
 window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});fit();setTimeout(fit,500);
 setInterval(function(){clock();tmrTick()},1000);
 setInterval(load,10000);setInterval(poll,1500);setInterval(conn,2000);

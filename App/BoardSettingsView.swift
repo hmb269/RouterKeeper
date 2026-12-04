@@ -63,8 +63,9 @@ struct BoardCfg: Decodable {
     var timerSpeak: Bool?
     var switches: [Int]
     var night: BoardNight
+    var nbaTeams: [String]
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, switches, night }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerSpeak, switches, night, nbaTeams }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -83,6 +84,7 @@ struct BoardCfg: Decodable {
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
+        nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
     }
 }
 
@@ -180,7 +182,9 @@ struct BoardSettingsView: View {
     @State private var message = ""
     @State private var countdowns: [BoardCountdown] = []
     @State private var says: [String] = []
-    @State private var timersText = ""
+    @State private var tms: [Int] = [60, 120, 121]   // 三个快捷倒计时（分钟），0 = 不用
+    @State private var nba: [String] = ["LAL", "PHI"]
+    @State private var pickNBA = false
     @State private var switches: Set<Int> = []
     @State private var nightOn = true
     @State private var nightFrom = Date()
@@ -201,7 +205,7 @@ struct BoardSettingsView: View {
     private var snapshot: String {
         [theme, c1.hexString, c2.hexString, ca.hexString, "\(glow)", "\(seconds)", city, "\(lat)", "\(lon)", message,
          countdowns.map { $0.name + $0.date + "\($0.yearly ?? false)" }.joined(separator: "|"),
-         timersText, "\(timerSpeak)", switches.sorted().map(String.init).joined(separator: ","),
+         tms.map(String.init).joined(separator: ","), nba.joined(separator: ","), "\(timerSpeak)", switches.sorted().map(String.init).joined(separator: ","),
          "\(nightOn)", hmStr(nightFrom), hmStr(nightTo), "\(nightLevel)"].joined(separator: "§")
     }
 
@@ -217,6 +221,7 @@ struct BoardSettingsView: View {
                 themeSection(info)
                 messageSection
                 countdownSection
+                nbaSection
                 buttonsSection(info)
                 placeSection
                 nightSection
@@ -369,9 +374,11 @@ struct BoardSettingsView: View {
     private func buttonsSection(_ info: BoardInfo) -> some View {
         Group {
             Section {
-                TextField("60, 120", text: $timersText).keyboardType(.numbersAndPunctuation)
+                ForEach(0..<3, id: \.self) { k in
+                    DurationRow(title: "按钮 \(k + 1)", minutes: $tms[k])
+                }
                 Toggle("时间到了让小爱也说一声", isOn: $timerSpeak)
-            } header: { Text("倒计时快捷按钮（分钟）") } footer: { Text("用逗号隔开，最多 4 个，比如 60, 120 就是「1 小时」「2 小时」。看板上还有「自定义…」可以现场选时间。时间到了看板全屏提示「2 小时到了」和到点的时间。") }
+            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。") }
 
             Section {
                 let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
@@ -385,6 +392,23 @@ struct BoardSettingsView: View {
                 }
             } header: { Text("开关按钮") } footer: { Text("选几个虚拟开关放到看板上，点一下就开 / 关。最多 6 个。") }
         }
+    }
+
+    // MARK: NBA
+
+    private var nbaSection: some View {
+        Section {
+            Button { pickNBA = true } label: {
+                HStack {
+                    Text("喜欢的球队").foregroundStyle(.primary)
+                    Spacer()
+                    Text(nba.isEmpty ? "没选" : nba.compactMap { NBATeam.cn[$0] }.joined(separator: "、"))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+        } header: { Text("NBA") } footer: { Text("看板中间那一块显示这些球队今天的比赛（没开打显示几点开打，打的时候显示比分和第几节，打完显示比分和胜负），没比赛就显示下一场。最多 6 支。") }
+        .sheet(isPresented: $pickNBA) { NBATeamPicker(sel: $nba) }
     }
 
     // MARK: 位置（天气、日出日落）
@@ -454,7 +478,8 @@ struct BoardSettingsView: View {
             savedMessage = message
             countdowns = c.countdowns
             says = c.says
-            timersText = c.timers.map(String.init).joined(separator: ", ")
+            tms = (c.timers + [0, 0, 0]).prefix(3).map { $0 }
+            nba = c.nbaTeams
             timerSpeak = c.timerSpeak ?? true
             switches = Set(c.switches)
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
@@ -478,7 +503,8 @@ struct BoardSettingsView: View {
             "city": city, "lat": lat, "lon": lon,
             "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
             "timer_speak": timerSpeak,
-            "timers": timersText.split(whereSeparator: { ",， ".contains($0) }).compactMap { Int($0) },
+            "timers": tms.filter { $0 > 0 },
+            "nba_teams": nba,
             "switches": Array(switches),
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
         ]
@@ -494,6 +520,82 @@ struct BoardSettingsView: View {
             }
         } catch {
             toast = error.localizedDescription
+        }
+    }
+}
+
+
+// MARK: - 倒计时时长（小时 + 分钟）
+
+private struct DurationRow: View {
+    let title: String
+    @Binding var minutes: Int
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker("", selection: Binding(get: { minutes / 60 }, set: { minutes = $0 * 60 + minutes % 60 })) {
+                ForEach(0..<13, id: \.self) { Text("\($0) 小时").tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu)
+            Picker("", selection: Binding(get: { minutes % 60 }, set: { minutes = minutes / 60 * 60 + $0 })) {
+                ForEach(0..<60, id: \.self) { Text("\($0) 分钟").tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu)
+        }
+        .foregroundStyle(minutes == 0 ? .secondary : .primary)
+    }
+}
+
+// MARK: - NBA 球队
+
+enum NBATeam {
+    static let east: [(String, String)] = [
+        ("BOS", "凯尔特人"), ("NYK", "尼克斯"), ("PHI", "76人"), ("BKN", "篮网"), ("TOR", "猛龙"),
+        ("CLE", "骑士"), ("MIL", "雄鹿"), ("IND", "步行者"), ("CHI", "公牛"), ("DET", "活塞"),
+        ("MIA", "热火"), ("ORL", "魔术"), ("ATL", "老鹰"), ("CHA", "黄蜂"), ("WAS", "奇才"),
+    ]
+    static let west: [(String, String)] = [
+        ("LAL", "湖人"), ("GSW", "勇士"), ("LAC", "快船"), ("PHX", "太阳"), ("SAC", "国王"),
+        ("DEN", "掘金"), ("OKC", "雷霆"), ("MIN", "森林狼"), ("POR", "开拓者"), ("UTA", "爵士"),
+        ("DAL", "独行侠"), ("HOU", "火箭"), ("MEM", "灰熊"), ("SAS", "马刺"), ("NOP", "鹈鹕"),
+    ]
+    static let cn: [String: String] = Dictionary(uniqueKeysWithValues: east + west)
+}
+
+private struct NBATeamPicker: View {
+    @Binding var sel: [String]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                group("西部", NBATeam.west)
+                group("东部", NBATeam.east)
+            }
+            .navigationTitle("喜欢的球队（\(sel.count)/6）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("好了") { dismiss() } } }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func group(_ t: String, _ teams: [(String, String)]) -> some View {
+        Section(t) {
+            ForEach(teams, id: \.0) { code, name in
+                Button {
+                    if let i = sel.firstIndex(of: code) { sel.remove(at: i) }
+                    else if sel.count < 6 { sel.append(code) }
+                } label: {
+                    HStack {
+                        Text(name).foregroundStyle(.primary)
+                        Text(code).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if sel.contains(code) { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                    }
+                }
+            }
         }
     }
 }

@@ -30,7 +30,8 @@ BOARD_DEFAULT = {
     "message": "",
     "countdowns": [],                   # [{"name": "春节", "date": "2027-02-06"}]
     "says": ["吃饭了", "饭煮好了，快来吃", "该睡觉了"],
-    "timers": [60, 120],
+    "timers": [60, 120, 121],
+    "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -107,8 +108,10 @@ def _board_save(data):
         c["countdowns"] = out
     if isinstance(data.get("says"), list):
         c["says"] = [str(s).strip()[:40] for s in data["says"] if str(s).strip()][:8]
+    if isinstance(data.get("nba_teams"), list):
+        c["nba_teams"] = [str(x).upper() for x in data["nba_teams"] if str(x).upper() in NBA_TEAMS][:6]
     if isinstance(data.get("timers"), list):
-        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"]})[:4]
+        c["timers"] = sorted({max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0})[:3]
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if isinstance(data.get("switches"), list):
@@ -298,6 +301,12 @@ def _board_data():
         out["timer"] = {"start": t.get("start"), "end": t["end"], "min": t.get("min"), "label": _dur_cn(t.get("min") or 0)}
     lst = _read_json(PUSH_RECENT_FILE, [])
     out["push"] = lst[-1] if lst else None
+    said = _read_json(SAID_RECENT_FILE, [])
+    out["said"] = said[-1] if said else None
+    try:
+        out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
+    except Exception as e:
+        out["nba"] = {"error": str(e)[:80], "games": [], "next": []}
     rise, sset = _sun_minutes(c["lat"], c["lon"], now, True), _sun_minutes(c["lat"], c["lon"], now, False)
     fmt = lambda m: "--:--" if m is None else f"{m // 60:02d}:{m % 60:02d}"
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
@@ -466,6 +475,10 @@ def _board_loop():
         log(f"推送记录挂钩失败: {e}")
     while True:
         try:
+            _said_patch(_g.get("_speak"))
+        except Exception:
+            pass
+        try:
             with _board_lock:
                 c = _read_json(BOARD_FILE, {})
                 t = c.get("timer")
@@ -480,3 +493,184 @@ def _board_loop():
         except Exception as e:
             log(f"看板计时出错: {e}")
         time.sleep(3)
+
+
+# ---------- 小爱刚说了什么:包一层 speak.py 的 enqueue / play_voice ----------
+
+SAID_RECENT_FILE = os.path.join(BASE_DIR, "said_recent.json")
+
+
+def _said_text(a, kw):
+    for v in list(a) + [kw.get("text"), kw.get("msg"), kw.get("content")]:
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, dict):
+            for k in ("text", "msg", "content", "tts"):
+                if isinstance(v.get(k), str) and v[k].strip():
+                    return v[k].strip()
+    return ""
+
+
+def _said_record(text):
+    text = str(text or "").strip()
+    if not text:
+        return
+    try:
+        with _board_lock:
+            lst = _read_json(SAID_RECENT_FILE, [])
+            if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
+                return                                    # 同一句话同时走了两层,只记一次
+            lst.append({"t": int(time.time()), "text": text[:300]})
+            _write_json(SAID_RECENT_FILE, lst[-20:])
+    except Exception:
+        pass
+
+
+def _said_patch(sp):
+    if sp is None or getattr(sp, "_rk_said_patched", False):
+        return
+
+    def wrap(fn, voice):
+        def inner(*a, **kw):
+            r = fn(*a, **kw)
+            if not (isinstance(r, dict) and r.get("muted")):
+                _said_record("（一段语音喊话）" if voice else _said_text(a, kw))
+            return r
+        inner._rk_orig = fn
+        return inner
+
+    if callable(getattr(sp, "enqueue", None)):
+        sp.enqueue = wrap(sp.enqueue, False)
+    if callable(getattr(sp, "play_voice", None)):
+        sp.play_voice = wrap(sp.play_voice, True)
+    sp._rk_said_patched = True
+
+
+# ---------- NBA:关注球队今天的比赛 / 下一场(ESPN 公开比分接口) ----------
+
+NBA_TEAMS = {
+    "ATL": "老鹰", "BOS": "凯尔特人", "BKN": "篮网", "CHA": "黄蜂", "CHI": "公牛", "CLE": "骑士", "DAL": "独行侠",
+    "DEN": "掘金", "DET": "活塞", "GSW": "勇士", "HOU": "火箭", "IND": "步行者", "LAC": "快船", "LAL": "湖人",
+    "MEM": "灰熊", "MIA": "热火", "MIL": "雄鹿", "MIN": "森林狼", "NOP": "鹈鹕", "NYK": "尼克斯", "OKC": "雷霆",
+    "ORL": "魔术", "PHI": "76人", "PHX": "太阳", "POR": "开拓者", "SAC": "国王", "SAS": "马刺", "TOR": "猛龙",
+    "UTA": "爵士", "WAS": "奇才",
+}
+_NBA_ALIAS = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+_nba_cache = {}          # key -> (at, games, live)
+
+
+def _nba_detail(state, d):
+    d = str(d or "")
+    if state == "post":
+        return "已结束" + ("（加时）" if "OT" in d else "")
+    if state == "pre":
+        return ""
+    if "Halftime" in d:
+        return "中场休息"
+    m = re.match(r"End of (\d)", d)
+    if m:
+        return f"第{m.group(1)}节结束"
+    m = re.match(r"(\d)(?:st|nd|rd|th) Quarter", d)
+    if m:
+        return f"第{m.group(1)}节"
+    m = re.search(r"Q(\d)\s*([\d:.]+)?", d)
+    if m:
+        return f"第{m.group(1)}节 {m.group(2) or ''}".strip()
+    m = re.search(r"(\d?)OT\s*([\d:.]+)?", d)
+    if m:
+        return f"加时 {m.group(2) or ''}".strip()
+    return d
+
+
+def _nba_day(key, today_key):
+    now = time.time()
+    hit = _nba_cache.get(key)
+    if hit:
+        at, games, live = hit
+        ttl = 30 if live else (180 if key >= today_key else 3 * 3600)
+        if now - at < ttl:
+            return games
+    url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={key}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 RouterKeeper"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            j = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        if hit:
+            return hit[1]
+        raise ApiError(f"NBA 比分获取失败:{e}")
+    games, live = [], False
+    for e in j.get("events") or []:
+        try:
+            comp = (e.get("competitions") or [{}])[0]
+            cs = comp.get("competitors") or []
+            h = next(c for c in cs if c.get("homeAway") == "home")
+            a = next(c for c in cs if c.get("homeAway") == "away")
+            st = ((e.get("status") or {}).get("type") or {})
+            ds = str(e.get("date") or "")
+            t = None
+            for fmt in ("%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+                try:
+                    import calendar
+                    t = calendar.timegm(datetime.strptime(ds, fmt).timetuple())
+                    break
+                except ValueError:
+                    continue
+            if t is None:
+                continue
+            code = lambda c: _NBA_ALIAS.get(c["team"].get("abbreviation", ""), c["team"].get("abbreviation", ""))
+            state = st.get("state") or "pre"
+            live = live or state == "in"
+            games.append({"id": e.get("id"), "t": t, "state": state, "detail": _nba_detail(state, st.get("shortDetail")),
+                          "home": code(h), "away": code(a),
+                          "hs": int(h.get("score") or 0) if str(h.get("score") or "").isdigit() else 0,
+                          "as": int(a.get("score") or 0) if str(a.get("score") or "").isdigit() else 0})
+        except Exception:
+            continue
+    _nba_cache[key] = (now, games, live)
+    return games
+
+
+def _board_nba(teams):
+    teams = [t for t in teams if t in NBA_TEAMS] or ["LAL", "PHI"]
+    now = datetime.now()                                   # 路由器是北京时间
+    today = now.date()
+    tkey = today.strftime("%Y%m%d")
+    wk = "一二三四五六日"
+    seen, mine = set(), []
+    # ESPN 按美国日期分,北京某天的比赛在美国日期的前一天和当天;往后最多看 7 天找下一场
+    for off in range(-1, 8):
+        key = (today + timedelta(days=off)).strftime("%Y%m%d")
+        for g in _nba_day(key, tkey):
+            if g["id"] in seen or (g["home"] not in teams and g["away"] not in teams):
+                continue
+            seen.add(g["id"])
+            mine.append(g)
+        if off >= 1:
+            later = [g for g in mine if g["t"] > time.time()]
+            if all(any(t in (g["home"], g["away"]) for g in later) for t in teams):
+                break
+    out_today, out_next = [], []
+    for t in teams:
+        gs = sorted([g for g in mine if t in (g["home"], g["away"])], key=lambda g: g["t"])
+        for g in gs:
+            d = datetime.fromtimestamp(g["t"]).date()
+            if d == today and g["id"] not in [x["id"] for x in out_today]:
+                out_today.append(g)
+        nxt = next((g for g in gs if g["t"] > time.time() and datetime.fromtimestamp(g["t"]).date() > today), None)
+        if nxt and not any(g for g in out_today if t in (g["home"], g["away"]) and g["state"] != "post"):
+            out_next.append(dict(nxt, team=t))
+
+    def fmt(g, team=None):
+        team = team or (g["home"] if g["home"] in teams else g["away"])
+        my_home = g["home"] == team
+        dt = datetime.fromtimestamp(g["t"])
+        dd = (dt.date() - today).days
+        day = "今天" if dd == 0 else ("明天" if dd == 1 else ("后天" if dd == 2 else f"{dt.month}月{dt.day}日"))
+        return {"id": g["id"], "team": NBA_TEAMS.get(team, team), "opp": NBA_TEAMS.get(g["away"] if my_home else g["home"], ""),
+                "home": my_home, "state": g["state"], "detail": g["detail"],
+                "my": g["hs"] if my_home else g["as"], "op": g["as"] if my_home else g["hs"],
+                "time": f"{dt:%H:%M}", "day": day, "week": "周" + wk[dt.weekday()]}
+    return {"teams": [NBA_TEAMS[t] for t in teams],
+            "games": [fmt(g) for g in sorted(out_today, key=lambda g: g["t"])][:2],
+            "next": [fmt(g, g["team"]) for g in out_next if g["id"] not in [x["id"] for x in out_today]][:2]}
