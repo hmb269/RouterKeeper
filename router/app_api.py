@@ -32,6 +32,7 @@
     scripts.*                自定义脚本(新建/修改/删除只能走内网 HTTP 8089)
     settings.list/save/undo  脚本参数(SCRIPT_SETTINGS 里列出的变量,比如 Emby 账号密码)
     log.tail                 task_trigger.log 最近几行
+    camhealth.*              摄像头体检(go2rtc 链路逐段检查、自动修复、米家重新登录)
 
 数据文件(都在本目录):
     channels.json   Webhook 列表
@@ -46,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -53,9 +55,9 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.1"
+VERSION = "6.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -5219,6 +5221,7 @@ def backup_export(data):
         "script_settings": settings,
         "cooker": cooker,
         "presence": _presence_export(),
+        "camhealth": _read_json(CAMH_FILE, {}),
     }
 
 
@@ -5322,6 +5325,9 @@ def backup_import(data):
                     cooker_param_save({"var": var, "value": v})
         except Exception as e:
             notes.append(f"电饭锅设置: {e}")
+    ch = b.get("camhealth")
+    if isinstance(ch, dict) and ch:
+        _write_json(CAMH_FILE, ch)
     try:
         pnote = _presence_import(b.get("presence"))
     except Exception as e:
@@ -5985,6 +5991,806 @@ def fs_restart(data):
     return {"msg": "任务触发服务正在重启,大约 10 秒后恢复"}
 
 
+# ============================================================
+# 摄像头体检:go2rtc 链路(米家 / 摄像头 → 路由器 → 电脑转码 → 路由器 → HomeKit)
+# ============================================================
+#
+# 每隔几分钟把家庭 App 用的那路流「探」一下(go2rtc 的 probe:临时当一次观众,马上走)。
+# 探不通就从最上游(米家 / 摄像头)往下一段段探,找到断在哪一段,按原因处理:
+#   米家登录过期(401)   → 自动重启那台 go2rtc 刷新登录;还不行才推送,让你在 App 里重新登录
+#   电脑上转码失败       → 自动重启电脑上的 go2rtc
+#   路由器 go2rtc 没运行 → 自动重启 go2rtc 服务
+#   其它(电脑关机、防火墙 / VPN、摄像头断电、HomeKit 没配对)推送原因和处理办法
+# go2rtc 把米家登录缓存在内存里,过期后不重启就一直 401;重新登录后也要重启才生效。
+#
+# 链路是自动认出来的:读每台 go2rtc 的 /api/config,顺着 rtsp://x:8554/流名、ffmpeg:… 往上找。
+
+CAMH_FILE = os.path.join(BASE_DIR, "camhealth.json")
+CAMH_STATE_FILE = os.path.join(BASE_DIR, "camhealth_state.json")
+CAMH_DEFAULT = {"on": True, "interval": 10, "auto_fix": True, "notify_fixed": True, "remind_h": 24,
+                "quiet": False, "quiet_from": "23:00", "quiet_to": "07:00",
+                "go2rtc": "http://127.0.0.1:1984", "cams": [], "hosts": {}}
+CAMH_INTERVALS = (5, 10, 15, 30, 60)
+CAMH_HIST_MAX = 40
+CAMH_PROBE_TIMEOUT = 40
+_camh_lock = threading.Lock()          # 同一时间只跑一次体检
+_camh_file_lock = threading.Lock()
+_CAMH_NETERR = re.compile(r"refused|timed out|timeout|no route|unreachable|reset by peer|network is|"
+                          r"could not connect|connection to tcp|broken pipe|eof", re.I)
+_CAMH_IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def _camh_cfg():
+    raw = _read_json(CAMH_FILE, {})
+    c = dict(CAMH_DEFAULT)
+    c.update({k: v for k, v in raw.items() if k in CAMH_DEFAULT or k == "channels"})
+    c.setdefault("channels", None)            # None = 没设置过,推送时用默认的企业微信「我的」
+    return c
+
+
+def _camh_channels(c):
+    if c.get("channels") is not None:
+        return list(c["channels"])
+    apps = list(_wecom_apps())
+    pick = "我的" if "我的" in apps else (apps[0] if apps else "")
+    return [f"wecom:{pick}"] if pick else []
+
+
+def _camh_state():
+    st = _read_json(CAMH_STATE_FILE, {})
+    if not isinstance(st, dict):
+        st = {}
+    st.setdefault("cams", {})
+    st.setdefault("pending", [])
+    st.setdefault("last_run", 0)
+    return st
+
+
+def _camh_state_save(st):
+    with _camh_file_lock:
+        _write_json(CAMH_STATE_FILE, st)
+
+
+def _camh_short(s, n=240):
+    s = str(getattr(s, "reason", s) or "")
+    s = re.sub(r"\[[a-z]+#\d+ @ [0-9a-fx]+\]\s*", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:n]
+
+
+def _camh_base_ok(base):
+    """只许访问内网的 go2rtc(防止被借去访问别的地址)。"""
+    m = re.fullmatch(r"http://([0-9.]+|localhost)(:\d{1,5})?", str(base or ""))
+    if not m:
+        return False
+    h = m.group(1)
+    if h in ("localhost", "127.0.0.1"):
+        return True
+    p = [int(x) for x in h.split(".")] if _CAMH_IP.match(h) else []
+    return bool(p) and (p[0] == 10 or (p[0] == 192 and p[1] == 168) or (p[0] == 172 and 16 <= p[1] <= 31))
+
+
+def _tcp_ok(host, port, t=3):
+    try:
+        with socket.create_connection((host, int(port)), timeout=t):
+            return True
+    except Exception:
+        return False
+
+
+def _g2r_req(base, path, method="GET", form=None, timeout=10):
+    """请求 go2rtc 的接口,返回 (状态码, 文本)。连不上会抛异常。"""
+    if form is not None:
+        data = urlencode(form).encode("utf-8")
+    else:
+        data = b"" if method == "POST" else None
+    req = urllib.request.Request(base.rstrip("/") + path, data=data, method=method)
+    if form is not None:
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with _no_proxy.open(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        return e.code, body
+
+
+def _g2r_alive(base, t=3):
+    try:
+        return _g2r_req(base, "/api/streams", timeout=t)[0] == 200
+    except Exception:
+        return False
+
+
+def _g2r_restart(base, wait=25):
+    """让 go2rtc 原地重启(它的 /api/restart),等它重新起来。"""
+    try:
+        _g2r_req(base, "/api/restart", method="POST", timeout=5)
+    except Exception:
+        pass                                   # 重启时连接被掐断是正常的
+    time.sleep(2)
+    end = time.time() + wait
+    while time.time() < end:
+        if _g2r_alive(base):
+            time.sleep(1)
+            return True
+        time.sleep(1)
+    return False
+
+
+def _g2r_init_restart(base, wait=25):
+    """路由器上的 go2rtc 没在运行:用 /etc/init.d 里的服务脚本重启。"""
+    import glob
+    for p in sorted(glob.glob("/etc/init.d/*go2rtc*")):
+        try:
+            subprocess.run([p, "restart"], capture_output=True, timeout=30)
+        except Exception as e:
+            log(f"[摄像头] 重启 {p} 失败: {e}")
+            continue
+        end = time.time() + wait
+        while time.time() < end:
+            if _g2r_alive(base):
+                return True
+            time.sleep(1)
+    return False
+
+
+def _unq(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
+        return s[1:-1]
+    return s
+
+
+def _g2r_yaml_streams(text):
+    """从 go2rtc.yaml 里读 streams: 段 → {流名: [源…]}。只认常见写法(够用就行)。"""
+    out, cur, inside, ind0 = {}, None, False, None
+    for raw in str(text or "").splitlines():
+        if raw.lstrip().startswith("#") or not raw.strip():
+            continue
+        line = raw.rstrip()
+        i = line.find(" #")
+        if i >= 0 and line[:i].count("'") % 2 == 0 and line[:i].count('"') % 2 == 0:
+            line = line[:i].rstrip()
+        ind = len(line) - len(line.lstrip())
+        s = line.strip()
+        if ind == 0:
+            inside = s.startswith("streams:")
+            cur, ind0 = None, None
+            continue
+        if not inside:
+            continue
+        if s.startswith("- ") or s == "-":
+            if cur is not None and s[1:].strip():
+                out[cur].append(_unq(s[1:].strip()))
+            continue
+        if ind0 is None:
+            ind0 = ind
+        if ind == ind0 and ":" in s:
+            name, _, rest = s.partition(":")
+            cur = _unq(name)
+            out[cur] = []
+            rest = rest.strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                out[cur] += [_unq(x) for x in rest[1:-1].split(",") if x.strip()]
+            elif rest and rest not in ("|", ">"):
+                out[cur].append(_unq(rest))
+    return out
+
+
+def _g2r_srcs(base):
+    """这台 go2rtc 的 {流名: [源地址…]}。连不上返回 None。"""
+    try:
+        code, txt = _g2r_req(base, "/api/streams", timeout=6)
+    except Exception:
+        return None
+    if code != 200:
+        return None
+    try:
+        live = json.loads(txt) or {}
+    except Exception:
+        live = {}
+    table = {}
+    try:
+        code2, txt2 = _g2r_req(base, "/api/config", timeout=6)
+        if code2 == 200:
+            table = _g2r_yaml_streams(txt2)
+    except Exception:
+        pass
+    for name, s in (live.items() if isinstance(live, dict) else []):
+        if name in table:
+            continue
+        urls = []
+        for p in (s or {}).get("producers") or []:
+            if isinstance(p, dict) and (p.get("url") or p.get("source")):
+                urls.append(p.get("url") or p.get("source"))
+        table[name] = urls
+    return table
+
+
+def _local_ips():
+    ips = {"127.0.0.1", "localhost"}
+    try:
+        out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
+        ips.update(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out))
+    except Exception:
+        pass
+    return ips
+
+
+def _lease_names():
+    m = {}
+    for line in _read("/tmp/dhcp.leases").splitlines():
+        p = line.split()
+        if len(p) >= 4 and p[3] != "*":
+            m[p[2]] = p[3]
+    return m
+
+
+def _camh_chain(stream, c, prev=None):
+    """从 HomeKit 用的那路流往上游找,返回节点列表(下游在前)。
+    prev:上次认出来的链路。中间哪台连不上(比如电脑关机)就照上次的接着往上找。"""
+    local = c["go2rtc"].rstrip("/")
+    selfips = _local_ips()
+    leases = _lease_names()
+    names = c.get("hosts") or {}
+    tables = {}
+
+    def table(base):
+        if base not in tables:
+            tables[base] = _g2r_srcs(base)
+        return tables[base]
+
+    def label(base):
+        if base == local:
+            return "路由器"
+        h = urlsplit(base).hostname or base
+        return names.get(h) or leases.get(h) or h
+
+    nodes = []
+
+    def walk(base, name, depth):
+        node = {"base": base, "host": label(base), "ip": urlsplit(base).hostname or "",
+                "stream": name, "via": "", "leaf": None, "reach": True, "missing": False}
+        nodes.append(node)
+        t = table(base)
+        if t is None:
+            node["reach"] = False
+            return
+        if name not in t:
+            node["missing"] = True
+            return
+        if depth >= 6:
+            return
+        for src in t[name]:
+            s = str(src).strip()
+            ff = s.startswith("ffmpeg:")
+            if ff:
+                s = s[len("ffmpeg:"):]
+            s = s.split("#", 1)[0].strip()
+            if not s:
+                continue
+            if ":" not in s:                       # 同一台 go2rtc 上的另一路流
+                if s == name:
+                    continue                       # ffmpeg:自己 = 给本路流转码音频,看别的源
+                node["via"] = "ffmpeg" if ff else "same"
+                walk(base, s, depth + 1)
+                return
+            try:
+                u = urlsplit(s)
+                port = u.port
+            except Exception:
+                continue
+            sch, host = (u.scheme or "").lower(), u.hostname or ""
+            if sch == "xiaomi":
+                node["via"] = "xiaomi"
+                node["leaf"] = {"kind": "mi", "ip": host}
+                return
+            if sch in ("rtsp", "rtsps") and port == 8554 and host:
+                up = local if host in selfips else f"http://{host}:1984"
+                upname = u.path.lstrip("/")
+                if upname and (up, upname) != (base, name):
+                    node["via"] = "ffmpeg" if ff else "rtsp"
+                    walk(up, upname, depth + 1)
+                    return
+            node["via"] = "ffmpeg" if ff else sch
+            node["leaf"] = {"kind": "cam", "ip": host}
+            return
+
+    walk(local, stream, 0)
+    last = nodes[-1]
+    if not last["reach"] and prev:
+        keys = [(x.get("base"), x.get("stream")) for x in prev]
+        j = keys.index((last["base"], last["stream"])) if (last["base"], last["stream"]) in keys else -1
+        if 0 <= j < len(prev) - 1 and len(nodes) < 8:
+            last["via"] = prev[j].get("via") or ""
+            nxt = prev[j + 1]
+            if _camh_base_ok(nxt.get("base")) and (nxt["base"], nxt.get("stream")) not in \
+                    [(n["base"], n["stream"]) for n in nodes]:
+                walk(nxt["base"], str(nxt.get("stream") or ""), len(nodes))
+    return nodes
+
+
+def _camh_chain_mem(nodes):
+    """记下这次认出来的链路(连不上的那台不算),下次中间断了还能接上。"""
+    return [{"base": n["base"], "stream": n["stream"], "via": n.get("via") or "", "leaf": n.get("leaf")}
+            for n in nodes]
+
+
+def _camh_probe(base, name, timeout=CAMH_PROBE_TIMEOUT):
+    """临时当一次观众,看这路流能不能出画面。返回 (ok / fail / down / missing, 原因)。"""
+    u = urlsplit(base)
+    if not _tcp_ok(u.hostname, u.port or 80):
+        return "down", f"连不上 {u.hostname}:{u.port or 80}"
+    try:
+        code, txt = _g2r_req(base, f"/api/streams?src={quote(name)}&video=all", timeout=timeout)
+    except Exception as e:
+        r = getattr(e, "reason", e)
+        if isinstance(r, (TimeoutError, socket.timeout)) or "timed out" in str(r):
+            return "fail", f"等了 {timeout} 秒还没出画面"
+        return "down", _camh_short(r)
+    if code == 200:
+        return "ok", ""
+    if code == 404:
+        return "missing", "go2rtc 里没有这路流"
+    return "fail", _camh_short(txt) or f"HTTP {code}"
+
+
+def _camh_diagnose(stream, c, prev=None):
+    """先探最下游;不通再从上游往下逐段探。返回 (节点, 问题或 None)。"""
+    nodes = _camh_chain(stream, c, prev)
+    end = nodes[0]
+    end["k"], end["err"] = _camh_probe(end["base"], stream) if end["reach"] else ("down", "")
+    if end["k"] == "ok":
+        for n in nodes:
+            n["k"] = "ok"
+        return nodes, None
+    for n in reversed(nodes[1:]):                  # 上游在前
+        if not n["reach"]:
+            n["k"], n["err"] = "down", ""
+            continue
+        n["k"], n["err"] = _camh_probe(n["base"], n["stream"])
+        if n["k"] != "ok":
+            break
+    return nodes, _camh_problem(nodes, c)
+
+
+def _camh_problem(nodes, c):
+    local = c["go2rtc"].rstrip("/")
+    order = list(reversed(nodes))                  # 上游(米家 / 摄像头)在前
+    for i, n in enumerate(order):
+        if n.get("k") in (None, "ok"):
+            continue
+        up = order[i - 1] if i > 0 else None
+        host, err = n["host"], n.get("err") or ""
+        p = {"kind": "fail", "title": "", "advice": "", "err": err, "host": host, "base": n["base"], "fix": ""}
+        if n["k"] == "down":
+            if n["base"] == local:
+                p.update(kind="g2r_down", title="路由器上的 go2rtc 没在运行", fix="init",
+                         advice="自动修复会重启路由器上的 go2rtc 服务。还不行就 SSH 进路由器看 go2rtc 的日志。")
+            elif _tcp_ok(n["ip"], 8554):
+                p.update(kind="api_blocked", title=f"查不到{host}那段的状态",
+                         advice=f"{host}（{n['ip']}）开着，但它的 go2rtc 网页端口 1984 连不上（防火墙挡了？），"
+                                f"路由器没法判断那段好不好。")
+            else:
+                p.update(kind="host_down", title=f"{host}连不上",
+                         advice=f"{host}（{n['ip']}）可能关机、睡眠、断网了，或者上面的 go2rtc 没在运行。"
+                                f"确认它开着，go2rtc 设成开机自启。")
+        elif n["k"] == "missing" or n.get("missing"):
+            p.update(kind="missing", title=f"{host}的 go2rtc 里没有「{n['stream']}」",
+                     advice="go2rtc 的配置可能被改了，两边的流名字要对得上。")
+        elif n.get("leaf") and n["leaf"]["kind"] == "mi":
+            if "401" in err or "unauthorized" in err.lower():
+                p.update(kind="mi_auth", title="米家登录过期了", fix="restart",
+                         advice="自动修复会先重启 go2rtc 刷新登录；还不行就要在路由管家里重新登录米家。")
+            else:
+                p.update(kind="cam_offline", title="连不上小米摄像头",
+                         advice=f"摄像头（{n['leaf']['ip']}）可能断电、断网，或者在米家里开了休眠 / 隐私模式。"
+                                f"先用米家 App 看能不能看。")
+        elif n.get("leaf"):
+            p.update(kind="cam_offline", title="连不上摄像头",
+                     advice=f"摄像头（{n['leaf']['ip'] or '源地址'}）可能断电、断网，或者账号密码改了。")
+        elif up is not None and up.get("k") == "ok":
+            uh = up["host"]
+            if _CAMH_NETERR.search(err):
+                p.update(kind="net", title=f"{host}拉不到{uh}的流",
+                         advice=f"{host}连不上{uh}的 8554 端口。检查{uh}的防火墙有没有放行 8554，"
+                                f"以及两边有没有开 VPN（TUN 模式要放行局域网 192.168.0.0/16）。")
+            elif n.get("via") == "ffmpeg":
+                p.update(kind="transcode", title=f"{host}上转码失败", fix="restart",
+                         advice=f"ffmpeg 转码出错了。自动修复会重启{host}的 go2rtc；还不行打开它的 go2rtc 网页看 Log 页。")
+            else:
+                p.update(kind="relay", title=f"{host}拉不到{uh}的流",
+                         advice=f"{uh}那边的流是好的，{host}却拉不到。重启{host}的 go2rtc 试试，或者看它 Log 页的报错。")
+        else:
+            p.update(kind="fail", title=f"{host}的「{n['stream']}」出不来画面",
+                     advice="打开它的 go2rtc 网页看 Log 页的报错。")
+        return p
+    return {"kind": "fail", "title": "出不来画面", "advice": "打开 go2rtc 网页看 Log 页的报错。",
+            "err": "", "host": "路由器", "base": local, "fix": ""}
+
+
+def _camh_homekit(c):
+    """go2rtc 导出到 HomeKit 的配件 {流名: {name, paired, …}}。"""
+    try:
+        code, txt = _g2r_req(c["go2rtc"], "/api/homekit", timeout=6)
+        j = json.loads(txt) if code == 200 else {}
+        return j if isinstance(j, dict) else {}
+    except Exception:
+        return {}
+
+
+def _camh_cams(c, hk, save=True):
+    """要体检的摄像头。没设置过就用 go2rtc 导出到 HomeKit 的那几路,并记下来。"""
+    cams = [x for x in (c.get("cams") or []) if isinstance(x, dict) and x.get("stream")]
+    if not cams and hk:
+        cams = [{"stream": k, "name": str((v or {}).get("name") or k)[:20], "on": True} for k, v in hk.items()]
+        if save:
+            raw = _read_json(CAMH_FILE, {})
+            raw["cams"] = cams
+            _write_json(CAMH_FILE, raw)
+    return cams
+
+
+def _camh_fix(p, c, done):
+    """按问题自动修一次,返回做了什么(没做返回空)。done:这轮已经重启过的 go2rtc。"""
+    base = p.get("base") or ""
+    if p.get("fix") == "restart" and base and base not in done:
+        done.add(base)
+        log(f"[摄像头] {p['title']},重启 {p['host']} 的 go2rtc")
+        _g2r_restart(base)
+        return f"重启了{p['host']}的 go2rtc"
+    if p.get("fix") == "init" and base not in done:
+        done.add(base)
+        log("[摄像头] go2rtc 没在运行,重启服务")
+        if _g2r_init_restart(base):
+            return "重启了路由器上的 go2rtc 服务"
+    return ""
+
+
+def _camh_nodes_out(nodes, p, hk_state):
+    """给 App 画链路:上游在前,最后是家庭 App。state: ok / fail / down / skip。"""
+    out = []
+    bad_leaf = p is not None and p["kind"] in ("mi_auth", "cam_offline")
+    for n in reversed(nodes):
+        k = n.get("k")
+        lf = n.get("leaf")
+        if lf:
+            ls = "ok" if k == "ok" else ("fail" if (bad_leaf and k == "fail") else "skip")
+            out.append({"role": lf["kind"], "host": "米家" if lf["kind"] == "mi" else "摄像头",
+                        "detail": lf["ip"], "state": ls, "err": n.get("err", "") if ls == "fail" else "",
+                        "base": ""})
+            k = "skip" if (bad_leaf and k == "fail") else k
+        role = "transcode" if n.get("via") == "ffmpeg" and not lf else "g2r"
+        out.append({"role": role, "host": n["host"], "detail": n["stream"],
+                    "state": {"ok": "ok", "fail": "fail", "down": "down", "missing": "fail"}.get(k, "skip"),
+                    "err": n.get("err", "") if k in ("fail", "down", "missing") else "", "base": n["base"]})
+    out.append({"role": "homekit", "host": "家庭 App", "detail": "", "state": hk_state, "err": "", "base": ""})
+    return out
+
+
+def _camh_msg(cam, p):
+    lines = [f"{cam['name']}看不了：{p['title']}", p["advice"]]
+    if p.get("tried"):
+        lines.append(p["tried"])
+    if p["kind"] == "mi_auth":
+        lines.append("处理：打开路由管家 → 任务页「摄像头体检」→ 重新登录米家")
+    return "\n".join(x for x in lines if x)
+
+
+def _camh_push(c, st, text):
+    if _in_quiet(c):
+        st["pending"] = (st.get("pending") or [])[-9:] + [f"{datetime.now():%H:%M} {text}"]
+        log(f"[摄像头] 免打扰时段,稍后推送:{text.splitlines()[0]}")
+        return
+    ch = _camh_channels(c)
+    if ch:
+        threading.Thread(target=send_to, args=(ch, "摄像头体检", text), daemon=True).start()
+
+
+def _camh_hist(sc, kind, text):
+    sc["history"] = ([{"at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "kind": kind, "text": text}]
+                     + (sc.get("history") or []))[:CAMH_HIST_MAX]
+
+
+def _camh_run(c, auto=True, only=None):
+    """体检一轮。auto=True 是定时体检(会推送);手动体检只修不推(你正看着 App)。"""
+    with _camh_lock:
+        st = _camh_state()
+        hk = _camh_homekit(c)
+        cams = [x for x in _camh_cams(c, hk) if x.get("on", True)]
+        done = set()
+        recheck = False
+        ts = time.time()
+        now_s = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        for cam in cams:
+            sid = cam["stream"]
+            if only and sid != only:
+                continue
+            sc = st["cams"].get(sid) or {}
+            prev = sc.get("chain")
+            nodes, p = _camh_diagnose(sid, c, prev)
+            first, fixed = p, ""
+            if p and c.get("auto_fix") and p.get("fix") and not sc.get("fix_tried"):
+                did = _camh_fix(p, c, done)
+                if did:
+                    nodes, p = _camh_diagnose(sid, c, prev)
+                    if p is None:
+                        fixed = did
+                    else:
+                        p["tried"] = f"已经自动{did}，没用。"
+                        sc["fix_tried"] = True
+            hk_state = "skip"
+            if p is None:
+                info = hk.get(sid)
+                hk_state = "ok"
+                if isinstance(info, dict) and not info.get("paired"):
+                    code = info.get("setup_code") or ""
+                    hk_state = "fail"
+                    p = {"kind": "hk_unpaired", "title": "HomeKit 里还没配对", "err": "", "fix": "",
+                         "host": "路由器", "base": c["go2rtc"],
+                         "advice": "画面是好的，但 go2rtc 显示这台没有配对，家庭 App 里看不到。"
+                                   f"在家庭 App 里添加配件{('，配对码 ' + code) if code else ''}。"}
+            sc.update(name=cam["name"], checked=now_s, problem=p, nodes=_camh_nodes_out(nodes, p, hk_state))
+            if all(n["reach"] for n in nodes):
+                sc["chain"] = _camh_chain_mem(nodes)
+            mi = next((n["base"] for n in nodes if n.get("leaf") and n["leaf"]["kind"] == "mi"), "")
+            if mi:
+                sc["mi_base"] = mi
+            if p is None:
+                if fixed:
+                    _camh_hist(sc, "fixed", f"{first['title']}，{fixed}，恢复了")
+                    if c.get("notify_fixed") and not sc.get("notified"):
+                        _camh_push(c, st, f"{cam['name']}刚才看不了（{first['title']}），已经自动修好：{fixed}。")
+                if sc.get("ok") is False:
+                    if not fixed:
+                        _camh_hist(sc, "up", "恢复正常")
+                    if sc.get("notified"):
+                        _camh_push(c, st, f"{cam['name']}恢复正常了" + (f"（{fixed}）" if fixed else "") + "。")
+                if sc.get("ok") is not True:
+                    sc["since"] = now_s
+                sc.update(ok=True, fails=0, notified=False, fix_tried=False)
+            else:
+                if sc.get("ok") is not False:
+                    sc["since"] = now_s
+                    _camh_hist(sc, "down", p["title"])
+                sc["ok"] = False
+                sc["fails"] = int(sc.get("fails") or 0) + 1
+                if auto:
+                    if sc["fails"] < 2 and not p.get("tried"):
+                        recheck = True                # 先别推:1 分钟后再查一次,防止偶尔抽风
+                    elif not sc.get("notified"):
+                        _camh_push(c, st, _camh_msg(cam, p))
+                        sc["notified"], sc["reminded"] = True, ts
+                    elif c.get("remind_h") and ts - float(sc.get("reminded") or 0) >= c["remind_h"] * 3600:
+                        _camh_push(c, st, "还没好 · " + _camh_msg(cam, p))
+                        sc["reminded"] = ts
+            st["cams"][sid] = sc
+        keep = {x["stream"] for x in (c.get("cams") or []) if isinstance(x, dict)} or {x["stream"] for x in cams}
+        st["cams"] = {k: v for k, v in st["cams"].items() if k in keep}
+        st["last_run"] = ts
+        st["recheck_at"] = ts + 60 if recheck else 0
+        _camh_state_save(st)
+        return st
+
+
+def _camh_loop():
+    time.sleep(90)
+    while True:
+        try:
+            c = _camh_cfg()
+            st = _camh_state()
+            if st.get("pending") and not _in_quiet(c):
+                ch = _camh_channels(c)
+                if ch:
+                    send_to(ch, "摄像头体检", "免打扰期间的消息：\n" + "\n\n".join(st["pending"]))
+                st["pending"] = []
+                _camh_state_save(st)
+            if c.get("on"):
+                now = time.time()
+                iv = int(c.get("interval") or 10) * 60
+                due = now - float(st.get("last_run") or 0) >= iv
+                if st.get("recheck_at") and now >= float(st["recheck_at"]):
+                    due = True
+                if due and not _camh_lock.locked():
+                    _camh_run(c, auto=True)
+        except Exception as e:
+            log(f"[摄像头] 体检出错: {e}")
+        time.sleep(20)
+
+
+def camhealth_status(data):
+    c = _camh_cfg()
+    st = _camh_state()
+    hk = _camh_homekit(c)
+    cams = _camh_cams(c, hk, save=False)
+    out = []
+    for cam in cams:
+        sc = st["cams"].get(cam["stream"]) or {}
+        out.append({"stream": cam["stream"], "name": cam.get("name") or cam["stream"], "on": cam.get("on", True),
+                    "ok": sc.get("ok"), "checked": sc.get("checked"), "since": sc.get("since"),
+                    "problem": sc.get("problem"), "nodes": sc.get("nodes") or [],
+                    "history": (sc.get("history") or [])[:20]})
+    avail = [{"stream": k, "name": str((v or {}).get("name") or k), "paired": int((v or {}).get("paired") or 0)}
+             for k, v in hk.items()]
+    hosts = {}
+    for sc in st["cams"].values():
+        for n in sc.get("nodes") or []:
+            ip = urlsplit(n.get("base") or "").hostname or ""
+            if n.get("base") and n["base"].rstrip("/") != c["go2rtc"].rstrip("/") and _CAMH_IP.match(ip):
+                hosts[ip] = (c.get("hosts") or {}).get(ip, "")
+    cfg = {k: c[k] for k in ("on", "interval", "auto_fix", "notify_fixed", "remind_h",
+                             "quiet", "quiet_from", "quiet_to", "go2rtc")}
+    cfg["channels"] = _camh_channels(c)
+    cfg["cams"] = [{"stream": x["stream"], "name": x.get("name") or x["stream"], "on": bool(x.get("on", True))}
+                   for x in cams]
+    cfg["hosts"] = [{"ip": ip, "name": nm} for ip, nm in sorted(hosts.items())]
+    return {"cfg": cfg, "cams": out, "available": avail, "channels": channels_list()["channels"],
+            "running": _camh_lock.locked(), "go2rtc_ok": _g2r_alive(c["go2rtc"]),
+            "last_run": datetime.fromtimestamp(st["last_run"]).strftime("%Y-%m-%d %H:%M:%S") if st.get("last_run") else ""}
+
+
+def camhealth_save(data):
+    raw = _read_json(CAMH_FILE, {})
+    for k in ("on", "auto_fix", "notify_fixed", "quiet"):
+        if k in data:
+            raw[k] = bool(data[k])
+    if "interval" in data:
+        v = int(data["interval"] or 10)
+        raw["interval"] = v if v in CAMH_INTERVALS else 10
+    if "remind_h" in data:
+        raw["remind_h"] = max(0, min(168, int(data["remind_h"] or 0)))
+    for k in ("quiet_from", "quiet_to"):
+        v = str(data.get(k) or "")
+        if re.fullmatch(r"\d{1,2}:\d{2}", v):
+            raw[k] = v
+    if isinstance(data.get("channels"), list):
+        raw["channels"] = [str(x)[:80] for x in data["channels"]][:10]
+    if isinstance(data.get("cams"), list):
+        cams = []
+        for x in data["cams"][:12]:
+            if isinstance(x, dict) and str(x.get("stream") or "").strip():
+                sid = str(x["stream"]).strip()[:80]
+                cams.append({"stream": sid, "name": str(x.get("name") or sid).strip()[:20] or sid,
+                             "on": bool(x.get("on", True))})
+        raw["cams"] = cams
+    if isinstance(data.get("hosts"), list):
+        hosts = {}
+        for x in data["hosts"][:10]:
+            ip, nm = str((x or {}).get("ip") or ""), str((x or {}).get("name") or "").strip()[:20]
+            if _CAMH_IP.match(ip) and nm:
+                hosts[ip] = nm
+        raw["hosts"] = hosts
+    if "go2rtc" in data:
+        b = str(data["go2rtc"] or "").strip().rstrip("/")
+        if not _camh_base_ok(b):
+            raise ApiError("go2rtc 地址要写成 http://内网IP:1984")
+        raw["go2rtc"] = b
+    _write_json(CAMH_FILE, raw)
+    return camhealth_status({})
+
+
+def _camh_wait_idle(sec=150):
+    end = time.time() + sec
+    while _camh_lock.locked() and time.time() < end:
+        time.sleep(0.5)
+
+
+def camhealth_check(data):
+    c = _camh_cfg()
+    _camh_wait_idle()
+    _camh_run(c, auto=False, only=str(data.get("stream") or "") or None)
+    r = camhealth_status({})
+    bad = [x for x in r["cams"] if x["on"] and x["ok"] is False]
+    r["msg"] = "都正常" if not bad else "；".join(f"{x['name']}：{(x.get('problem') or {}).get('title', '有问题')}"
+                                                 for x in bad)
+    return r
+
+
+def camhealth_restart(data):
+    c = _camh_cfg()
+    base = str(data.get("base") or "").strip().rstrip("/")
+    if not _camh_base_ok(base):
+        raise ApiError("go2rtc 地址不对")
+    _camh_wait_idle()
+    with _camh_lock:
+        if base == c["go2rtc"].rstrip("/") and not _g2r_alive(base):
+            ok = _g2r_init_restart(base)
+        else:
+            ok = _g2r_restart(base)
+    if not ok:
+        raise ApiError("重启后 25 秒还没起来，过一会儿再体检看看")
+    log(f"[摄像头] App 里手动重启了 {base} 的 go2rtc")
+    return camhealth_check({})
+
+
+def _camh_mi_base(c):
+    for sc in _camh_state()["cams"].values():
+        b = sc.get("mi_base")
+        if b and _camh_base_ok(b):
+            return b
+    return c["go2rtc"].rstrip("/")
+
+
+_MI_ERR = {70016: "账号或密码不对（小米返回 70016）。账号可以直接填小米 ID（纯数字）",
+           87001: "图片验证码不对", 70014: "验证码不对或已过期", 70022: "登录太频繁，过一会儿再试"}
+
+
+def _camh_mi_err(txt, code):
+    m = re.search(r'"code"\s*:\s*(\d+)', txt or "")
+    if m and int(m.group(1)) in _MI_ERR:
+        return _MI_ERR[int(m.group(1))]
+    d = re.search(r'"desc(?:ription)?"\s*:\s*"([^"]+)"', txt or "")
+    return "登录失败：" + (d.group(1) if d else (_camh_short(txt, 160) or f"HTTP {code}"))
+
+
+def camhealth_mi_login(data):
+    """在路由管家里重新登录米家:转给 go2rtc 的 /api/xiaomi。密码只用这一次,不保存。"""
+    c = _camh_cfg()
+    base = _camh_mi_base(c)
+    step = "login"
+    if str(data.get("captcha") or "").strip():
+        step, form = "captcha", {"captcha": str(data["captcha"]).strip()[:20]}
+    elif str(data.get("verify") or "").strip():
+        step, form = "verify", {"verify": str(data["verify"]).strip()[:20]}
+    else:
+        u, pw = str(data.get("username") or "").strip(), str(data.get("password") or "")
+        if not u or not pw:
+            raise ApiError("填小米账号和密码")
+        form = {"username": u[:80], "password": pw[:128]}
+    try:
+        code, txt = _g2r_req(base, "/api/xiaomi", method="POST", form=form, timeout=45)
+    except Exception as e:
+        if step != "login":
+            raise ApiError("登录过程断了（go2rtc 重启过？），从头重新登录一次")
+        raise ApiError(f"连不上 go2rtc（{base}）：{_camh_short(e, 120)}")
+    if code == 401:
+        try:
+            j = json.loads(txt)
+        except Exception:
+            j = {}
+        if j.get("captcha"):
+            return {"need": "captcha", "image": j["captcha"], "msg": "小米要求输入图片里的验证码"}
+        if j.get("verify_phone") or j.get("verify_email"):
+            to = j.get("verify_phone") or j.get("verify_email")
+            return {"need": "verify", "phone": j.get("verify_phone") or "", "email": j.get("verify_email") or "",
+                    "msg": f"小米发了验证码到 {to}"}
+        raise ApiError("小米要求额外验证，但没说用什么方式。到 go2rtc 网页 Add → Xiaomi 里登录试试")
+    if code != 200:
+        if step != "login" and ("wrong" in txt.lower() or code >= 500 and not txt.strip()):
+            raise ApiError("登录过程断了，从头重新登录一次")
+        raise ApiError(_camh_mi_err(txt, code))
+    # 成功:新凭证 go2rtc 已经写进配置,但旧登录还缓存在它内存里,重启后才用新的
+    log("[摄像头] 米家重新登录成功,重启 go2rtc 让它生效")
+    _camh_wait_idle()
+    with _camh_lock:
+        _g2r_restart(base)
+    st = _camh_state()
+    for sc in st["cams"].values():
+        sc["fix_tried"] = False
+    _camh_state_save(st)
+    r = camhealth_check({})
+    bad = [x for x in r["cams"] if x["on"] and x["ok"] is False]
+    r["done"] = True
+    r["msg"] = ("登录成功，已重启 go2rtc，摄像头都正常了" if not bad else
+                "登录成功，已重启 go2rtc。还有问题：" + r["msg"])
+    return r
+
+
+def camhealth_test(data):
+    ch = _camh_channels(_camh_cfg())
+    if not ch:
+        raise ApiError("先选推送渠道")
+    r = send_to(ch, "摄像头体检", "测试：小米云台看不了：米家登录过期了")
+    bad = [x for x in r if not x["ok"]]
+    if bad:
+        raise ApiError("、".join(f"{x['name']}:{x['msg']}" for x in bad))
+    return {"msg": f"已发到 {len(r)} 个渠道"}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -6082,6 +6888,12 @@ ACTIONS = {
     "proxy.update_sub": proxy_update_sub,
     "proxy.set_sub": proxy_set_sub,
     "log.tail": log_tail,
+    "camhealth.status": camhealth_status,
+    "camhealth.save": camhealth_save,
+    "camhealth.check": camhealth_check,
+    "camhealth.restart": camhealth_restart,
+    "camhealth.mi_login": camhealth_mi_login,
+    "camhealth.test": camhealth_test,
 }
 
 
@@ -6201,6 +7013,7 @@ def start(g):
     threading.Thread(target=_presence_watch_loop, daemon=True).start()
     threading.Thread(target=_rule_event_loop, daemon=True).start()
     threading.Thread(target=_board_loop, daemon=True).start()
+    threading.Thread(target=_camh_loop, daemon=True).start()
     try:
         _ensure_script_files()
         _register_scripts()

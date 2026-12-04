@@ -39,6 +39,7 @@ struct TasksView: View {
                     PresenceCard()
                     CookerCard()
                     SpeakerCard()
+                    CameraHealthCard()
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(builtin) { t in
                             NavigationLink(value: t) {
