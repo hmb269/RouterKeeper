@@ -1,7 +1,6 @@
 import SwiftUI
 import CoreLocation
 import UIKit
-import PhotosUI
 
 // MARK: - 家庭看板（旧 iPad 用的网页）设置
 
@@ -67,12 +66,8 @@ struct BoardCfg: Decodable {
     var switches: [Int]
     var night: BoardNight
     var nbaTeams: [String]
-    var mid: String
-    var photos: [BoardPhoto]
-    var photoSec: Int
-    var tileSize: [Double]
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, mid, photos, photoSec, tileSize }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -94,10 +89,6 @@ struct BoardCfg: Decodable {
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
-        mid = c.soft(String.self, .mid, "photos")
-        photos = c.soft([BoardPhoto].self, .photos, [])
-        photoSec = Int(c.soft(Double.self, .photoSec, 15))
-        tileSize = c.soft([Double].self, .tileSize, [270, 234])
     }
 }
 
@@ -199,14 +190,6 @@ struct BoardSettingsView: View {
     @State private var tnames: [String] = ["", "", ""]   // 按钮标题，可不填
     @State private var nba: [String] = ["LAL", "PHI"]
     @State private var pickNBA = false
-    @State private var mid = "photos"
-    @State private var photos: [BoardPhoto] = []
-    @State private var photoSec = 15
-    @State private var photoFocus: String?
-    @State private var pickItems: [PhotosPickerItem] = []
-    @State private var uploading: String?
-    @State private var editing: EditTarget?
-    @State private var spaceText: String?
     struct EditTarget: Identifiable { var id: String }
     @State private var switches: Set<Int> = []
     @State private var nightOn = true
@@ -234,10 +217,6 @@ struct BoardSettingsView: View {
         a.append(tm)
         a.append(tnames.joined(separator: "|"))
         a.append(nba.joined(separator: ","))
-        a.append(mid)
-        a.append("\(photoSec)")
-        let ph: String = photos.map { $0.key }.joined(separator: "|")
-        a.append(ph)
         a.append("\(timerSpeak)")
         a.append("\(alarmMin)")
         let sw: String = switches.sorted().map { String($0) }.joined(separator: ",")
@@ -261,7 +240,6 @@ struct BoardSettingsView: View {
                 themeSection(info)
                 messageSection
                 countdownSection
-                midSection(info)
                 nbaSection
                 buttonsSection(info)
                 placeSection
@@ -280,7 +258,7 @@ struct BoardSettingsView: View {
             guard ready, v != lastSaved else { return }
             saveTask?.cancel()
             saveTask = Task {
-                try? await Task.sleep(nanoseconds: photoFocus != nil ? 250_000_000 : 700_000_000)   // 拖颜色、打字时等手停下再存；调照片时快一点，iPad 跟得上
+                try? await Task.sleep(nanoseconds: 700_000_000)   // 拖颜色、打字时等手停下再存
                 if Task.isCancelled { return }
                 await save(quiet: true)
             }
@@ -438,125 +416,6 @@ struct BoardSettingsView: View {
         }
     }
 
-    // MARK: 中间卡片（相册 / 小爱刚说）
-
-    private var lanHost: String { api.settings.lanHost }
-
-    private func midSection(_ info: BoardInfo) -> some View {
-        Section {
-            Picker("中间那张卡片", selection: $mid) {
-                Text("相册").tag("photos")
-                Text("小爱刚说").tag("said")
-            }
-            .pickerStyle(.segmented)
-            if mid == "photos" {
-                if !photos.isEmpty {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
-                        ForEach(Array(photos.enumerated()), id: \.element.id) { i, p in
-                            Button { photoFocus = p.id; editing = EditTarget(id: p.id); Task { await save(quiet: true) } } label: {
-                                BoardPhotoThumb(url: BoardPhotoTool.url(host: lanHost, key: info.cfg.key, id: p.id, thumb: true), p: p)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                if let spaceText {
-                    Text(spaceText).font(.footnote).foregroundStyle(.secondary)
-                }
-                PhotosPicker(selection: $pickItems, maxSelectionCount: 20, matching: .images) {
-                    Label(uploading ?? "从手机相册选照片", systemImage: "photo.badge.plus")
-                }
-                .disabled(uploading != nil)
-                Picker("每张停留", selection: $photoSec) {
-                    ForEach([5, 10, 15, 30, 60, 120, 300], id: \.self) { v in
-                        Text(v < 60 ? "\(v) 秒" : "\(v / 60) 分钟").tag(v)
-                    }
-                }
-            }
-        } header: { Text("中间卡片") } footer: {
-            Text(mid == "photos"
-                 ? "选好的照片会缩小后存到路由器上（最多 40 张、15 MB，路由器闪存不够时会拒收），看板轮流播放，淡入淡出。点缩略图可以调这张照片怎么显示：填满还是完整、放大多少、对准哪里。在 iPad 上点照片可以全屏看。加照片要连着家里 Wi-Fi。"
-                 : "显示小爱音箱最近播报的内容，可以往前翻。")
-        }
-        .task(id: photos.count) { await loadSpace() }
-        .onChange(of: pickItems) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await upload(items) }
-        }
-        .sheet(item: $editing, onDismiss: endEdit) { t in
-            if let i = photos.firstIndex(where: { $0.id == t.id }) {
-                BoardPhotoEditSheet(photo: $photos[i], host: lanHost, key: info.cfg.key, aspect: tileAspect(info), index: i, count: photos.count,
-                                    onMove: { d in movePhoto(i, d) },
-                                    onDelete: { Task { await deletePhoto(t.id) } })
-                    .id(t.id)
-            }
-        }
-    }
-
-    /// 关掉调整页：告诉看板调完了，接着轮播
-    private func endEdit() {
-        photoFocus = ""
-        Task { await save(quiet: true); photoFocus = nil }
-    }
-
-    /// iPad 上中间卡片的宽高比（看板自己报上来的，没报过就用默认）
-    private func tileAspect(_ info: BoardInfo) -> CGFloat {
-        let t = info.cfg.tileSize
-        guard t.count == 2, t[0] > 0, t[1] > 0 else { return boardTileAspect }
-        return CGFloat(t[0] / t[1])
-    }
-
-    struct PhotoSpace: Decodable { var used: Double; var max: Double; var free: Double; var n: Int; var maxN: Int }
-
-    /// 路由器闪存很小：显示照片占了多少、路由器还剩多少
-    private func loadSpace() async {
-        guard mid == "photos", let sp = try? await api.lan("board.photo_space", [:], as: PhotoSpace.self) else { return }
-        let mb = { (v: Double) in String(format: "%.1f", v / 1_048_576) }
-        spaceText = "照片 \(sp.n)/\(sp.maxN) 张，占 \(mb(sp.used)) / \(mb(sp.max)) MB；路由器闪存还剩 \(mb(sp.free)) MB"
-    }
-
-    private func movePhoto(_ i: Int, _ d: Int) {
-        let j = i + d
-        guard j >= 0, j < photos.count else { return }
-        photos.swapAt(i, j)
-    }
-
-    private func upload(_ items: [PhotosPickerItem]) async {
-        var ok = 0, fail = 0
-        var lastErr = ""
-        for (n, it) in items.enumerated() {
-            uploading = "正在上传 \(n + 1) / \(items.count)…"
-            guard let data = try? await it.loadTransferable(type: Data.self), let img = UIImage(data: data),
-                  let big = BoardPhotoTool.jpeg(img, maxSide: 1280, q: 0.78),
-                  let small = BoardPhotoTool.jpeg(img, maxSide: 300, q: 0.72) else { fail += 1; continue }
-            let d: [String: Any] = ["jpg": big.0.base64EncodedString(), "thumb": small.0.base64EncodedString(), "w": big.1, "h": big.2]
-            do {
-                _ = try await api.lan("board.photo_add", d, as: BoardPhotoAddResp.self, timeout: 40)
-                ok += 1
-            } catch {
-                fail += 1
-                lastErr = error.localizedDescription
-                if lastErr.contains("最多") || lastErr.contains("MB") || lastErr.contains("连不上") || lastErr.contains("没有回应") { break }
-            }
-        }
-        uploading = nil
-        pickItems = []
-        toast = fail == 0 ? "加了 \(ok) 张" : "加了 \(ok) 张，\(fail) 张没成功" + (lastErr.isEmpty ? "" : "：\(lastErr)")
-        await load()
-    }
-
-    private func deletePhoto(_ id: String) async {
-        editing = nil
-        do {
-            _ = try await api.lan("board.photo_del", ["id": id], as: BoardOK.self)
-            toast = "删掉了"
-        } catch {
-            toast = error.localizedDescription
-        }
-        await load()
-    }
-
     // MARK: NBA
 
     private var nbaSection: some View {
@@ -644,9 +503,6 @@ struct BoardSettingsView: View {
             tms = (c.timers + [0, 0, 0]).prefix(3).map { $0 }
             tnames = (c.timerNames + ["", "", ""]).prefix(3).map { $0 }
             nba = c.nbaTeams
-            mid = c.mid
-            photos = c.photos
-            photoSec = c.photoSec
             timerSpeak = c.timerSpeak ?? true
             alarmMin = c.alarmMin
             switches = Set(c.switches)
@@ -675,14 +531,10 @@ struct BoardSettingsView: View {
             "timers": tms.filter { $0 > 0 },
             "timer_names": zip(tms, tnames).filter { $0.0 > 0 }.map { $0.1.trimmingCharacters(in: .whitespaces) },
             "nba_teams": nba,
-            "mid": mid,
-            "photo_sec": photoSec,
-            "photos": photos.map { $0.dict },
             "switches": Array(switches),
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
         ]
         if message != savedMessage { d["message"] = message }
-        if let f = photoFocus { d["photo_focus"] = f }
         for (k, v) in extra { d[k] = v }
         do {
             let r = try await api.get("board.save", d, as: BoardSaveResp.self)
