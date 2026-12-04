@@ -55,7 +55,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus
 
-VERSION = "6.0"
+VERSION = "6.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4116,6 +4116,9 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .sv{-webkit-flex:1;flex:1;overflow:hidden;position:relative;margin-top:8px;-webkit-mask-image:-webkit-linear-gradient(top,#000 82%,transparent);-webkit-transition:opacity .35s;transition:opacity .35s}
 #sx .sh{font-size:12px;color:var(--fg3);letter-spacing:.04em}
 #sx .sh b{font-weight:400;color:var(--acc);margin-left:8px}
+#sx .sh i{font-style:normal;color:var(--fg3);margin-left:8px}
+.sb{display:inline-block;padding:6px 12px;margin:-6px 0 -6px 6px;border:1px solid var(--line);border-radius:99px;color:var(--fg);font-size:13px;letter-spacing:.04em;cursor:pointer}
+.sb.off{opacity:.3}
 #sx .st{font-size:19px;line-height:1.5;color:var(--fg);margin-top:4px;padding-bottom:6px;white-space:pre-line;word-wrap:break-word}
 .si{padding:6px 0;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .si .sh+.st{margin-left:10px}
@@ -4283,21 +4286,26 @@ function renderCooker(){
 var sayKey="",sayI=0,sayT=null;
 function saidList(){var L=D&&D.said||[];return L instanceof Array?L:[L]}
 function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?(\s*星期.)?\s*/,"").replace(/\n{2,}/g,"\n")}
-// 一次显示一条：放得下就停 7 秒换下一条；放不下就停 2.5 秒后慢慢往上滚到底，再停 2.5 秒换下一条
+// 默认显示最新一条；「上一条」往前翻，「最新」跳回来，翻旧的 1 分钟没动也自动跳回最新。
+// 字放不下先缩小字号（最小 14px），还放不下才慢慢往上滚，滚到底停住，过一会儿回顶部再来。
 function sayShow(){
   clearTimeout(sayT);var L=saidList(),box=$("sv"),sx=$("sx");if(!box)return;
   sx.style.webkitTransition=sx.style.transition="none";sx.style.webkitTransform=sx.style.transform="translateY(0)";
-  if(!L.length){sx.innerHTML='<div class="px">小爱音箱播报的内容会显示在这里</div>';$("sn").textContent="";box.style.opacity=1;return}
-  if(sayI>=L.length)sayI=0;var P=L[sayI];
-  sx.innerHTML='<div class="sh">'+fmtT(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+'</div><div class="st">'+esc(sayClean(P.text))+'</div>';
-  $("sn").textContent=(L.length>1?(sayI+1)+" / "+L.length+"　":"")+ago(P.t);
-  box.style.opacity=1;
+  if(!L.length){sx.innerHTML='<div class="px">小爱音箱播报的内容会显示在这里</div>';$("sn").innerHTML="";return}
+  if(sayI>=L.length)sayI=L.length-1;if(sayI<0)sayI=0;var P=L[sayI];
+  $("sn").innerHTML='<span class="sb'+(sayI>=L.length-1?" off":"")+'" data-sp="prev">‹ 上一条</span><span class="sb'+(sayI?"":" off")+'" data-sp="new">最新</span>';
+  sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+esc(sayClean(P.text))+'</div>';
+  var st=$("sst"),fs=19;st.style.fontSize=fs+"px";
+  while(fs>14&&sx.offsetHeight>box.clientHeight){fs--;st.style.fontSize=fs+"px"}
   var over=sx.offsetHeight-box.clientHeight;
-  if(over>4){var dur=Math.max(2,over/26);
-    sayT=setTimeout(function(){var tr="-webkit-transform "+dur+"s linear";sx.style.webkitTransition=tr;sx.style.transition="transform "+dur+"s linear";sx.style.webkitTransform=sx.style.transform="translateY(-"+over+"px)";sayT=setTimeout(sayNext,(dur+2.5)*1000)},2500)}
-  else sayT=setTimeout(sayNext,L.length>1?7000:30000);
+  if(over>4){var dur=Math.max(3,over/18);
+    var go=function(){var tr="-webkit-transform "+dur+"s linear";sx.style.webkitTransition=tr;sx.style.transition="transform "+dur+"s linear";sx.style.webkitTransform=sx.style.transform="translateY(-"+over+"px)";
+      sayT=setTimeout(function(){sx.style.webkitTransition=sx.style.transition="none";sx.style.webkitTransform=sx.style.transform="translateY(0)";sayT=setTimeout(go,4000)},(dur+5)*1000)};
+    sayT=setTimeout(go,4000)}
+  if(sayI){clearTimeout(sayBack);sayBack=setTimeout(function(){sayI=0;sayShow()},60000)}
 }
-function sayNext(){var L=saidList();sayI=L.length?(sayI+1)%L.length:0;$("sv").style.opacity=0;sayT=setTimeout(sayShow,380)}
+var sayBack=null,swKey=null;
+function sayGo(d){var L=saidList();if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
@@ -4321,10 +4329,11 @@ function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
   var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
   if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';
-  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}
   var h="";
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
-  $("swb").innerHTML=h;
+  var swk=h!==swKey;if(swk){swKey=h;$("swb").innerHTML=h}
+  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}else if(swk)sayShow()
+
   var t=$("tmr");
   var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
   if(T){t.className="tile run";t.innerHTML='<div class="th"><span>倒计时</span><span></span></div><div class="tmC"><div class="tmN">'+(T.name?'<b>'+esc(T.name)+'</b>'+esc(T.label):esc(T.label))+'</div><div class="tmL" id="tmrLeft"></div><div class="tmS">开始于 '+fmtT(T.start)+'　·　'+fmtT(T.end)+' 到</div></div><div class="btn stop" data-stop="1">取消</div>'}
@@ -4384,12 +4393,13 @@ document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTo
 document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
 function tap(t0){
   wakeUntil=Date.now()+30000;night(new Date());
-  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
+  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
   if(!t||t===document.body)return false;
   handle(t);return true;
 }
 function handle(t){
+  if(t.getAttribute("data-sp")){sayGo(t.getAttribute("data-sp"));return}
   if(t.id==="alarm"||t.getAttribute("data-ack")){$("alarm").className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}actsKey="";renderActs();return}
   if(t.id==="ov2"){t.style.display="none";return}
   if(t.getAttribute("data-custom")){showCustom();return}
