@@ -34,7 +34,10 @@ BOARD_DEFAULT = {
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
-    "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
+    "alarm_min": 10,
+    "mid": "photos",                    # 中间那张卡片: photos 相册 / said 小爱刚说
+    "photos": [],                       # [{id, w, h, fit: cover/contain, z: 缩放, x/y: 位置 0-100}]
+    "photo_sec": 15,                    # 每张照片停多少秒                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -44,7 +47,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer", "photo_focus")})
     if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
         out["timers"] = [60, 120]
     if not out.get("key"):
@@ -118,6 +121,26 @@ def _board_save(data):
         c["timer_names"] = [str(x or "").strip()[:8] for x in data["timer_names"]][:3]
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if data.get("mid") in ("photos", "said"):
+        c["mid"] = data["mid"]
+    if data.get("photo_focus"):                      # App 正在调某张照片:看板马上切到这张
+        c["photo_focus"] = {"id": str(data["photo_focus"])[:16], "t": int(time.time() * 1000)}
+    if "photo_sec" in data:
+        c["photo_sec"] = max(5, min(600, int(data["photo_sec"] or 15)))
+    if isinstance(data.get("photos"), list):       # 只改顺序和显示方式;加照片、删照片走 board.photo_add / photo_del
+        have = {p["id"]: p for p in (_read_json(BOARD_FILE, {}).get("photos") or [])}
+        out = []
+        for p in data["photos"]:
+            o = have.get(str((p or {}).get("id")))
+            if not o or o in out:
+                continue
+            o = dict(o)
+            o["fit"] = "contain" if p.get("fit") == "contain" else "cover"
+            o["z"] = round(max(1.0, min(3.0, float(p.get("z") or 1))), 2)
+            o["x"] = round(max(0.0, min(100.0, float(p.get("x", 50)))), 1)
+            o["y"] = round(max(0.0, min(100.0, float(p.get("y", 50)))), 1)
+            out.append(o)
+        c["photos"] = out
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -302,6 +325,11 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
+    out["mid"] = c.get("mid") or "photos"
+    out["photos"] = [{k: p.get(k) for k in ("id", "w", "h", "fit", "z", "x", "y")} for p in (c.get("photos") or [])]
+    out["photo_sec"] = int(c.get("photo_sec") or 15)
+    f = c.get("photo_focus") or {}
+    out["photo_focus"] = f if f.get("t", 0) > (time.time() - 120) * 1000 else None
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -418,6 +446,20 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/photo" and method == "GET":
+            pid = re.sub(r"[^0-9a-z]", "", (q.get("id") or [""])[0])[:16]
+            fn = os.path.join(PHOTO_DIR, pid + ("_t" if (q.get("s") or [""])[0] == "t" else "") + ".jpg")
+            if not pid or not os.path.isfile(fn):
+                js(404, {"ok": False, "msg": "没有这张照片"})
+            else:
+                with open(fn, "rb") as f:
+                    body = f.read()
+                handler.send_response(200)
+                handler.send_header("Content-Type", "image/jpeg")
+                handler.send_header("Cache-Control", "max-age=31536000, immutable")   # id 不会复用
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
@@ -729,3 +771,64 @@ def _board_nba(teams):
             "games": [fmt(g) for g in sorted(out_today, key=lambda g: g["t"])][:2],
             "next": [fmt(g, g["team"]) for g in sorted(out_next, key=lambda g: g["t"])
                      if g["id"] not in [x["id"] for x in out_today]][:2]}
+
+
+# ---------------- 相册 ----------------
+# App 在手机上把照片缩到长边 1600、再做一张 360 的缩略图，走内网通道传上来。
+# 路由器空间有限：最多 60 张、总共 40 MB。
+
+PHOTO_DIR = os.path.join(BASE_DIR, "board_photos")
+PHOTO_MAX_N = 60
+PHOTO_MAX_BYTES = 40 * 1024 * 1024
+
+
+def _photo_bytes():
+    try:
+        return sum(os.path.getsize(os.path.join(PHOTO_DIR, f)) for f in os.listdir(PHOTO_DIR))
+    except Exception:
+        return 0
+
+
+def board_photo_add(data):
+    import base64, random
+    try:
+        jpg = base64.b64decode(data.get("jpg") or "")
+        thumb = base64.b64decode(data.get("thumb") or "")
+    except Exception:
+        return {"ok": False, "msg": "照片数据坏了"}
+    if jpg[:2] != b"\xff\xd8" or thumb[:2] != b"\xff\xd8":
+        return {"ok": False, "msg": "只收 JPEG"}
+    with _board_lock:
+        c = _read_json(BOARD_FILE, {})
+        ps = c.get("photos") or []
+        if len(ps) >= PHOTO_MAX_N:
+            return {"ok": False, "msg": f"最多 {PHOTO_MAX_N} 张，先删几张"}
+        if _photo_bytes() + len(jpg) + len(thumb) > PHOTO_MAX_BYTES:
+            return {"ok": False, "msg": "路由器上放照片的空间满了（40 MB），先删几张"}
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+        pid = "%x%04x" % (int(time.time()), random.randint(0, 0xFFFF))
+        with open(os.path.join(PHOTO_DIR, pid + ".jpg"), "wb") as f:
+            f.write(jpg)
+        with open(os.path.join(PHOTO_DIR, pid + "_t.jpg"), "wb") as f:
+            f.write(thumb)
+        w, h = int(data.get("w") or 0), int(data.get("h") or 0)
+        ps.append({"id": pid, "w": w, "h": h, "fit": "contain" if h > w else "cover", "z": 1, "x": 50, "y": 50})
+        c["photos"] = ps
+        c["rev"] = int(c.get("rev") or 0) + 1
+        _write_json(BOARD_FILE, c)
+    return {"ok": True, "data": {"id": pid, "n": len(ps)}, "msg": "加好了"}
+
+
+def board_photo_del(data):
+    pid = re.sub(r"[^0-9a-z]", "", str(data.get("id") or ""))[:16]
+    with _board_lock:
+        c = _read_json(BOARD_FILE, {})
+        c["photos"] = [p for p in (c.get("photos") or []) if p.get("id") != pid]
+        c["rev"] = int(c.get("rev") or 0) + 1
+        _write_json(BOARD_FILE, c)
+    for suf in ("", "_t"):
+        try:
+            os.remove(os.path.join(PHOTO_DIR, pid + suf + ".jpg"))
+        except Exception:
+            pass
+    return {"ok": True, "msg": "删掉了"}

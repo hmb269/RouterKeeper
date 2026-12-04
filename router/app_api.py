@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "6.2"
+VERSION = "6.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2597,7 +2597,7 @@ LAN_PORT = 8089
 SCRIPTS_DIR = os.path.join(BASE_DIR, "scripts")
 SCRIPTS_FILE = os.path.join(BASE_DIR, "scripts.json")
 SCRIPT_MAX_BYTES = 200 * 1024
-LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
+LAN_ONLY = {"board.photo_add", "scripts.save", "scripts.delete", "system.update", "proxy.set_sub", "backup.import",
             "migrate.export", "migrate.export_status", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
@@ -3306,7 +3306,10 @@ BOARD_DEFAULT = {
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
-    "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
+    "alarm_min": 10,
+    "mid": "photos",                    # 中间那张卡片: photos 相册 / said 小爱刚说
+    "photos": [],                       # [{id, w, h, fit: cover/contain, z: 缩放, x/y: 位置 0-100}]
+    "photo_sec": 15,                    # 每张照片停多少秒                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
     "seconds": True,
@@ -3316,7 +3319,7 @@ BOARD_DEFAULT = {
 def _board_cfg():
     c = _read_json(BOARD_FILE, {})
     out = json.loads(json.dumps(BOARD_DEFAULT))
-    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer")})
+    out.update({k: v for k, v in c.items() if k in BOARD_DEFAULT or k in ("key", "message_at", "rev", "timer", "photo_focus")})
     if out.get("timers") == [5, 10, 20]:         # 早期默认值,换成 1 小时 / 2 小时
         out["timers"] = [60, 120]
     if not out.get("key"):
@@ -3390,6 +3393,26 @@ def _board_save(data):
         c["timer_names"] = [str(x or "").strip()[:8] for x in data["timer_names"]][:3]
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if data.get("mid") in ("photos", "said"):
+        c["mid"] = data["mid"]
+    if data.get("photo_focus"):                      # App 正在调某张照片:看板马上切到这张
+        c["photo_focus"] = {"id": str(data["photo_focus"])[:16], "t": int(time.time() * 1000)}
+    if "photo_sec" in data:
+        c["photo_sec"] = max(5, min(600, int(data["photo_sec"] or 15)))
+    if isinstance(data.get("photos"), list):       # 只改顺序和显示方式;加照片、删照片走 board.photo_add / photo_del
+        have = {p["id"]: p for p in (_read_json(BOARD_FILE, {}).get("photos") or [])}
+        out = []
+        for p in data["photos"]:
+            o = have.get(str((p or {}).get("id")))
+            if not o or o in out:
+                continue
+            o = dict(o)
+            o["fit"] = "contain" if p.get("fit") == "contain" else "cover"
+            o["z"] = round(max(1.0, min(3.0, float(p.get("z") or 1))), 2)
+            o["x"] = round(max(0.0, min(100.0, float(p.get("x", 50)))), 1)
+            o["y"] = round(max(0.0, min(100.0, float(p.get("y", 50)))), 1)
+            out.append(o)
+        c["photos"] = out
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -3574,6 +3597,11 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
+    out["mid"] = c.get("mid") or "photos"
+    out["photos"] = [{k: p.get(k) for k in ("id", "w", "h", "fit", "z", "x", "y")} for p in (c.get("photos") or [])]
+    out["photo_sec"] = int(c.get("photo_sec") or 15)
+    f = c.get("photo_focus") or {}
+    out["photo_focus"] = f if f.get("t", 0) > (time.time() - 120) * 1000 else None
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -3690,6 +3718,20 @@ def _board_http(handler, method):
     try:
         if u.path == "/board" and method == "GET":
             send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif u.path == "/board/photo" and method == "GET":
+            pid = re.sub(r"[^0-9a-z]", "", (q.get("id") or [""])[0])[:16]
+            fn = os.path.join(PHOTO_DIR, pid + ("_t" if (q.get("s") or [""])[0] == "t" else "") + ".jpg")
+            if not pid or not os.path.isfile(fn):
+                js(404, {"ok": False, "msg": "没有这张照片"})
+            else:
+                with open(fn, "rb") as f:
+                    body = f.read()
+                handler.send_response(200)
+                handler.send_header("Content-Type", "image/jpeg")
+                handler.send_header("Cache-Control", "max-age=31536000, immutable")   # id 不会复用
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
         elif u.path == "/board/data" and method == "GET":
@@ -4003,6 +4045,67 @@ def _board_nba(teams):
                      if g["id"] not in [x["id"] for x in out_today]][:2]}
 
 
+# ---------------- 相册 ----------------
+# App 在手机上把照片缩到长边 1600、再做一张 360 的缩略图，走内网通道传上来。
+# 路由器空间有限：最多 60 张、总共 40 MB。
+
+PHOTO_DIR = os.path.join(BASE_DIR, "board_photos")
+PHOTO_MAX_N = 60
+PHOTO_MAX_BYTES = 40 * 1024 * 1024
+
+
+def _photo_bytes():
+    try:
+        return sum(os.path.getsize(os.path.join(PHOTO_DIR, f)) for f in os.listdir(PHOTO_DIR))
+    except Exception:
+        return 0
+
+
+def board_photo_add(data):
+    import base64, random
+    try:
+        jpg = base64.b64decode(data.get("jpg") or "")
+        thumb = base64.b64decode(data.get("thumb") or "")
+    except Exception:
+        return {"ok": False, "msg": "照片数据坏了"}
+    if jpg[:2] != b"\xff\xd8" or thumb[:2] != b"\xff\xd8":
+        return {"ok": False, "msg": "只收 JPEG"}
+    with _board_lock:
+        c = _read_json(BOARD_FILE, {})
+        ps = c.get("photos") or []
+        if len(ps) >= PHOTO_MAX_N:
+            return {"ok": False, "msg": f"最多 {PHOTO_MAX_N} 张，先删几张"}
+        if _photo_bytes() + len(jpg) + len(thumb) > PHOTO_MAX_BYTES:
+            return {"ok": False, "msg": "路由器上放照片的空间满了（40 MB），先删几张"}
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+        pid = "%x%04x" % (int(time.time()), random.randint(0, 0xFFFF))
+        with open(os.path.join(PHOTO_DIR, pid + ".jpg"), "wb") as f:
+            f.write(jpg)
+        with open(os.path.join(PHOTO_DIR, pid + "_t.jpg"), "wb") as f:
+            f.write(thumb)
+        w, h = int(data.get("w") or 0), int(data.get("h") or 0)
+        ps.append({"id": pid, "w": w, "h": h, "fit": "contain" if h > w else "cover", "z": 1, "x": 50, "y": 50})
+        c["photos"] = ps
+        c["rev"] = int(c.get("rev") or 0) + 1
+        _write_json(BOARD_FILE, c)
+    return {"ok": True, "data": {"id": pid, "n": len(ps)}, "msg": "加好了"}
+
+
+def board_photo_del(data):
+    pid = re.sub(r"[^0-9a-z]", "", str(data.get("id") or ""))[:16]
+    with _board_lock:
+        c = _read_json(BOARD_FILE, {})
+        c["photos"] = [p for p in (c.get("photos") or []) if p.get("id") != pid]
+        c["rev"] = int(c.get("rev") or 0) + 1
+        _write_json(BOARD_FILE, c)
+    for suf in ("", "_t"):
+        try:
+            os.remove(os.path.join(PHOTO_DIR, pid + suf + ".jpg"))
+        except Exception:
+            pass
+    return {"ok": True, "msg": "删掉了"}
+
+
 BOARD_HTML = r'''<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -4030,9 +4133,9 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 #app{position:absolute;left:0;top:0;padding:30px 38px 30px 44px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;transition:transform 2s ease}
 .hero{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;min-height:0}
 .ca{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;min-width:0;padding-right:34px}
-.date{font-size:20px;letter-spacing:.06em;color:var(--fg2);white-space:nowrap;overflow:hidden}
-.date b{color:var(--fg);font-weight:500;margin-right:14px}
-#lunar{margin-left:14px;color:var(--fg3)}
+.date{font-size:20px;letter-spacing:.06em;color:var(--fg);white-space:nowrap;overflow:hidden}
+.date b{color:var(--fg);font-weight:600;margin-right:14px}
+#lunar{margin-left:14px;color:var(--fg)}
 .chip{display:inline-block;margin-left:10px;padding:3px 11px;border-radius:99px;font-size:13px;color:var(--acc);background:var(--acc12);border:1px solid var(--acc22);letter-spacing:.04em;vertical-align:2px}
 .clock{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;min-height:0}
 .cw{display:-webkit-flex;display:flex;-webkit-align-items:flex-start;align-items:flex-start}
@@ -4062,8 +4165,22 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .tiles{height:236px;-webkit-flex:none;flex:none;display:-webkit-flex;display:flex;margin-top:24px}
 .tile{-webkit-flex:1;flex:1;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:20px 22px;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;position:relative;overflow:hidden}
 .tile+.tile{margin-left:18px}
+.tile:before{content:"";position:absolute;left:0;top:0;right:0;height:50%;background:-webkit-linear-gradient(top,rgba(255,255,255,.06),rgba(255,255,255,0));background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,0));pointer-events:none}
+.tile.pho:before{display:none}
+.tile.pho{padding:0;border-color:rgba(255,255,255,.12)}
+.pl{position:absolute;left:0;top:0;right:0;bottom:0;opacity:0;-webkit-transition:opacity 1.2s ease;transition:opacity 1.2s ease}
+.pbg,.pim{position:absolute;left:0;top:0;right:0;bottom:0;background-repeat:no-repeat;background-position:center}
+.pbg{background-size:cover;-webkit-filter:blur(24px) brightness(.55);filter:blur(24px) brightness(.55);-webkit-transform:scale(1.25);transform:scale(1.25)}
+.pe{position:absolute;left:0;top:0;right:0;bottom:0;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;color:var(--fg2);font-size:16px;line-height:1.7;text-align:center;background:var(--card)}
+.pe b{font-size:22px;font-weight:300;color:var(--fg);letter-spacing:.1em}
+.psw{position:absolute;left:14px;right:14px;bottom:14px;z-index:3}
+.psw .sw{margin:0 -4px -8px}
+.psw .btn{background:rgba(0,0,0,.42);border-color:rgba(255,255,255,.18);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#pv{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:#000;display:none;z-index:40}
+#pv.show{display:block}
+#pv div{position:absolute;left:0;top:80px;right:0;bottom:80px;background-repeat:no-repeat;background-position:center;background-size:contain}
 .th .lk{color:var(--acc);letter-spacing:.04em;padding:6px 0 6px 12px}
-.th{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:13px;color:var(--fg3);letter-spacing:.12em;white-space:nowrap}
+.th{display:-webkit-flex;display:flex;-webkit-justify-content:space-between;justify-content:space-between;-webkit-align-items:center;align-items:center;font-size:13px;color:var(--fg2);letter-spacing:.14em;white-space:nowrap}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
 .dot.off{background:#ff6b6b}
 .ckm{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:12px}
@@ -4092,7 +4209,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .nr{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:12px;font-size:17px;white-space:nowrap}
 .nr .nt{-webkit-flex:1;flex:1;font-size:17px}
 .nr .sc{font-size:22px;font-weight:300;margin-left:8px}
-.nn{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;font-size:26px;font-weight:300;color:var(--fg2);letter-spacing:.06em}
+.nn{-webkit-flex:1;flex:1;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;font-size:26px;font-weight:300;color:var(--fg);letter-spacing:.06em}
 .nx{margin-top:auto;font-size:13px;color:var(--fg2);line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nx b{color:var(--fg3);font-weight:400;margin-right:8px;letter-spacing:.08em}
 .sd{font-size:21px;color:var(--fg);margin-top:16px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
@@ -4190,6 +4307,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 <div id="ov"><div class="panel" data-keep="1"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="swg" id="swatches"></div></div></div>
 <div id="ov2" style="position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center"><div class="panel" data-keep="1" style="width:560px"><h3>自定义倒计时</h3><div class="big"><div class="unit"><div class="v" id="cH">1</div><div class="u">小时</div><div class="pm"><div class="btn" data-adj="h-1">−</div><div class="btn" data-adj="h1">＋</div></div></div><div class="unit"><div class="v" id="cM">00</div><div class="u">分钟</div><div class="pm"><div class="btn" data-adj="m-10">−10</div><div class="btn" data-adj="m-1">−1</div><div class="btn" data-adj="m1">+1</div><div class="btn" data-adj="m10">+10</div></div></div></div><div class="hint">按住 −1 / +1 不放可以连续加减</div><div class="go" data-go="1">开始倒计时</div></div></div>
 <div id="alarm"><b id="alarmT"></b><span id="alarmS"></span><em>点一下关掉</em></div>
+<div id="pv"><div id="pvi"></div></div>
 <div id="toast"></div>
 <script>
 (function(){
@@ -4208,8 +4326,8 @@ function applyTheme(t){
   var key=t.bg1+t.bg2+t.accent+(t.glow?1:0);if(key===curTheme)return;curTheme=key;
   var light=(lum(t.bg1)+lum(t.bg2))/2>0.6,fg=light?"#141821":"#f3f5fa",r=document.documentElement.style;
   r.setProperty("--bg1",t.bg1);r.setProperty("--bg2",t.bg2);r.setProperty("--acc",t.accent);r.setProperty("--fg",fg);
-  r.setProperty("--fg2",rgba(fg,light?.66:.62));r.setProperty("--fg3",rgba(fg,light?.45:.36));
-  r.setProperty("--card",light?"rgba(255,255,255,.55)":"rgba(255,255,255,.045)");r.setProperty("--line",light?"rgba(20,24,33,.10)":"rgba(255,255,255,.09)");
+  r.setProperty("--fg2",rgba(fg,light?.72:.74));r.setProperty("--fg3",rgba(fg,light?.52:.5));
+  r.setProperty("--card",light?"rgba(255,255,255,.55)":"rgba(255,255,255,.05)");r.setProperty("--line",light?"rgba(20,24,33,.10)":"rgba(255,255,255,.10)");
   r.setProperty("--acc12",rgba(t.accent,light?.10:.12));r.setProperty("--acc22",rgba(t.accent,light?.22:.24));
   r.setProperty("--warn",light?"#c96a00":"#ffb45e");r.setProperty("--ok",light?"#1f9d5b":"#7be0a6");
   $("glow").style.opacity=t.glow===false?0:(light?.55:.9);
@@ -4308,6 +4426,30 @@ function sayShow(){
 }
 var sayBack=null,swKey=null;
 function sayGo(d){var L=saidList();if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
+// 相册：一张停 photo_sec 秒，淡入淡出换下一张。每张的显示方式在 App 里调：
+// fit=cover 填满（会裁掉一点）/ contain 完整显示（空出来的地方用同一张照片的模糊版垫底），z 放大倍数，x/y 对准位置（%）
+var midMode="",phI=0,phT=null,phKey="",phTop="",phFocus=0,phCur=null;
+function phURL(p){return "/board/photo?id="+p.id+"&k="+K}
+function phLay(el,p){var box=$("push"),tw=box.clientWidth,th=box.clientHeight,w=p.w||tw,h=p.h||th;
+  var b=p.fit==="contain"?Math.min(tw/w,th/h):Math.max(tw/w,th/h),k=b*(p.z||1),im=el.lastChild;
+  im.style.backgroundSize=Math.round(w*k)+"px "+Math.round(h*k)+"px";
+  im.style.backgroundPosition=(p.x==null?50:p.x)+"% "+(p.y==null?50:p.y)+"%";
+  el.firstChild.style.display=p.fit==="contain"||k*Math.min(w/tw,h/th)<1?"block":"none"}
+function phShow(now){
+  clearTimeout(phT);var L=D&&D.photos||[];if(!$("pA"))return;
+  $("pe").style.display=L.length?"none":"flex";
+  if(!L.length){$("pA").style.opacity=$("pB").style.opacity=0;phCur=null;return}
+  if(phI>=L.length)phI=0;var p=L[phI],u=phURL(p);
+  var put=function(){if(!$("pA"))return;
+    if(phCur&&phCur.id===p.id&&phTop){phLay($(phTop),p);phCur=p;return}   // 同一张只是改了显示方式：原地变，不闪
+    var nx=phTop==="pA"?"pB":"pA",el=$(nx);
+    el.innerHTML='<div class="pbg"></div><div class="pim"></div>';
+    el.firstChild.style.backgroundImage=el.lastChild.style.backgroundImage="url("+u+")";
+    phLay(el,p);el.style.zIndex=2;if(phTop){$(phTop).style.zIndex=1;$(phTop).style.opacity=0}
+    el.style.opacity=1;phTop=nx;phCur=p};
+  var img=new Image();img.onload=put;img.onerror=put;img.src=u;
+  if(L.length>1)phT=setTimeout(function(){phI=(phI+1)%((D.photos||[]).length||1);phShow()},Math.max(5,D.photo_sec||15)*1000);
+}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
@@ -4329,12 +4471,19 @@ function durCn(m){m=+m;if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小�
 function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚刚":(a<60?a+" 分钟前":(a<1440?Math.floor(a/60)+" 小时前":Math.floor(a/1440)+" 天前"))}
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
-  var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';
+  var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,D.mid,D.photos,D.photo_sec,D.photo_focus,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
+  var mode=D.mid==="said"?"said":"photos";
+  if(mode!==midMode){midMode=mode;clearTimeout(sayT);clearTimeout(phT);swKey=null;sayKey="";phKey="";phTop="";
+    var pu=$("push");pu.className="tile"+(mode==="photos"?" pho":"");
+    pu.innerHTML=mode==="said"?'<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>'
+      :'<div class="pl" id="pA" data-pv="1"></div><div class="pl" id="pB" data-pv="1"></div><div class="pe" id="pe"><b>相册</b>在路由管家「家庭看板 → 中间卡片」里选照片</div><div class="psw" id="swb"></div>'}
   var h="";
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
   var swk=h!==swKey;if(swk){swKey=h;$("swb").innerHTML=h}
-  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}else if(swk)sayShow()
+  if(mode==="said"){var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}else if(swk)sayShow()}
+  else{var pk=JSON.stringify([D.photos,D.photo_sec]);var F=D.photo_focus;
+    if(F&&F.t&&F.t!==phFocus){phFocus=F.t;var L=D.photos||[];for(var q=0;q<L.length;q++)if(L[q].id===F.id){phI=q;pk="";phKey="x"}}
+    if(pk!==phKey){phKey=pk;phShow(true)}}
 
   var t=$("tmr");
   var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
@@ -4395,12 +4544,14 @@ document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTo
 document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
 function tap(t0){
   wakeUntil=Date.now()+30000;night(new Date());
-  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
+  var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-pv")||t.id==="pv"||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
   if(!t||t===document.body)return false;
   handle(t);return true;
 }
 function handle(t){
+  if(t.getAttribute("data-pv")){if(phCur){$("pvi").style.backgroundImage="url("+phURL(phCur)+")";$("pv").className="show";wakeUntil=Date.now()+120000;night(new Date())}return}
+  if(t.id==="pv"){t.className="";return}
   if(t.getAttribute("data-sp")){sayGo(t.getAttribute("data-sp"));return}
   if(t.id==="alarm"||t.getAttribute("data-ack")){$("alarm").className="";if(D&&D.timer){acked=D.timer.end;act({act:"timer_ack"})}actsKey="";renderActs();return}
   if(t.id==="ov2"){t.style.display="none";return}
@@ -4419,7 +4570,7 @@ function handle(t){
 function showThemes(){var h="",cur=D&&D.theme?D.theme.bg1+D.theme.bg2:"";for(var k in THEMES){var t=THEMES[k];h+='<div class="swc'+(cur===t[1]+t[2]?" cur":"")+'" data-th="'+k+'"><i style="background:linear-gradient(135deg,'+t[1]+','+t[2]+');position:relative"><b style="position:absolute;right:12px;bottom:12px;width:18px;height:18px;border-radius:50%;background:'+t[3]+'"></b></i><span>'+t[0]+'</span></div>'}$("swatches").innerHTML=h;$("ov").className="show"}
 function fit(){var h=window.innerHeight,w=window.innerWidth,d=document.documentElement.style;
   if(window.navigator.standalone&&window.screen){var A=Math.max(screen.width,screen.height),B=Math.min(screen.width,screen.height);if(w>h){w=A;h=B}else{w=B;h=A}}
-  d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px";clockFitted=false;fitClock()}
+  d.height=h+"px";document.body.style.height=h+"px";$("app").style.height=h+"px";$("app").style.width=w+"px";clockFitted=false;fitClock();if(phCur&&phTop&&$(phTop))phLay($(phTop),phCur)}
 window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});fit();setTimeout(fit,500);
 setInterval(function(){clock();tmrTick()},1000);
 setInterval(load,10000);setInterval(poll,1500);setInterval(conn,2000);
@@ -6839,6 +6990,8 @@ ACTIONS = {
     "presence.order": presence_order,
     "board.get": board_get,
     "board.save": board_save,
+    "board.photo_add": board_photo_add,
+    "board.photo_del": board_photo_del,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
     "presence.device_del": presence_device_del,
