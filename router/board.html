@@ -121,6 +121,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .sv{-webkit-flex:1;flex:1;overflow:hidden;position:relative;margin-top:8px;-webkit-mask-image:-webkit-linear-gradient(top,#000 82%,transparent);-webkit-transition:opacity .35s;transition:opacity .35s}
 #sx .sh{font-size:12px;color:var(--fg3);letter-spacing:.04em}
 #sx .sh b{font-weight:400;color:var(--acc);margin-left:8px}
+#sx .st .sf{color:var(--acc)}
 #sx .sh i{font-style:normal;color:var(--fg3);margin-left:8px}
 #sx .sh em{font-style:normal;color:var(--fg3);margin-left:8px;padding:0 6px;border:1px solid var(--line);border-radius:6px;font-size:11px}
 .sb{display:inline-block;padding:6px 12px;margin:-6px 0 -6px 6px;border:1px solid var(--line);border-radius:99px;color:var(--fg);font-size:13px;letter-spacing:.04em;cursor:pointer}
@@ -331,7 +332,7 @@ function sayShow(){
   if(!L.length){sx.innerHTML='<div class="px">收到的推送会显示在这里</div>';$("sn").innerHTML="";return}
   if(sayI>=L.length)sayI=L.length-1;if(sayI<0)sayI=0;var P=L[sayI];
   $("sn").innerHTML=(ttsHas?'<span class="sb" data-sp="read">念</span>':'')+'<span class="sb'+(sayI>=L.length-1?" off":"")+'" data-sp="prev">‹ 上一条</span><span class="sb'+(sayI?"":" off")+'" data-sp="new">最新</span>';
-  sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+(P.spk===false?'<em>小爱没念</em>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+esc(sayClean(P.text))+'</div>';
+  sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.spk===false?'<em>小爱没念</em>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+(P.from&&P.from!=="家庭看板"?'<span class="sf">'+esc(P.from)+'：</span>':'')+esc(sayClean(P.text))+'</div>';
   var st=$("sst"),fs=19;st.style.fontSize=fs+"px";
   while(fs>14&&sx.offsetHeight>box.clientHeight){fs--;st.style.fontSize=fs+"px"}
   var over=sx.offsetHeight-box.clientHeight;
