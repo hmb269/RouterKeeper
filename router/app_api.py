@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.7"
+VERSION = "7.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3936,12 +3936,17 @@ def _board_act(body):
         _board_cache["virt_at"] = 0
         return r if isinstance(r, dict) else {"msg": "好了"}
     if act == "timer_start":
-        m = max(1, min(1440, int(body.get("min") or 0)))
         name = str(body.get("name") or "").strip()[:8]
         now = int(time.time())
+        if body.get("until"):
+            end = _board_until(str(body["until"]))
+            m = max(1, -(-(end - now) // 60))
+        else:
+            m = max(1, min(1440, int(body.get("min") or 0)))
+            end = now + m * 60
         with _board_lock:
             c = _read_json(BOARD_FILE, {})
-            c["timer"] = {"start": now, "end": now + m * 60, "min": m, "name": name}
+            c["timer"] = {"start": now, "end": end, "min": m, "name": name}
             c["rev"] = int(c.get("rev") or 0) + 1
             _write_json(BOARD_FILE, c)
         return {"msg": f"开始倒计时 {name + ' ' if name else ''}{_dur_cn(m)}"}
@@ -3959,6 +3964,37 @@ def _board_act(body):
         board_save({"theme": t})
         return {"msg": "已换主题"}
     raise ApiError("不认识的操作")
+
+
+def _board_until(s):
+    """「几点结束」转成时间戳。认 15:40、15:40:30、2026-12-05 15:40 这几种;只给时分的,过了就算明天。"""
+    s = s.strip().replace("T", " ").replace("：", ":")
+    s = re.sub(r"[+-]\d{2}:?\d{2}$|Z$", "", s).strip()
+    now = datetime.now()
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"):
+        try:
+            t = datetime.strptime(s, f)
+            break
+        except ValueError:
+            t = None
+    if t is None:
+        mm = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+        if not mm:
+            raise ApiError(f"看不懂这个时间：{s[:30]}（要像 15:40 这样）")
+        h, mi, se = int(mm.group(1)), int(mm.group(2)), int(mm.group(3) or 0)
+        if "下午" in s or "晚上" in s or "PM" in s.upper():
+            h = h + 12 if h < 12 else h
+        if h > 23 or mi > 59:
+            raise ApiError(f"时间不对：{s[:30]}")
+        t = now.replace(hour=h, minute=mi, second=se, microsecond=0)
+        if t <= now:
+            t += timedelta(days=1)
+    end = int(t.timestamp())
+    if end <= time.time():
+        raise ApiError("这个时间已经过了")
+    if end - time.time() > 86400 * 2:
+        raise ApiError("最多只能倒计时到明天")
+    return end
 
 
 def _board_http(handler, method):
@@ -4006,6 +4042,21 @@ def _board_http(handler, method):
                     js(200, _board_data())
                 finally:
                     _board_sem.release()
+        elif u.path == "/board/timer" and method in ("GET", "POST"):
+            # 给快捷指令用:/board/timer?k=口令&until=15:40&name=闹钟  或  &min=30  或  &stop=1
+            g = lambda n: (q.get(n) or [""])[0].strip()
+            try:
+                if g("stop") or g("cancel"):
+                    r = _board_act({"act": "timer_stop"})
+                elif g("until"):
+                    r = _board_act({"act": "timer_start", "until": g("until"), "name": g("name")})
+                elif g("min"):
+                    r = _board_act({"act": "timer_start", "min": int(float(g("min"))), "name": g("name")})
+                else:
+                    raise ApiError("要给 until=几点 或 min=分钟 或 stop=1")
+                js(200, dict({"ok": True}, **r))
+            except (ApiError, ValueError) as e:
+                js(200, {"ok": False, "msg": str(e)})
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
             body = json.loads(handler.rfile.read(min(n, 4096)).decode("utf-8", errors="replace") or "{}")

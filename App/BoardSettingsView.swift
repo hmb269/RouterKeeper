@@ -315,6 +315,10 @@ struct BoardSettingsView: View {
         return "http://\(host.isEmpty ? "路由器地址" : host):\(info.port)\(info.path)"
     }
 
+    private func timerURL(_ info: BoardInfo) -> String {
+        url(info).replacingOccurrences(of: "/board?", with: "/board/timer?") + "&name=%E9%97%B9%E9%92%9F&until="
+    }
+
     private func addressSection(_ info: BoardInfo) -> some View {
         Section {
             Text(url(info)).font(.body.monospaced()).textSelection(.enabled)
@@ -323,6 +327,13 @@ struct BoardSettingsView: View {
                 Label("在手机上预览", systemImage: "eye")
             }
             Button(role: .destructive) { Task { await save(extra: ["new_key": true]) } } label: { Label("换一个口令", systemImage: "key") }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("给快捷指令用的倒计时地址").font(.subheadline)
+                Text(timerURL(info)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Button { UIPasteboard.general.string = timerURL(info); toast = "已复制，粘到快捷指令「获取 URL 内容」里" } label: {
+                Label("复制倒计时地址", systemImage: "timer")
+            }
         } header: { Text("iPad 上打开这个地址") } footer: {
             Text("""
             iPad 设置：
@@ -330,6 +341,12 @@ struct BoardSettingsView: View {
             2. 设置 → 显示与亮度 → 自动锁定 →「永不」。
             3. 设置 → 通用 → 辅助功能 →「引导式访问」打开，在看板上连按三下电源键锁定在这个页面。
             只在家里 Wi-Fi 下能打开。口令防止家里别的设备乱点，换了口令要在 iPad 上重新打开新地址。
+
+            手机闹钟同步到看板倒计时（快捷指令）：
+            1.「查找闹钟」（已启用，按时间排序，获取 1 项）。
+            2.「格式化日期」：日期选上一步的闹钟时间，格式选「自定」填 HH:mm。
+            3.「获取 URL 内容」：粘贴「复制倒计时地址」复制的地址，在最后的 until= 后面插入上一步的「格式化的日期」。
+            运行后 iPad 就开始倒计时到闹钟那个时间（过了今天的就算明天）。地址里 name= 后面是标题，可以改；把 until=… 换成 stop=1 就是取消。只在家里 Wi-Fi 下能用，换了口令要重新复制。
             """)
         }
     }
