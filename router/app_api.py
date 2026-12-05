@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.2"
+VERSION = "8.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3329,6 +3329,8 @@ BOARD_DEFAULT = {
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
     "ipad_tts": False,                  # iPad 自动朗读推送(要先在 iPad 上点一下屏幕);跟小爱开没开无关
     "ipad_show": True,                  # iPad 上显示推送;跟小爱开没开无关
+    "ipad_show_vid": 0,                 # 绑了虚拟开关:显示推送跟着它开 / 关走(苹果家庭里也能控制)
+    "ipad_tts_vid": 0,                  # 绑了虚拟开关:朗读跟着它开 / 关走
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -3359,10 +3361,12 @@ def board_get(data):
     c = _board_cfg()
     virt = []
     try:
-        virt = [{"id": v.get("id"), "name": v.get("name"), "type": v.get("type")}
+        virt = [{"id": v.get("id"), "name": v.get("name"), "type": v.get("type"), "on": bool(v.get("on"))}
                 for v in (_board_virtual(force=True) or [])]
     except Exception:
         pass
+    c["ipad_show"] = _ipad_flag(c, "ipad_show")
+    c["ipad_tts"] = _ipad_flag(c, "ipad_tts")
     tk = c.get("caiyun_token") or ""
     c["caiyun_token"] = (tk[:4] + "…" + tk[-4:]) if len(tk) > 10 else ("已填" if tk else "")
     c["caiyun_set"] = bool(tk)
@@ -3451,6 +3455,20 @@ def _board_save(data):
         c["ipad_tts"] = bool(data["ipad_tts"])
     if "ipad_show" in data:
         c["ipad_show"] = bool(data["ipad_show"])
+    for k in ("ipad_show_vid", "ipad_tts_vid"):
+        if k in data:
+            c[k] = max(0, int(data[k] or 0))
+    for k in ("ipad_show", "ipad_tts"):
+        # App 里拨了这个开关:绑了虚拟开关就去拨虚拟开关(苹果家庭里跟着变),没绑就存起来
+        if k + "_set" in data:
+            on, vid = bool(data[k + "_set"]), int(c.get(k + "_vid") or 0)
+            if vid:
+                cur_v = next((v for v in (_board_virtual(force=True) or []) if v.get("id") == vid), None)
+                if cur_v is not None and bool(cur_v.get("on")) != on:
+                    presence_virtual_set({"id": vid, "on": on})
+                    _board_cache["virt_at"] = 0
+            else:
+                c[k] = on
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -3820,8 +3838,8 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
-    out["ipad_tts"] = bool(c.get("ipad_tts"))
-    out["ipad_show"] = c.get("ipad_show") is not False
+    out["ipad_tts"] = _ipad_flag(c, "ipad_tts")
+    out["ipad_show"] = _ipad_flag(c, "ipad_show")
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -3863,15 +3881,30 @@ def _board_data():
 _vt_last = {}
 
 
+def _ipad_flag(c, k):
+    """iPad 显示 / 朗读开关的实际状态:绑了虚拟开关就看虚拟开关,没绑(或虚拟开关删了)就看 App 里存的"""
+    vid = int(c.get(k + "_vid") or 0)
+    if vid:
+        for v in (_board_virtual() or []):
+            if v.get("id") == vid:
+                return bool(v.get("on"))
+    return bool(c.get(k, k == "ipad_show"))
+
+
 def _board_virtual_event(ev):
     """虚拟设备被打开(家庭 App、控制中心、Siri、快捷指令「控制家庭」都行)→ 相当于在 iPad 上点对应的倒计时按钮。
     触发后把它关回去,下次还能再点。"""
-    if ev.get("type") != "virtual_on":
+    if ev.get("type") not in ("virtual_on", "virtual_off"):
         return
     vid = int(ev.get("target") or 0)
     if not vid:
         return
     c = _board_cfg()
+    if vid in (int(c.get("ipad_show_vid") or 0), int(c.get("ipad_tts_vid") or 0)):
+        _board_cache["virt_at"] = 0         # 苹果家庭里拨了 iPad 的开关:让看板马上来取新状态
+        _board_bump_rev()
+    if ev.get("type") != "virtual_on":
+        return
     vids = c.get("timer_vids") or []
     ts, ns = c.get("timers") or [], c.get("timer_names") or []
     hit = None

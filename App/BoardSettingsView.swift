@@ -63,6 +63,8 @@ struct BoardCfg: Decodable {
     var timerSpeak: Bool?
     var ipadTts: Bool?
     var ipadShow: Bool?
+    var ipadShowVid: Int
+    var ipadTtsVid: Int
     var alarmMin: Int
     var timerNames: [String]
     var timerVids: [Int]
@@ -78,7 +80,7 @@ struct BoardCfg: Decodable {
     var qweatherHost: String
     var rainSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, ipadShow, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, ipadShow, ipadShowVid, ipadTtsVid, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -97,6 +99,8 @@ struct BoardCfg: Decodable {
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
         ipadTts = try? c.decode(Bool.self, forKey: .ipadTts)
         ipadShow = try? c.decode(Bool.self, forKey: .ipadShow)
+        ipadShowVid = Int(c.soft(Double.self, .ipadShowVid, 0))
+        ipadTtsVid = Int(c.soft(Double.self, .ipadTtsVid, 0))
         alarmMin = Int(c.soft(Double.self, .alarmMin, 10))
         timerNames = c.soft([String].self, .timerNames, [])
         timerVids = (c.soft([Double].self, .timerVids, [])).map { Int($0) }
@@ -241,6 +245,10 @@ struct BoardSettingsView: View {
     @State private var timerSpeak = true
     @State private var ipadTts = false
     @State private var ipadShow = true
+    @State private var showVid = 0
+    @State private var ttsVid = 0
+    @State private var loadedTts = false
+    @State private var loadedShow = true
     @State private var alarmMin = 10
     @State private var tvids = [0, 0, 0]
     @State private var tstop = 0
@@ -260,7 +268,7 @@ struct BoardSettingsView: View {
         a.append(tvids.map { String($0) }.joined(separator: ",") + "/\(tstop)")
         a.append(nba.joined(separator: ","))
         a.append("\(timerSpeak)")
-        a.append("tts\(ipadTts)\(ipadShow)")
+        a.append("tts\(ipadTts)\(ipadShow)\(showVid)/\(ttsVid)")
         a.append("\(alarmMin)")
         let sw: String = switches.sorted().map { String($0) }.joined(separator: ",")
         a.append(sw)
@@ -487,9 +495,20 @@ struct BoardSettingsView: View {
                 }
             } header: { Text("开关按钮") } footer: { Text("选几个虚拟开关放到看板上，点一下就开 / 关。最多 6 个。") }
             Section {
+                let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
                 Toggle("在 iPad 上显示推送", isOn: $ipadShow)
+                Picker("用虚拟开关控制", selection: $showVid) {
+                    Text("不用").tag(0)
+                    ForEach(vs, id: \.id) { Text($0.name).tag($0.id) }
+                    if showVid != 0, !vs.contains(where: { $0.id == showVid }) { Text("已删除的设备").tag(showVid) }
+                }.font(.subheadline)
                 Toggle("iPad 自动朗读推送", isOn: $ipadTts)
-            } header: { Text("iPad 推送") } footer: { Text("这两个开关只管 iPad，跟小爱音箱开没开无关：小爱的播报总开关关了，推送照样显示在 iPad「最近推送」卡片上（标「小爱没念」），朗读开着 iPad 照样念。\n朗读用 iPad 自带的普通话声音。iOS 规定网页打开后要先有人在屏幕上点一下才能出声：卡片上出现「🔇 点一下屏幕，开启 iPad 朗读」时随便点一下就行，之后一直自动念，直到 iPad 重启或看板更新。卡片上的「念」可以把正在显示的那条再念一遍。iPad 的音量和侧边静音开关会影响朗读。") }
+                Picker("用虚拟开关控制", selection: $ttsVid) {
+                    Text("不用").tag(0)
+                    ForEach(vs, id: \.id) { Text($0.name).tag($0.id) }
+                    if ttsVid != 0, !vs.contains(where: { $0.id == ttsVid }) { Text("已删除的设备").tag(ttsVid) }
+                }.font(.subheadline)
+            } header: { Text("iPad 推送") } footer: { Text("这两个开关只管 iPad，跟小爱音箱开没开无关：小爱的播报总开关关了，推送照样显示在 iPad「最近推送」卡片上（标「小爱没念」），朗读开着 iPad 照样念。\n用虚拟开关控制：先在「在家 → 进阶 → 虚拟设备」里建两个开关（比如「iPad 显示推送」「iPad 朗读」），在这里选上。之后它们的开 / 关就是 iPad 的显示 / 朗读，在苹果「家庭」App、控制中心、Siri、自动化里都能拨；这里拨开关也会同步拨那个虚拟开关。\n朗读用 iPad 自带的普通话声音。iOS 规定网页打开后要先有人在屏幕上点一下才能出声：卡片上出现「🔇 点一下屏幕，开启 iPad 朗读」时随便点一下就行，之后一直自动念，直到 iPad 重启或看板更新。卡片上的「念」可以把正在显示的那条再念一遍。iPad 的音量和侧边静音开关会影响朗读。") }
         }
     }
 
@@ -681,6 +700,8 @@ struct BoardSettingsView: View {
             timerSpeak = c.timerSpeak ?? true
             ipadTts = c.ipadTts ?? false
             ipadShow = c.ipadShow ?? true
+            loadedTts = ipadTts; loadedShow = ipadShow
+            showVid = c.ipadShowVid; ttsVid = c.ipadTtsVid
             alarmMin = c.alarmMin
             switches = Set(c.switches)
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
@@ -704,8 +725,8 @@ struct BoardSettingsView: View {
             "city": city, "lat": lat, "lon": lon,
             "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
             "timer_speak": timerSpeak,
-            "ipad_tts": ipadTts,
-            "ipad_show": ipadShow,
+            "ipad_show_vid": showVid,
+            "ipad_tts_vid": ttsVid,
             "alarm_min": alarmMin,
             "timers": tms.filter { $0 > 0 },
             "timer_names": zip(tms, tnames).filter { $0.0 > 0 }.map { $0.1.trimmingCharacters(in: .whitespaces) },
@@ -716,10 +737,14 @@ struct BoardSettingsView: View {
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
         ]
         if message != savedMessage { d["message"] = message }
+        // 只有在 App 里真拨了才发；绑了虚拟开关时路由器会去拨虚拟开关，免得改别的设置时把苹果家庭里拨的状态盖掉
+        if ipadTts != loadedTts { d["ipad_tts_set"] = ipadTts }
+        if ipadShow != loadedShow { d["ipad_show_set"] = ipadShow }
         for (k, v) in extra { d[k] = v }
         do {
             let r = try await api.get("board.save", d, as: BoardSaveResp.self)
             lastSaved = snap
+            loadedTts = ipadTts; loadedShow = ipadShow
             savedMessage = (d["message"] as? String) ?? savedMessage
             if !quiet || !extra.isEmpty {
                 toast = r.msg
