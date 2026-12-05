@@ -63,6 +63,8 @@ struct BoardCfg: Decodable {
     var timerSpeak: Bool?
     var alarmMin: Int
     var timerNames: [String]
+    var timerVids: [Int]
+    var timerStopVid: Int
     var switches: [Int]
     var night: BoardNight
     var nbaTeams: [String]
@@ -74,7 +76,7 @@ struct BoardCfg: Decodable {
     var qweatherHost: String
     var rainSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -93,6 +95,8 @@ struct BoardCfg: Decodable {
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
         alarmMin = Int(c.soft(Double.self, .alarmMin, 10))
         timerNames = c.soft([String].self, .timerNames, [])
+        timerVids = (c.soft([Double].self, .timerVids, [])).map { Int($0) }
+        timerStopVid = Int(c.soft(Double.self, .timerStopVid, 0))
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
@@ -232,6 +236,8 @@ struct BoardSettingsView: View {
     @State private var newSay = ""
     @State private var timerSpeak = true
     @State private var alarmMin = 10
+    @State private var tvids = [0, 0, 0]
+    @State private var tstop = 0
     @State private var savedMessage = ""
     @State private var ready = false
     @State private var lastSaved = ""
@@ -245,6 +251,7 @@ struct BoardSettingsView: View {
         let tm: String = tms.map { String($0) }.joined(separator: ",")
         a.append(tm)
         a.append(tnames.joined(separator: "|"))
+        a.append(tvids.map { String($0) }.joined(separator: ",") + "/\(tstop)")
         a.append(nba.joined(separator: ","))
         a.append("\(timerSpeak)")
         a.append("\(alarmMin)")
@@ -424,14 +431,20 @@ struct BoardSettingsView: View {
     private func buttonsSection(_ info: BoardInfo) -> some View {
         Group {
             Section {
+                let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
                 ForEach(0..<3, id: \.self) { k in
-                    DurationRow(index: k + 1, name: $tnames[k], minutes: $tms[k])
+                    DurationRow(index: k + 1, name: $tnames[k], minutes: $tms[k], vid: $tvids[k], virtual: vs)
+                }
+                Picker("取消倒计时", selection: $tstop) {
+                    Text("不用").tag(0)
+                    ForEach(vs, id: \.id) { Text($0.name).tag($0.id) }
+                    if tstop != 0, !vs.contains(where: { $0.id == tstop }) { Text("已删除的设备").tag(tstop) }
                 }
                 Toggle("时间到了让小爱也说一声", isOn: $timerSpeak)
                 Picker("到点后全屏闪烁", selection: $alarmMin) {
                     ForEach([1, 3, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
                 }
-            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。填了标题（如「测血糖」），按钮上还是只显示时间，开始倒计时后卡片中间才显示标题，到点也说「测血糖时间到了」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。时间到了全屏闪烁，闪够设定的时间自动回到正常页面，倒计时卡片上留一个「未确认」，点「知道了」才消掉。\n手机快捷指令：在快捷指令 App 里搜「路由管家」，用「看板倒计时」动作选按钮 1～3，运行就相当于在 iPad 上点了那个按钮（也能选「取消倒计时」）；「看板倒计时（自定义时长）」可以填任意分钟和标题。在家在外面都能用。") }
+            } header: { Text("倒计时按钮") } footer: { Text("看板上的倒计时按钮按这里设的时间显示，比如设成 2 小时 1 分钟，看板上就是「2 小时 1 分钟」。填了标题（如「测血糖」），按钮上还是只显示时间，开始倒计时后卡片中间才显示标题，到点也说「测血糖时间到了」。设成 0 就不显示这个按钮。看板右上角还有「其它时间…」可以现场选。时间到了全屏闪烁，闪够设定的时间自动回到正常页面，倒计时卡片上留一个「未确认」，点「知道了」才消掉。\n虚拟设备触发：每个按钮可以选一个虚拟开关（在「在家 → 进阶 → 虚拟设备」里建，类型选开关、插座或灯）。家里任何人在「家庭」App、控制中心、Siri 或快捷指令「控制家庭」里把它打开，就等于点了 iPad 上这个按钮；2 秒后它会自动关回去，下次还能再点。「取消倒计时」也可以选一个，打开它就取消正在走的倒计时。不用装路由管家。") }
 
             Section {
                 let vs = (info.virtual ?? []).filter { ($0.type ?? 0) <= 2 }
@@ -629,6 +642,8 @@ struct BoardSettingsView: View {
             says = c.says
             tms = (c.timers + [0, 0, 0]).prefix(3).map { $0 }
             tnames = (c.timerNames + ["", "", ""]).prefix(3).map { $0 }
+            tvids = (c.timerVids + [0, 0, 0]).prefix(3).map { $0 }
+            tstop = c.timerStopVid
             nba = c.nbaTeams
             timerSpeak = c.timerSpeak ?? true
             alarmMin = c.alarmMin
@@ -657,6 +672,8 @@ struct BoardSettingsView: View {
             "alarm_min": alarmMin,
             "timers": tms.filter { $0 > 0 },
             "timer_names": zip(tms, tnames).filter { $0.0 > 0 }.map { $0.1.trimmingCharacters(in: .whitespaces) },
+            "timer_vids": zip(tms, tvids).filter { $0.0 > 0 }.map { $0.1 },
+            "timer_stop_vid": tstop,
             "nba_teams": nba,
             "switches": Array(switches),
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
@@ -684,6 +701,8 @@ private struct DurationRow: View {
     let index: Int
     @Binding var name: String
     @Binding var minutes: Int
+    @Binding var vid: Int
+    let virtual: [BoardInfo.V]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -703,6 +722,14 @@ private struct DurationRow: View {
                     ForEach(0..<60, id: \.self) { Text("\($0) 分钟").tag($0) }
                 }
                 .labelsHidden().pickerStyle(.menu)
+            }
+            if minutes > 0 {
+                Picker("虚拟设备触发", selection: $vid) {
+                    Text("不用").tag(0)
+                    ForEach(virtual, id: \.id) { Text($0.name).tag($0.id) }
+                    if vid != 0, !virtual.contains(where: { $0.id == vid }) { Text("已删除的设备").tag(vid) }
+                }
+                .font(.subheadline)
             }
         }
         .padding(.vertical, 2)

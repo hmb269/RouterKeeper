@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.6"
+VERSION = "7.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2082,6 +2082,10 @@ def _run_event_rule(r, ev):
 
 def _dispatch_event(ev):
     now = datetime.now()
+    try:
+        _board_virtual_event(ev)
+    except Exception as e:
+        log(f"[看板] 虚拟设备触发倒计时出错: {e}")
     _ev_stat["last"] = f"{now:%m-%d %H:%M:%S} {ev.get('desc', ev['type'])}"
     for r in _rules():
         if r.get("trigger") != "event" or not r.get("enabled", True):
@@ -3318,6 +3322,8 @@ BOARD_DEFAULT = {
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
+    "timer_vids": [],                   # 倒计时按钮对应的虚拟设备 id(0=不用),打开它就等于点了这个按钮
+    "timer_stop_vid": 0,                # 打开这个虚拟设备 = 取消倒计时
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
@@ -3433,6 +3439,10 @@ def _board_save(data):
         c["timers"] = [max(1, min(1440, int(t))) for t in data["timers"] if int(t) > 0][:3]   # 按 App 里的顺序,可以重复
     if isinstance(data.get("timer_names"), list):
         c["timer_names"] = [str(x or "").strip()[:8] for x in data["timer_names"]][:3]
+    if isinstance(data.get("timer_vids"), list):
+        c["timer_vids"] = [max(0, int(x or 0)) for x in data["timer_vids"]][:3]
+    if "timer_stop_vid" in data:
+        c["timer_stop_vid"] = max(0, int(data["timer_stop_vid"] or 0))
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
     if "alarm_min" in data:
@@ -3840,6 +3850,50 @@ def _board_data():
                 sw.append({"id": i, "name": v.get("name"), "type": v.get("type"), "on": bool(v.get("on"))})
     out["switches"] = sw
     return out
+
+
+_vt_last = {}
+
+
+def _board_virtual_event(ev):
+    """虚拟设备被打开(家庭 App、控制中心、Siri、快捷指令「控制家庭」都行)→ 相当于在 iPad 上点对应的倒计时按钮。
+    触发后把它关回去,下次还能再点。"""
+    if ev.get("type") != "virtual_on":
+        return
+    vid = int(ev.get("target") or 0)
+    if not vid:
+        return
+    c = _board_cfg()
+    vids = c.get("timer_vids") or []
+    ts, ns = c.get("timers") or [], c.get("timer_names") or []
+    hit = None
+    for i, v in enumerate(vids):
+        if v == vid and i < len(ts):
+            hit = i
+            break
+    stop = hit is None and vid == int(c.get("timer_stop_vid") or 0)
+    if hit is None and not stop:
+        return
+    if time.time() - _vt_last.get(vid, 0) < 3:
+        return
+    _vt_last[vid] = time.time()
+    try:
+        if stop:
+            r = _board_act({"act": "timer_stop"})
+        else:
+            r = _board_act({"act": "timer_start", "min": ts[hit], "name": ns[hit] if hit < len(ns) else ""})
+        log(f"[看板] {ev.get('desc') or vid} → {r.get('msg')}")
+    except Exception as e:
+        log(f"[看板] 虚拟设备 {vid} 触发倒计时失败: {e}")
+
+    def _off():
+        time.sleep(2)
+        try:
+            presence_virtual_set({"id": vid, "on": False})
+            _board_cache["virt_at"] = 0
+        except Exception as e:
+            log(f"[看板] 把虚拟设备 {vid} 关回去失败: {e}")
+    threading.Thread(target=_off, daemon=True).start()
 
 
 def board_timer(data):
