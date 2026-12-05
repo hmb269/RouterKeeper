@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.9"
+VERSION = "8.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3327,6 +3327,7 @@ BOARD_DEFAULT = {
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
+    "ipad_tts": False,                  # iPad 自动朗读小爱推送(要先在 iPad 上点一下屏幕)
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -3445,6 +3446,8 @@ def _board_save(data):
         c["timer_stop_vid"] = max(0, int(data["timer_stop_vid"] or 0))
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if "ipad_tts" in data:
+        c["ipad_tts"] = bool(data["ipad_tts"])
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -3814,6 +3817,7 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
+    out["ipad_tts"] = bool(c.get("ipad_tts"))
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -4555,6 +4559,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 #sx .sh i{font-style:normal;color:var(--fg3);margin-left:8px}
 .sb{display:inline-block;padding:6px 12px;margin:-6px 0 -6px 6px;border:1px solid var(--line);border-radius:99px;color:var(--fg);font-size:13px;letter-spacing:.04em;cursor:pointer}
 .sb.off{opacity:.3}
+.mute{display:block;margin:2px 0 6px;padding:5px 10px;border-radius:10px;background:rgba(255,255,255,.08);color:var(--warn);font-size:13px;text-align:center}
 #sx .st{font-size:19px;line-height:1.5;color:var(--fg);margin-top:4px;padding-bottom:6px;white-space:pre-line;word-wrap:break-word}
 .si{padding:6px 0;border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .si .sh+.st{margin-left:10px}
@@ -4721,6 +4726,18 @@ function renderCooker(){
   $("cooker").innerHTML='<div class="th"><span>'+esc(C.name||"电饭锅")+'</span><span><i class="dot'+(C.online===false?" off":"")+'"></i>'+(C.online===false?"离线":"在线")+'</span></div><div class="ckm">'+pot(st)+'<div><div class="cks" style="color:'+(st==="miss"?"var(--warn)":(st==="cook"||st==="warm"?"var(--acc)":"var(--fg)"))+'">'+esc(big)+'</div><div class="ckd">'+sub+'</div></div></div>'+(mh?'<div class="meals">'+mh+'</div>':"")+((C.today&&C.today.length)?'<div class="ckf">今天煮过　'+C.today.join(" · ")+'</div>':'<div class="ckf">今天还没煮过</div>');
 }
 var sayKey="",sayI=0,sayT=null;
+// ---- iPad 朗读:iOS 规定网页打开后要先有人点一下屏幕才能出声,点过一次以后新推送就自动念 ----
+var ttsHas=!!(window.speechSynthesis&&window.SpeechSynthesisUtterance),ttsOk=false,ttsLast=null,ttsVoice=null;
+function ttsPick(){if(!ttsHas||ttsVoice)return;var V=speechSynthesis.getVoices()||[],i;for(i=0;i<V.length;i++){if(/^zh[-_]CN/i.test(V[i].lang)){ttsVoice=V[i];return}}for(i=0;i<V.length;i++){if(/^zh/i.test(V[i].lang)){ttsVoice=V[i];return}}}
+function ttsUnlock(){if(!ttsHas||ttsOk)return;try{var u=new SpeechSynthesisUtterance("。");u.volume=0;u.lang="zh-CN";speechSynthesis.speak(u);ttsOk=true}catch(e){}ttsMute()}
+function ttsMute(){var m=$("tmu");if(!m)return;m.innerHTML=(D&&D.ipad_tts&&ttsHas&&!ttsOk)?'<div class="mute">🔇 点一下屏幕，开启 iPad 朗读</div>':''}
+function ttsSay(t,now){if(!ttsHas||!t)return;ttsPick();try{if(now)speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(String(t).slice(0,300));u.lang="zh-CN";if(ttsVoice)u.voice=ttsVoice;u.rate=1;u.volume=1;speechSynthesis.speak(u)}catch(e){}}
+// 新推送:页面刚打开时只记下最新一条的时间,不念旧的;之后比它新的按时间顺序念
+function ttsCheck(){var L=saidList(),mx=0,i,nw=[];for(i=0;i<L.length;i++)if((L[i].t||0)>mx)mx=L[i].t||0;
+  if(ttsLast===null){ttsLast=mx;return}
+  if(mx<=ttsLast)return;for(i=L.length-1;i>=0;i--)if((L[i].t||0)>ttsLast)nw.push(L[i]);ttsLast=mx;
+  if(!(D&&D.ipad_tts)||!ttsOk)return;for(i=0;i<nw.length;i++)ttsSay(sayClean(nw[i].text))}
+if(ttsHas){ttsPick();try{speechSynthesis.onvoiceschanged=ttsPick}catch(e){}}
 function saidList(){var L=D&&D.said||[];return L instanceof Array?L:[L]}
 function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?(\s*星期.)?\s*/,"").replace(/\n{2,}/g,"\n")}
 // 默认显示最新一条；「上一条」往前翻，「最新」跳回来，翻旧的 1 分钟没动也自动跳回最新。
@@ -4730,7 +4747,7 @@ function sayShow(){
   sx.style.webkitTransition=sx.style.transition="none";sx.style.webkitTransform=sx.style.transform="translateY(0)";
   if(!L.length){sx.innerHTML='<div class="px">小爱音箱播报的内容会显示在这里</div>';$("sn").innerHTML="";return}
   if(sayI>=L.length)sayI=L.length-1;if(sayI<0)sayI=0;var P=L[sayI];
-  $("sn").innerHTML='<span class="sb'+(sayI>=L.length-1?" off":"")+'" data-sp="prev">‹ 上一条</span><span class="sb'+(sayI?"":" off")+'" data-sp="new">最新</span>';
+  $("sn").innerHTML=(ttsHas?'<span class="sb" data-sp="read">念</span>':'')+'<span class="sb'+(sayI>=L.length-1?" off":"")+'" data-sp="prev">‹ 上一条</span><span class="sb'+(sayI?"":" off")+'" data-sp="new">最新</span>';
   sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+esc(sayClean(P.text))+'</div>';
   var st=$("sst"),fs=19;st.style.fontSize=fs+"px";
   while(fs>14&&sx.offsetHeight>box.clientHeight){fs--;st.style.fontSize=fs+"px"}
@@ -4742,7 +4759,7 @@ function sayShow(){
   if(sayI){clearTimeout(sayBack);sayBack=setTimeout(function(){sayI=0;sayShow()},60000)}
 }
 var sayBack=null,swKey=null;
-function sayGo(d){var L=saidList();if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
+function sayGo(d){var L=saidList();if(d==="read"){var P=L[sayI];if(P)ttsSay(sayClean(P.text),1);return}if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
@@ -4765,10 +4782,11 @@ function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚�
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
   var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';  var h="";
+  if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div id="tmu"></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';  var h="";
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
   var swk=h!==swKey;if(swk){swKey=h;$("swb").innerHTML=h}
-  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow()}else if(swk)sayShow()
+  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow();ttsCheck()}else if(swk)sayShow()
+  ttsMute()
 
   var t=$("tmr");
   var TD=D.timer&&acked!==D.timer.end&&now()>=D.timer.end*1000?D.timer:null;
@@ -4829,6 +4847,7 @@ document.addEventListener("touchstart",function(e){var p=e.touches[0];tS={x:p.cl
 document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTouches[0],ok=Math.abs(p.clientX-tS.x)<14&&Math.abs(p.clientY-tS.y)<14;tS=null;if(!ok)return;lastTouch=Date.now();if(tap(e.target))e.preventDefault()},false);
 document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
 function tap(t0){
+  ttsUnlock();
   wakeUntil=Date.now()+30000;night(new Date());
   var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;

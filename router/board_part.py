@@ -40,6 +40,7 @@ BOARD_DEFAULT = {
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
+    "ipad_tts": False,                  # iPad 自动朗读小爱推送(要先在 iPad 上点一下屏幕)
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -158,6 +159,8 @@ def _board_save(data):
         c["timer_stop_vid"] = max(0, int(data["timer_stop_vid"] or 0))
     if "timer_speak" in data:
         c["timer_speak"] = bool(data["timer_speak"])
+    if "ipad_tts" in data:
+        c["ipad_tts"] = bool(data["ipad_tts"])
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -527,6 +530,7 @@ def _board_data():
     out["message_at"] = c.get("message_at") or 0
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
+    out["ipad_tts"] = bool(c.get("ipad_tts"))
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
