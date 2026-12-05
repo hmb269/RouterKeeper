@@ -559,6 +559,27 @@ def _board_data():
     return out
 
 
+def board_timer(data):
+    """快捷指令/远程用:相当于在 iPad 上点倒计时按钮。
+    {"button": 1~3} 按 App 里设好的按钮;{"min": 分钟, "name": 标题} 自定义;{"stop": true} 取消"""
+    if data.get("stop"):
+        return _board_act({"act": "timer_stop"})
+    if data.get("button") not in (None, "", 0):
+        try:
+            i = int(data["button"]) - 1
+        except Exception:
+            raise ApiError("按钮号不对，填 1、2 或 3")
+        c = _board_cfg()
+        ts, ns = c.get("timers") or [], c.get("timer_names") or []
+        if i < 0 or i >= len(ts):
+            raise ApiError(f"看板上没有按钮 {i + 1}（现在只有 {len(ts)} 个）")
+        return _board_act({"act": "timer_start", "min": ts[i], "name": ns[i] if i < len(ns) else ""})
+    m = int(data.get("min") or 0)
+    if m <= 0:
+        raise ApiError("要给按钮号或者分钟数")
+    return _board_act({"act": "timer_start", "min": m, "name": data.get("name") or ""})
+
+
 def _board_act(body):
     act = str(body.get("act") or "")
     if act == "say":
