@@ -907,7 +907,7 @@ except Exception:
 
 
 _SAID_TEXT_KEYS = ("text", "msg", "message", "content", "tts", "words", "body", "say")
-_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title", "app")
+_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title")
 
 
 def _said_text(fn, a, kw):
@@ -918,7 +918,9 @@ def _said_text(fn, a, kw):
         fn = fn._rk_orig
     try:
         import inspect
-        args = dict(inspect.signature(fn).bind_partial(*a, **kw).arguments)
+        ba = inspect.signature(fn).bind_partial(*a, **kw)
+        ba.apply_defaults()                            # app 没传时用默认值(speak.py 默认 sms,跟小爱念法一致)
+        args = dict(ba.arguments)
         for k, v in list(args.items()):              # **kwargs 展开
             if isinstance(v, dict) and k not in _SAID_TEXT_KEYS:
                 for k2, v2 in v.items():
@@ -948,11 +950,13 @@ def _said_text(fn, a, kw):
         if strs:
             text = max(strs, key=len)
             if not frm:
-                frm = next((x for x in strs if x != text and len(x) <= 12), "")
-    return text, frm
+                frm = next((x for x in strs if x != text and len(x) <= 12 and x.lower() not in ("sms", "wechat")), "")
+    app = args.get("app")
+    app = app.strip().lower() if isinstance(app, str) else ""
+    return text, frm, app[:12]
 
 
-def _said_record(text, frm="", spk=True):
+def _said_record(text, frm="", spk=True, app=""):
     """记一条推送给看板用。spk=False 表示小爱没念(总开关关着),iPad 照样显示 / 朗读。"""
     text = str(text or "").strip()
     if not text:
@@ -965,6 +969,8 @@ def _said_record(text, frm="", spk=True):
             it = {"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]}
             if not spk:
                 it["spk"] = False
+            if app:
+                it["app"] = app
             lst.append(it)
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
@@ -982,8 +988,8 @@ def _said_patch(sp):
             if voice:
                 _said_record("（一段语音喊话）", "", spk)
             else:
-                t, f = _said_text(fn, a, kw)
-                _said_record(t, f, spk)
+                t, f, ap = _said_text(fn, a, kw)
+                _said_record(t, f, spk, ap)
             return r
         inner._rk_orig = fn
         return inner

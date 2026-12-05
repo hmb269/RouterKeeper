@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.3"
+VERSION = "8.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4194,7 +4194,7 @@ except Exception:
 
 
 _SAID_TEXT_KEYS = ("text", "msg", "message", "content", "tts", "words", "body", "say")
-_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title", "app")
+_SAID_FROM_KEYS = ("from", "sender", "source", "frm", "who", "name", "title")
 
 
 def _said_text(fn, a, kw):
@@ -4205,7 +4205,9 @@ def _said_text(fn, a, kw):
         fn = fn._rk_orig
     try:
         import inspect
-        args = dict(inspect.signature(fn).bind_partial(*a, **kw).arguments)
+        ba = inspect.signature(fn).bind_partial(*a, **kw)
+        ba.apply_defaults()                            # app 没传时用默认值(speak.py 默认 sms,跟小爱念法一致)
+        args = dict(ba.arguments)
         for k, v in list(args.items()):              # **kwargs 展开
             if isinstance(v, dict) and k not in _SAID_TEXT_KEYS:
                 for k2, v2 in v.items():
@@ -4235,11 +4237,13 @@ def _said_text(fn, a, kw):
         if strs:
             text = max(strs, key=len)
             if not frm:
-                frm = next((x for x in strs if x != text and len(x) <= 12), "")
-    return text, frm
+                frm = next((x for x in strs if x != text and len(x) <= 12 and x.lower() not in ("sms", "wechat")), "")
+    app = args.get("app")
+    app = app.strip().lower() if isinstance(app, str) else ""
+    return text, frm, app[:12]
 
 
-def _said_record(text, frm="", spk=True):
+def _said_record(text, frm="", spk=True, app=""):
     """记一条推送给看板用。spk=False 表示小爱没念(总开关关着),iPad 照样显示 / 朗读。"""
     text = str(text or "").strip()
     if not text:
@@ -4252,6 +4256,8 @@ def _said_record(text, frm="", spk=True):
             it = {"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]}
             if not spk:
                 it["spk"] = False
+            if app:
+                it["app"] = app
             lst.append(it)
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
@@ -4269,8 +4275,8 @@ def _said_patch(sp):
             if voice:
                 _said_record("（一段语音喊话）", "", spk)
             else:
-                t, f = _said_text(fn, a, kw)
-                _said_record(t, f, spk)
+                t, f, ap = _said_text(fn, a, kw)
+                _said_record(t, f, spk, ap)
             return r
         inner._rk_orig = fn
         return inner
@@ -4787,10 +4793,15 @@ function ttsSay(t,now){if(!ttsHas||!t)return;try{
   if(now&&(speechSynthesis.speaking||speechSynthesis.pending)){speechSynthesis.cancel();setTimeout(function(){ttsGo(t,1)},250)}
   else ttsGo(t,now)}catch(e){ttsMsg("iPad 朗读出错："+esc(String(e)),8000)}}
 // 新推送:页面刚打开时只记下最新一条的时间,不念旧的;之后比它新的按时间顺序念
+// 念的内容跟小爱一样:「张三发来微信：内容」;日期时间、星期、[链接]、表情、网址都不念
+function ttsText(P){var t=String(P.text||"").replace(/\d{4}\s*[-\/.年]\s*\d{1,2}\s*[-\/.月]\s*\d{1,2}\s*日?(\s*\d{1,2}[:：]\d{2}([:：]\d{2})?)?/g," ")
+  .replace(/(^|\s)\d{1,2}[:：]\d{2}[:：]\d{2}(?=\s|$)/g," ").replace(/(星期|周)[一二三四五六日天]/g," ").replace(/\s+/g," ").replace(/^[\s，,。:：]+/,"").trim();
+  var f=String(P.from||"").trim();if(!f||f==="家庭看板")return t;
+  if(P.app==="wechat")return f+"发来微信："+t;if(P.app==="sms")return f+"发来短信："+t;return f+"："+t}
 function ttsCheck(){var L=saidList(),mx=0,i,nw=[];for(i=0;i<L.length;i++)if((L[i].t||0)>mx)mx=L[i].t||0;
   if(ttsLast===null){ttsLast=mx;return}
   if(mx<=ttsLast)return;for(i=L.length-1;i>=0;i--)if((L[i].t||0)>ttsLast)nw.push(L[i]);ttsLast=mx;
-  if(!(D&&D.ipad_tts)||!ttsOk)return;for(i=0;i<nw.length;i++)ttsSay(sayClean(nw[i].text))}
+  if(!(D&&D.ipad_tts)||!ttsOk)return;for(i=0;i<nw.length;i++)ttsSay(ttsText(nw[i]))}
 if(ttsHas){ttsPick();try{speechSynthesis.onvoiceschanged=ttsPick}catch(e){}}
 function saidList(){var L=D&&D.said||[];return L instanceof Array?L:[L]}
 function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?(\s*星期.)?\s*/,"").replace(/\n{2,}/g,"\n")}
@@ -4814,7 +4825,7 @@ function sayShow(){
   if(sayI){clearTimeout(sayBack);sayBack=setTimeout(function(){sayI=0;sayShow()},60000)}
 }
 var sayBack=null,swKey=null;
-function sayGo(d){var L=saidList();if(d==="read"){var P=L[sayI];if(P)ttsSay(sayClean(P.text),1);return}if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
+function sayGo(d){var L=saidList();if(d==="read"){var P=L[sayI];if(P)ttsSay(ttsText(P),1);return}if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
@@ -5476,8 +5487,8 @@ def _speak_patch(sp):
                     if what == "这段喊话":
                         _said_record("（一段语音喊话）", "", False)
                     else:
-                        _t, _f = _said_text(fn, a, kw)
-                        _said_record(_t, _f, False)
+                        _t, _f, _ap = _said_text(fn, a, kw)
+                        _said_record(_t, _f, False, _ap)
                 except Exception:
                     pass
                 return {"ok": True, "muted": True, "msg": f"音箱总开关关着,{what}没念"}

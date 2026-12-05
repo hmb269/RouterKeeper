@@ -310,10 +310,15 @@ function ttsSay(t,now){if(!ttsHas||!t)return;try{
   if(now&&(speechSynthesis.speaking||speechSynthesis.pending)){speechSynthesis.cancel();setTimeout(function(){ttsGo(t,1)},250)}
   else ttsGo(t,now)}catch(e){ttsMsg("iPad 朗读出错："+esc(String(e)),8000)}}
 // 新推送:页面刚打开时只记下最新一条的时间,不念旧的;之后比它新的按时间顺序念
+// 念的内容跟小爱一样:「张三发来微信：内容」;日期时间、星期、[链接]、表情、网址都不念
+function ttsText(P){var t=String(P.text||"").replace(/\d{4}\s*[-\/.年]\s*\d{1,2}\s*[-\/.月]\s*\d{1,2}\s*日?(\s*\d{1,2}[:：]\d{2}([:：]\d{2})?)?/g," ")
+  .replace(/(^|\s)\d{1,2}[:：]\d{2}[:：]\d{2}(?=\s|$)/g," ").replace(/(星期|周)[一二三四五六日天]/g," ").replace(/\s+/g," ").replace(/^[\s，,。:：]+/,"").trim();
+  var f=String(P.from||"").trim();if(!f||f==="家庭看板")return t;
+  if(P.app==="wechat")return f+"发来微信："+t;if(P.app==="sms")return f+"发来短信："+t;return f+"："+t}
 function ttsCheck(){var L=saidList(),mx=0,i,nw=[];for(i=0;i<L.length;i++)if((L[i].t||0)>mx)mx=L[i].t||0;
   if(ttsLast===null){ttsLast=mx;return}
   if(mx<=ttsLast)return;for(i=L.length-1;i>=0;i--)if((L[i].t||0)>ttsLast)nw.push(L[i]);ttsLast=mx;
-  if(!(D&&D.ipad_tts)||!ttsOk)return;for(i=0;i<nw.length;i++)ttsSay(sayClean(nw[i].text))}
+  if(!(D&&D.ipad_tts)||!ttsOk)return;for(i=0;i<nw.length;i++)ttsSay(ttsText(nw[i]))}
 if(ttsHas){ttsPick();try{speechSynthesis.onvoiceschanged=ttsPick}catch(e){}}
 function saidList(){var L=D&&D.said||[];return L instanceof Array?L:[L]}
 function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?(\s*星期.)?\s*/,"").replace(/\n{2,}/g,"\n")}
@@ -337,7 +342,7 @@ function sayShow(){
   if(sayI){clearTimeout(sayBack);sayBack=setTimeout(function(){sayI=0;sayShow()},60000)}
 }
 var sayBack=null,swKey=null;
-function sayGo(d){var L=saidList();if(d==="read"){var P=L[sayI];if(P)ttsSay(sayClean(P.text),1);return}if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
+function sayGo(d){var L=saidList();if(d==="read"){var P=L[sayI];if(P)ttsSay(ttsText(P),1);return}if(d==="new")sayI=0;else if(sayI<L.length-1)sayI++;else return;sayShow()}
 var nbaKey="";
 function renderNBA(){
   var N=D.nba||{},k=JSON.stringify(N);if(k===nbaKey)return;nbaKey=k;
