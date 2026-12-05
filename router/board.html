@@ -48,7 +48,12 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .wtext span{display:block;font-size:17px;color:var(--fg2);margin-top:8px}
 .wtext em{display:block;font-style:normal;font-size:16px;line-height:1.4;color:var(--fg2);margin-top:8px}
 .wtext em.soon{color:var(--acc)}
+.rbar{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:end;-webkit-align-items:flex-end;align-items:flex-end;height:18px;margin-top:6px;border-bottom:1px solid rgba(255,255,255,.18)}
+.rbar i{-webkit-box-flex:1;-webkit-flex:1;flex:1;margin-right:2px;background:var(--acc);opacity:.85;border-radius:2px 2px 0 0;min-height:1px}
+.rbar i.z{background:rgba(255,255,255,.14);opacity:1}
+.rlab{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-pack:justify;-webkit-justify-content:space-between;justify-content:space-between;font-size:11px;line-height:1.2;color:var(--fg3);margin-top:2px}
 .days{margin-top:auto}
+.days.tight .day{padding:8px 0}
 .day{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
 .day svg{width:32px;height:32px;margin:0 14px 0 2px;-webkit-flex:none;flex:none}
 .day .dn{width:54px;font-size:18px;color:var(--fg2)}
@@ -197,6 +202,7 @@ var WK=["星期日","星期一","星期二","星期三","星期四","星期五",
 var THEMES={midnight:["午夜蓝","#060a18","#152448","#8fb4ff"],obsidian:["曜石金","#050505","#1c1a17","#d9b65d"],aurora:["极光","#03100f","#0d2a33","#5ee6c1"],dusk:["暮色","#140a16","#3a1d36","#ffb38a"],forest:["深林","#04110b","#113022","#a6e3b8"],ember:["炭火","#120806","#33140c","#ff8a5c"],mist:["晨雾","#eef1f6","#d9e0ea","#2f5bea"]};
 function $(i){return document.getElementById(i)}
 function pad(n){return(n<10?"0":"")+n}
+function rainBar(a){if(!a||!a.length)return '';var h='',i,v,p;for(i=0;i<a.length;i++){v=+a[i]||0;p=v>0?Math.max(12,Math.min(100,Math.round(Math.sqrt(v/1.5)*100))):4;h+='<i'+(v>0?'':' class="z"')+' style="height:'+p+'%"></i>'}return '<div class="rbar">'+h+'</div><div class="rlab"><span>现在</span><span>1小时</span><span>2小时</span></div>'}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function rgb(h){h=h.replace("#","");return[parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)]}
 function rgba(h,a){var c=rgb(h);return"rgba("+c[0]+","+c[1]+","+c[2]+","+a+")"}
@@ -262,9 +268,9 @@ function render(){
   var W=D.weather;
   if(W){
     var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
-    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+'</div>';
+    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+rainBar(W.rain_bar)+'</div>';
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day"><div class="dn">'+d.name+'</div>'+icon(d.icon,"var(--fg2)")+'<div class="dx'+(d.rain>=30?' r">降雨 '+d.rain+'%':'">'+esc(d.text))+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div></div>'}
-    $("days").innerHTML=h;
+    $("days").innerHTML=h;$("days").className="days"+(W.rain_bar&&W.rain_bar.length?" tight":"");
   }else{$("weather").innerHTML='<div class="wtext" style="margin-top:34px">天气获取中…</div>';$("days").innerHTML=""}
   renderNBA();renderActs();buildTicker();
 }

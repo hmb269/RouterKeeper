@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.4"
+VERSION = "7.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3319,6 +3319,8 @@ BOARD_DEFAULT = {
     "timer_speak": True,                # 计时到了让小爱也说一声
     "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
+    "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
+    "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -3357,6 +3359,10 @@ def board_get(data):
     c["caiyun_token"] = (tk[:4] + "…" + tk[-4:]) if len(tk) > 10 else ("已填" if tk else "")
     c["caiyun_set"] = bool(tk)
     c["weather_src"] = dict(_board_cache.get("weather_src") or {})
+    qk = c.get("qweather_key") or ""
+    c["qweather_key"] = (qk[:4] + "…" + qk[-4:]) if len(qk) > 10 else ("已填" if qk else "")
+    c["qweather_set"] = bool(qk and c.get("qweather_host"))
+    c["rain_src"] = {"ok": _qw.get("ok"), "err": _qw.get("err") or "", "at": _qw.get("at_s"), "summary": _qw.get("summary") or ""}
     return {"cfg": c, "themes": BOARD_THEMES, "path": f"/board?k={c['key']}", "port": LAN_PORT, "virtual": virt}
 
 
@@ -3392,6 +3398,20 @@ def _board_save(data):
         _board_cache["weather_at"] = 0               # 马上用新令牌取一次
         _board_cache["weather_err"] = ""
         _board_cache["caiyun_mode"] = ""
+    if "qweather_key" in data or "qweather_host" in data:
+        qk = re.sub(r"\s", "", str(data.get("qweather_key", cur.get("qweather_key")) or ""))
+        qh = re.sub(r"\s", "", str(data.get("qweather_host", cur.get("qweather_host")) or ""))
+        qh = re.sub(r"^https?://", "", qh).split("/")[0].lower()
+        if qk and not re.fullmatch(r"[A-Za-z0-9]{16,64}", qk):
+            raise ApiError("和风 API Key 格式不对：应该是一串 32 位左右的字母数字，整串复制")
+        if qh and not re.fullmatch(r"[a-z0-9.\-]{4,80}", qh):
+            raise ApiError("和风 API Host 格式不对：应该像 abc123xyz.re.qweatherapi.com")
+        if qk and not qh:
+            raise ApiError("还要填 API Host（和风控制台「设置」里能看到）")
+        c["qweather_key"], c["qweather_host"] = qk, (qh if qk else "")
+        _qw.update({"at": 0, "ok": None, "err": "", "data": None, "summary": "", "fail": 0})
+        if qk:
+            _qw_kick(dict(cur, qweather_key=qk, qweather_host=qh))
     if "message" in data:
         c["message"] = str(data["message"] or "")[:120]
         c["message_at"] = int(time.time())
@@ -3516,6 +3536,92 @@ def _weather_caiyun(c, token):
                           "lo": round(tt.get("min") or 0), "rain": prob, "text": st[0], "icon": st[1]})
     _board_cache["weather_src"] = {"src": "彩云", "ok": True, "minutely": bool(mn.get("description")),
                                    "mode": mode, "at": datetime.now().strftime("%m-%d %H:%M"), "err": ""}
+    return w
+
+
+# ---- 和风天气:分钟级降雨(后台线程取,10 分钟一次,不拖慢看板) ----
+_qw = {"at": 0, "busy": False, "ok": None, "err": "", "data": None, "summary": "", "fail": 0}
+
+
+def _qw_fetch(c):
+    url = "https://%s/v7/minutely/5m?location=%.2f,%.2f&lang=zh" % (c["qweather_host"], c["lon"], c["lat"])
+    req = urllib.request.Request(url, headers={"User-Agent": "RouterKeeper", "X-QW-Api-Key": c["qweather_key"],
+                                               "Accept-Encoding": "gzip"})
+    def body(r):
+        b = r.read()
+        if b[:2] == b"\x1f\x8b":
+            import gzip
+            b = gzip.decompress(b)
+        return json.loads(b.decode("utf-8") or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            j = body(r)
+    except urllib.error.HTTPError as e:
+        try:
+            j = body(e)
+        except Exception:
+            j = {}
+        er = j.get("error") or {}
+        msg = {401: "Key 不对，或者这个 Key 和 Host 不是同一个账号的", 403: "这个账号没有分钟级降雨的权限（或 Key 限制了来源）",
+               402: "免费额度用完了 / 账号欠费", 429: "请求太频繁", 404: "Host 填错了"}.get(e.code)
+        raise RuntimeError(msg or f"和风返回 HTTP {e.code} {er.get('title') or er.get('detail') or ''}".strip())
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"连不上 {c['qweather_host']}（Host 填错了？）：{e.reason}")
+    code = str(j.get("code") or "")
+    if code != "200":
+        msg = {"204": "你这个位置暂时没有分钟级数据", "401": "Key 不对", "402": "免费额度用完了",
+               "403": "这个账号没有分钟级降雨的权限"}.get(code)
+        raise RuntimeError(msg or f"和风返回代码 {code}")
+    mins = j.get("minutely") or []
+    pre = []
+    for m in mins:
+        try:
+            pre.append(float(m.get("precip") or 0))
+        except Exception:
+            pre.append(0.0)
+    summ = str(j.get("summary") or "")[:40]
+    first = next((i for i, v in enumerate(pre) if v > 0), None)
+    return {"summary": summ, "precip": pre[:24], "soon": first is not None,
+            "now": bool(pre and pre[0] > 0), "first_min": None if first is None else first * 5}
+
+
+def _qw_run(c):
+    try:
+        d = _qw_fetch(c)
+        _qw.update({"data": d, "ok": True, "err": "", "summary": d["summary"], "fail": 0,
+                    "at": time.time(), "at_s": datetime.now().strftime("%m-%d %H:%M")})
+    except Exception as e:
+        _qw["fail"] = _qw.get("fail", 0) + 1
+        _qw.update({"ok": False, "err": str(e)[:120], "at": time.time()})
+        if _qw["fail"] <= 3 or _qw["fail"] % 20 == 0:
+            log(f"[看板天气] 和风分钟级降雨取不到: {e}")
+    finally:
+        _qw["busy"] = False
+
+
+def _qw_kick(c):
+    if _qw.get("busy"):
+        return
+    _qw["busy"] = True
+    threading.Thread(target=_qw_run, args=(c,), daemon=True).start()
+
+
+def _board_rain(c, w):
+    """有和风就用和风的分钟级降雨覆盖天气里的那行提示;返回新的 dict,不改缓存"""
+    if not (c.get("qweather_key") and c.get("qweather_host")) or not w:
+        return w
+    every = 600 if _qw.get("ok") is not False else min(3600, 300 * max(1, _qw.get("fail", 1)))
+    if time.time() - _qw.get("at", 0) > every:
+        _qw_kick(c)
+    d = _qw.get("data")
+    if not d or time.time() - _qw.get("at", 0) > 3600 and _qw.get("ok") is False:
+        return w
+    w = dict(w)
+    w["rain_hint"] = d["summary"] or ("正在下雨" if d["now"] else "两小时内不会下雨")
+    w["rain_soon"] = bool(d["soon"])
+    w["rain_src"] = "和风"
+    if d["soon"]:
+        w["rain_bar"] = d["precip"]
     return w
 
 
@@ -3717,7 +3823,7 @@ def _board_data():
     out["sun"] = {"rise": fmt(rise), "set": fmt(sset)}
     out["countdowns"] = _board_countdowns(c, now)
     out["lunar"] = _board_lunar(now)
-    out["weather"] = _board_weather(c)
+    out["weather"] = _board_rain(c, _board_weather(c))
     try:
         if not _board_cache["cooker"] or time.time() - _board_cache["cooker_at"] > 4:
             _board_cache["cooker"] = cooker_status({})
@@ -4245,7 +4351,12 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .wtext span{display:block;font-size:17px;color:var(--fg2);margin-top:8px}
 .wtext em{display:block;font-style:normal;font-size:16px;line-height:1.4;color:var(--fg2);margin-top:8px}
 .wtext em.soon{color:var(--acc)}
+.rbar{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:end;-webkit-align-items:flex-end;align-items:flex-end;height:18px;margin-top:6px;border-bottom:1px solid rgba(255,255,255,.18)}
+.rbar i{-webkit-box-flex:1;-webkit-flex:1;flex:1;margin-right:2px;background:var(--acc);opacity:.85;border-radius:2px 2px 0 0;min-height:1px}
+.rbar i.z{background:rgba(255,255,255,.14);opacity:1}
+.rlab{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-pack:justify;-webkit-justify-content:space-between;justify-content:space-between;font-size:11px;line-height:1.2;color:var(--fg3);margin-top:2px}
 .days{margin-top:auto}
+.days.tight .day{padding:8px 0}
 .day{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
 .day svg{width:32px;height:32px;margin:0 14px 0 2px;-webkit-flex:none;flex:none}
 .day .dn{width:54px;font-size:18px;color:var(--fg2)}
@@ -4394,6 +4505,7 @@ var WK=["星期日","星期一","星期二","星期三","星期四","星期五",
 var THEMES={midnight:["午夜蓝","#060a18","#152448","#8fb4ff"],obsidian:["曜石金","#050505","#1c1a17","#d9b65d"],aurora:["极光","#03100f","#0d2a33","#5ee6c1"],dusk:["暮色","#140a16","#3a1d36","#ffb38a"],forest:["深林","#04110b","#113022","#a6e3b8"],ember:["炭火","#120806","#33140c","#ff8a5c"],mist:["晨雾","#eef1f6","#d9e0ea","#2f5bea"]};
 function $(i){return document.getElementById(i)}
 function pad(n){return(n<10?"0":"")+n}
+function rainBar(a){if(!a||!a.length)return '';var h='',i,v,p;for(i=0;i<a.length;i++){v=+a[i]||0;p=v>0?Math.max(12,Math.min(100,Math.round(Math.sqrt(v/1.5)*100))):4;h+='<i'+(v>0?'':' class="z"')+' style="height:'+p+'%"></i>'}return '<div class="rbar">'+h+'</div><div class="rlab"><span>现在</span><span>1小时</span><span>2小时</span></div>'}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function rgb(h){h=h.replace("#","");return[parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)]}
 function rgba(h,a){var c=rgb(h);return"rgba("+c[0]+","+c[1]+","+c[2]+","+a+")"}
@@ -4459,9 +4571,9 @@ function render(){
   var W=D.weather;
   if(W){
     var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
-    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+'</div>';
+    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+rainBar(W.rain_bar)+'</div>';
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day"><div class="dn">'+d.name+'</div>'+icon(d.icon,"var(--fg2)")+'<div class="dx'+(d.rain>=30?' r">降雨 '+d.rain+'%':'">'+esc(d.text))+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div></div>'}
-    $("days").innerHTML=h;
+    $("days").innerHTML=h;$("days").className="days"+(W.rain_bar&&W.rain_bar.length?" tight":"");
   }else{$("weather").innerHTML='<div class="wtext" style="margin-top:34px">天气获取中…</div>';$("days").innerHTML=""}
   renderNBA();renderActs();buildTicker();
 }

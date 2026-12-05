@@ -69,8 +69,12 @@ struct BoardCfg: Decodable {
     var caiyunSet: Bool
     var caiyunToken: String
     var weatherSrc: WeatherSrc
+    var qweatherSet: Bool
+    var qweatherKey: String
+    var qweatherHost: String
+    var rainSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -95,6 +99,10 @@ struct BoardCfg: Decodable {
         caiyunSet = c.soft(Bool.self, .caiyunSet, false)
         caiyunToken = c.soft(String.self, .caiyunToken, "")
         weatherSrc = c.soft(WeatherSrc.self, .weatherSrc, WeatherSrc())
+        qweatherSet = c.soft(Bool.self, .qweatherSet, false)
+        qweatherKey = c.soft(String.self, .qweatherKey, "")
+        qweatherHost = c.soft(String.self, .qweatherHost, "")
+        rainSrc = c.soft(WeatherSrc.self, .rainSrc, WeatherSrc())
     }
 }
 
@@ -105,6 +113,7 @@ struct WeatherSrc: Decodable {
     var mode: String?
     var at: String?
     var err: String?
+    var summary: String?
 }
 
 struct BoardInfo: Decodable {
@@ -185,6 +194,9 @@ struct BoardSettingsView: View {
     @State private var toast: String?
     @State private var caiyunInput = ""
     @State private var caiyunSaving = false
+    @State private var qwKey = ""
+    @State private var qwHost = ""
+    @State private var qwSaving = false
     @State private var saving = false
     @State private var preview: WebSite?
 
@@ -261,6 +273,7 @@ struct BoardSettingsView: View {
                 buttonsSection(info)
                 placeSection
                 caiyunSection(info)
+                qweatherSection(info)
                 nightSection
                 Section {} footer: { Text(saving ? "正在同步到看板…" : "改了就自动保存，iPad 上一两秒内跟着变，不用点保存。") }
             } else if error == nil {
@@ -494,8 +507,60 @@ struct BoardSettingsView: View {
                     .disabled(caiyunSaving)
             }
         } header: { Text("天气来源") } footer: {
-            Text("不填令牌就用免费的 Open-Meteo（20 分钟更新一次）。填了彩云令牌就用彩云（半小时更新一次，省免费额度），彩云取不到时自动临时改用 Open-Meteo，天气不会断。\n拿令牌：电脑或手机打开 platform.caiyunapp.com 注册 → 在充值页面认证成个人开发者（非商业用途）→ 审核通过后在控制台创建令牌，复制粘贴到这里。免费版一共 1 万次、半年有效，大概够用半年；用完可以在那里用支付宝续。分钟级降雨（「35 分钟后有小雨」）一般要付费令牌才有，有的话看板会自动显示。")
+            Text("不填令牌就用免费的 Open-Meteo（20 分钟更新一次）。填了彩云令牌就用彩云（半小时更新一次，省免费额度），彩云取不到时自动临时改用 Open-Meteo，天气不会断。\n拿令牌：电脑或手机打开 platform.caiyunapp.com 注册 → 在充值页面认证成个人开发者（非商业用途）→ 审核通过后在控制台创建令牌，复制粘贴到这里。免费版一共 1 万次、半年有效，大概够用半年；用完可以在那里用支付宝续。彩云的分钟级降雨不对个人开放，想要「几点几分下雨」请在下面填和风天气。")
         }
+    }
+
+    // MARK: 分钟级降雨（和风）
+
+    private func qweatherSection(_ info: BoardInfo) -> some View {
+        let c = info.cfg
+        let r = c.rainSrc
+        return Section {
+            if c.qweatherSet {
+                if r.ok == true {
+                    LabeledContent("状态", value: "正常" + (r.at.map { " · \($0)" } ?? ""))
+                    if let sm = r.summary, !sm.isEmpty { LabeledContent("现在", value: sm) }
+                } else if r.ok == false {
+                    LabeledContent("状态", value: "取不到")
+                } else {
+                    LabeledContent("状态", value: "正在取…")
+                }
+                if let e = r.err, !e.isEmpty, r.ok == false {
+                    Text(e).font(.caption).foregroundStyle(.orange)
+                }
+                LabeledContent("API Key", value: c.qweatherKey)
+                LabeledContent("API Host", value: c.qweatherHost)
+            }
+            SecureField(c.qweatherSet ? "换一个新 API Key" : "粘贴和风 API Key", text: $qwKey)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField(c.qweatherSet ? "API Host（不换就留空）" : "API Host，如 abc123.re.qweatherapi.com", text: $qwHost)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+            Button(qwSaving ? "保存中…" : "保存并测试") {
+                Task { await saveQweather(key: qwKey, host: qwHost.isEmpty ? c.qweatherHost : qwHost, keepKey: qwKey.isEmpty) }
+            }
+            .disabled(qwSaving || (qwKey.trimmingCharacters(in: .whitespaces).isEmpty && (qwHost.isEmpty || !c.qweatherSet)))
+            if c.qweatherSet {
+                Button("不用和风了", role: .destructive) { Task { await saveQweather(key: "", host: "", keepKey: false) } }
+                    .disabled(qwSaving)
+            }
+        } header: { Text("分钟级降雨（和风天气）") } footer: {
+            Text("填了以后，看板天气下面会显示「几分钟后下雨」这类提示，快下雨时还会画一条未来 2 小时的雨量小图。每 10 分钟取一次，一个月约 4300 次，在和风每月 5 万次免费额度内。天气本身还是用上面的来源。\n拿 Key 和 Host：打开 console.qweather.com 登录 → 「项目管理」新建项目 → 添加凭据，选「API KEY」，复制那串 Key；再到左边「设置」页面，复制「API Host」（形如 xxxx.re.qweatherapi.com）。两样都粘到这里，点「保存并测试」，几秒后上面会显示能不能取到。")
+        }
+    }
+
+    private func saveQweather(key: String, host: String, keepKey: Bool) async {
+        qwSaving = true
+        defer { qwSaving = false }
+        var p: [String: Any] = ["qweather_host": host.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if !keepKey { p["qweather_key"] = key.trimmingCharacters(in: .whitespacesAndNewlines) }
+        do {
+            _ = try await api.get("board.save", p, as: BoardSaveResp.self)
+            qwKey = ""; qwHost = ""
+            toast = (host.isEmpty && !keepKey) ? "已关掉和风分钟级降雨" : "已保存，正在测试…"
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await load()
+        } catch { toast = error.localizedDescription }
     }
 
     private func saveCaiyun(_ token: String) async {
