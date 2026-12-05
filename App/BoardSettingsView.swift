@@ -66,8 +66,11 @@ struct BoardCfg: Decodable {
     var switches: [Int]
     var night: BoardNight
     var nbaTeams: [String]
+    var caiyunSet: Bool
+    var caiyunToken: String
+    var weatherSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, alarmMin, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -89,7 +92,19 @@ struct BoardCfg: Decodable {
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
+        caiyunSet = c.soft(Bool.self, .caiyunSet, false)
+        caiyunToken = c.soft(String.self, .caiyunToken, "")
+        weatherSrc = c.soft(WeatherSrc.self, .weatherSrc, WeatherSrc())
     }
+}
+
+struct WeatherSrc: Decodable {
+    var src: String?
+    var ok: Bool?
+    var minutely: Bool?
+    var mode: String?
+    var at: String?
+    var err: String?
 }
 
 struct BoardInfo: Decodable {
@@ -168,6 +183,8 @@ struct BoardSettingsView: View {
     @State private var info: BoardInfo?
     @State private var error: String?
     @State private var toast: String?
+    @State private var caiyunInput = ""
+    @State private var caiyunSaving = false
     @State private var saving = false
     @State private var preview: WebSite?
 
@@ -243,6 +260,7 @@ struct BoardSettingsView: View {
                 nbaSection
                 buttonsSection(info)
                 placeSection
+                caiyunSection(info)
                 nightSection
                 Section {} footer: { Text(saving ? "正在同步到看板…" : "改了就自动保存，iPad 上一两秒内跟着变，不用点保存。") }
             } else if error == nil {
@@ -445,7 +463,51 @@ struct BoardSettingsView: View {
             }
             if let geoMsg { Text(geoMsg).font(.caption).foregroundStyle(.secondary) }
             LabeledContent("经纬度", value: String(format: "%.2f, %.2f", lat, lon))
-        } header: { Text("天气和日出日落的位置") } footer: { Text("默认玉林。天气每 20 分钟更新一次。") }
+        } header: { Text("天气和日出日落的位置") } footer: { Text("默认玉林。") }
+    }
+
+    // MARK: 天气来源（彩云）
+
+    private func caiyunSection(_ info: BoardInfo) -> some View {
+        let c = info.cfg
+        let w = c.weatherSrc
+        return Section {
+            LabeledContent("现在用的", value: (w.src ?? (c.caiyunSet ? "彩云" : "Open-Meteo")) + (w.at.map { " · \($0)" } ?? ""))
+            if c.caiyunSet, w.src == "彩云" {
+                LabeledContent("分钟级降雨", value: w.minutely == true ? "有" : "这个令牌拿不到")
+            }
+            if let e = w.err, !e.isEmpty {
+                Text(e).font(.caption).foregroundStyle(.orange)
+            }
+            if c.caiyunSet {
+                LabeledContent("彩云令牌", value: c.caiyunToken)
+            }
+            HStack {
+                SecureField(c.caiyunSet ? "换一个新令牌" : "粘贴彩云天气令牌", text: $caiyunInput)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button(caiyunSaving ? "保存中…" : "保存") { Task { await saveCaiyun(caiyunInput) } }
+                    .buttonStyle(.borderless)
+                    .disabled(caiyunSaving || caiyunInput.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if c.caiyunSet {
+                Button("不用彩云了，改回 Open-Meteo", role: .destructive) { Task { await saveCaiyun("") } }
+                    .disabled(caiyunSaving)
+            }
+        } header: { Text("天气来源") } footer: {
+            Text("不填令牌就用免费的 Open-Meteo（20 分钟更新一次）。填了彩云令牌就用彩云（半小时更新一次，省免费额度），彩云取不到时自动临时改用 Open-Meteo，天气不会断。\n拿令牌：电脑或手机打开 platform.caiyunapp.com 注册 → 在充值页面认证成个人开发者（非商业用途）→ 审核通过后在控制台创建令牌，复制粘贴到这里。免费版一共 1 万次、半年有效，大概够用半年；用完可以在那里用支付宝续。分钟级降雨（「35 分钟后有小雨」）一般要付费令牌才有，有的话看板会自动显示。")
+        }
+    }
+
+    private func saveCaiyun(_ token: String) async {
+        caiyunSaving = true
+        defer { caiyunSaving = false }
+        do {
+            _ = try await api.get("board.save", ["caiyun_token": token.trimmingCharacters(in: .whitespacesAndNewlines)], as: BoardSaveResp.self)
+            caiyunInput = ""
+            toast = token.isEmpty ? "已改回 Open-Meteo" : "已保存，正在用彩云取天气…"
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            await load()
+        } catch { toast = error.localizedDescription }
     }
 
     private func geocode() async {

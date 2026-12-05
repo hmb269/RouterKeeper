@@ -46,6 +46,8 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .wtemp sup{font-size:40px;vertical-align:top;position:relative;top:10px;margin-left:2px;color:var(--fg2)}
 .wtext{margin-top:14px;font-size:27px;color:var(--fg)}
 .wtext span{display:block;font-size:17px;color:var(--fg2);margin-top:8px}
+.wtext em{display:block;font-style:normal;font-size:16px;line-height:1.4;color:var(--fg2);margin-top:8px}
+.wtext em.soon{color:var(--acc)}
 .days{margin-top:auto}
 .day{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;padding:15px 0;border-top:1px solid var(--line)}
 .day svg{width:32px;height:32px;margin:0 14px 0 2px;-webkit-flex:none;flex:none}
@@ -260,7 +262,7 @@ function render(){
   var W=D.weather;
   if(W){
     var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
-    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%</span></div>';
+    $("weather").innerHTML='<div class="wnow"><div class="wicon">'+icon(ic,"var(--acc)")+'</div><div class="wtemp">'+W.temp+'<sup>°</sup></div></div><div class="wtext">'+esc(W.text)+'<span>体感 '+W.feel+'°　湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+'</div>';
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day"><div class="dn">'+d.name+'</div>'+icon(d.icon,"var(--fg2)")+'<div class="dx'+(d.rain>=30?' r">降雨 '+d.rain+'%':'">'+esc(d.text))+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div></div>'}
     $("days").innerHTML=h;
   }else{$("weather").innerHTML='<div class="wtext" style="margin-top:34px">天气获取中…</div>';$("days").innerHTML=""}

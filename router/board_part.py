@@ -35,6 +35,7 @@ BOARD_DEFAULT = {
     "nba_teams": ["LAL", "PHI"],        # 看板上 NBA 那块关注的球队
     "timer_speak": True,                # 计时到了让小爱也说一声
     "timer_names": [],                  # 倒计时按钮的标题,和 timers 一一对应,可以空
+    "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -69,6 +70,10 @@ def board_get(data):
                 for v in (_board_virtual(force=True) or [])]
     except Exception:
         pass
+    tk = c.get("caiyun_token") or ""
+    c["caiyun_token"] = (tk[:4] + "…" + tk[-4:]) if len(tk) > 10 else ("已填" if tk else "")
+    c["caiyun_set"] = bool(tk)
+    c["weather_src"] = dict(_board_cache.get("weather_src") or {})
     return {"cfg": c, "themes": BOARD_THEMES, "path": f"/board?k={c['key']}", "port": LAN_PORT, "virtual": virt}
 
 
@@ -96,6 +101,14 @@ def _board_save(data):
         c["lat"] = max(-66.0, min(66.0, float(data["lat"])))
         c["lon"] = max(-180.0, min(180.0, float(data["lon"])))
         _board_cache["weather_at"] = 0
+    if "caiyun_token" in data:
+        tk = re.sub(r"\s", "", str(data["caiyun_token"] or ""))
+        if tk and not re.fullmatch(r"[A-Za-z0-9_\-]{8,80}", tk):
+            raise ApiError("彩云令牌格式不对：应该是一串字母和数字，整串复制")
+        c["caiyun_token"] = tk
+        _board_cache["weather_at"] = 0               # 马上用新令牌取一次
+        _board_cache["weather_err"] = ""
+        _board_cache["caiyun_mode"] = ""
     if "message" in data:
         c["message"] = str(data["message"] or "")[:120]
         c["message_at"] = int(time.time())
@@ -150,14 +163,113 @@ _WMO = {0: ("晴", "sun"), 1: ("晴间多云", "sun-cloud"), 2: ("多云", "sun-
 BOARD_WEATHER_FILE = os.path.join(BASE_DIR, "board_weather.json")
 
 
+# 彩云天气现象 → (中文, 看板图标)
+_SKYCON = {"CLEAR_DAY": ("晴", "sun"), "CLEAR_NIGHT": ("晴", "sun"),
+           "PARTLY_CLOUDY_DAY": ("多云", "sun-cloud"), "PARTLY_CLOUDY_NIGHT": ("多云", "sun-cloud"),
+           "CLOUDY": ("阴", "cloud"), "LIGHT_HAZE": ("轻度雾霾", "fog"), "MODERATE_HAZE": ("中度雾霾", "fog"),
+           "HEAVY_HAZE": ("重度雾霾", "fog"), "LIGHT_RAIN": ("小雨", "drizzle"), "MODERATE_RAIN": ("中雨", "rain"),
+           "HEAVY_RAIN": ("大雨", "rain"), "STORM_RAIN": ("暴雨", "storm"), "FOG": ("雾", "fog"),
+           "LIGHT_SNOW": ("小雪", "snow"), "MODERATE_SNOW": ("中雪", "snow"), "HEAVY_SNOW": ("大雪", "snow"),
+           "STORM_SNOW": ("暴雪", "snow"), "DUST": ("浮尘", "fog"), "SAND": ("沙尘", "fog"), "WIND": ("大风", "cloud")}
+
+
+def _caiyun_get(token, c, kind):
+    url = "https://api.caiyunapp.com/v2.6/%s/%.4f,%.4f/%s?lang=zh_CN&dailysteps=3&hourlysteps=24" % (
+        token, c["lon"], c["lat"], kind)
+    req = urllib.request.Request(url, headers={"User-Agent": "RouterKeeper"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            j = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            raise RuntimeError(f"彩云返回 HTTP {e.code}")
+    if j.get("status") != "ok":
+        raise RuntimeError(str(j.get("error") or j.get("status") or "彩云返回出错")[:120])
+    return j.get("result") or {}
+
+
+def _weather_caiyun(c, token):
+    """一次 /weather 拿全部(含分钟级);免费令牌不给 /weather 就改成 实况+逐天 两次"""
+    mode = _board_cache.get("caiyun_mode") or "weather"
+    if mode == "weather":
+        try:
+            res = _caiyun_get(token, c, "weather")
+        except RuntimeError as e:
+            if "token" in str(e).lower() and "invalid" in str(e).lower():
+                raise
+            mode = _board_cache["caiyun_mode"] = "split"
+            log(f"[看板天气] 彩云 /weather 用不了({e}),改成分开取")
+    if mode == "split":
+        res = {"realtime": _caiyun_get(token, c, "realtime").get("realtime") or {},
+               "daily": _caiyun_get(token, c, "daily").get("daily") or {}}
+    rt, dl = res.get("realtime") or {}, res.get("daily") or {}
+    if "temperature" not in rt:
+        raise RuntimeError("彩云没返回实况")
+    sky = str(rt.get("skycon") or "")
+    t = _SKYCON.get(sky, ("", "cloud"))
+    w = {"temp": round(rt.get("temperature") or 0), "feel": round(rt.get("apparent_temperature") or rt.get("temperature") or 0),
+         "hum": round((rt.get("humidity") or 0) * 100), "text": t[0], "icon": t[1],
+         "day": not sky.endswith("_NIGHT"), "days": [], "src": "彩云"}
+    aq = (rt.get("air_quality") or {})
+    desc = ((aq.get("description") or {}).get("chn") or "")
+    if desc:
+        w["air"] = desc
+    mn = res.get("minutely") or {}
+    if mn.get("description"):
+        w["rain_hint"] = str(mn["description"])[:40]
+        w["rain_soon"] = any(k in w["rain_hint"] for k in ("雨", "雪")) and "不会" not in w["rain_hint"]
+    names = ["今天", "明天", "后天"]
+    temps = dl.get("temperature") or []
+    skys = dl.get("skycon") or dl.get("skycon_08h_20h") or []
+    pre = dl.get("precipitation") or []
+    for i, tt in enumerate(temps[:3]):
+        d = str(tt.get("date") or "")[:10]
+        sv = str((skys[i] or {}).get("value") if i < len(skys) else "")
+        st = _SKYCON.get(sv, ("", "cloud"))
+        prob = (pre[i] or {}).get("probability") if i < len(pre) else None
+        w["days"].append({"name": names[i], "date": d[5:].replace("-", "/"), "hi": round(tt.get("max") or 0),
+                          "lo": round(tt.get("min") or 0), "rain": prob, "text": st[0], "icon": st[1]})
+    _board_cache["weather_src"] = {"src": "彩云", "ok": True, "minutely": bool(mn.get("description")),
+                                   "mode": mode, "at": datetime.now().strftime("%m-%d %H:%M"), "err": ""}
+    return w
+
+
 def _board_weather(c):
     now = time.time()
+    token = str(c.get("caiyun_token") or "")
     if _board_cache["weather"] is None:
-        _board_cache["weather"] = _read_json(BOARD_WEATHER_FILE, None)   # 重启后先用上次的,不显示「获取中」
-    if _board_cache["weather"] and _board_cache["weather_at"] and now - _board_cache["weather_at"] < 1200:
+        _board_cache["weather"] = _read_json(BOARD_WEATHER_FILE, None)
+    every = 1800 if token else 1200                  # 彩云免费额度有限:半小时取一次
+    if _board_cache["weather"] and _board_cache["weather_at"] and now - _board_cache["weather_at"] < every:
         return _board_cache["weather"]
     if now - _board_cache["weather_at"] < 120 and _board_cache["weather_err"]:
-        return _board_cache["weather"]           # 刚失败过,两分钟内不重试
+        return _board_cache["weather"]
+    if token:
+        _board_cache["weather_at"] = now
+        try:
+            w = _weather_caiyun(c, token)
+            w["at"] = datetime.now().strftime("%H:%M")
+            _board_cache["weather"], _board_cache["weather_err"] = w, ""
+            try:
+                _write_json(BOARD_WEATHER_FILE, w)
+            except Exception:
+                pass
+            return w
+        except Exception as e:
+            log(f"[看板天气] 彩云取不到,这次用 Open-Meteo: {e}")
+            _board_cache["weather_src"] = {"src": "Open-Meteo", "ok": False, "err": f"彩云取不到：{str(e)[:100]}",
+                                           "at": datetime.now().strftime("%m-%d %H:%M")}
+            _board_cache["weather_at"] = 0
+    w = _weather_openmeteo(c)
+    if w and not token:
+        _board_cache["weather_src"] = {"src": "Open-Meteo", "ok": True, "at": datetime.now().strftime("%m-%d %H:%M"), "err": ""}
+    return w
+
+
+def _weather_openmeteo(c):
+    now = time.time()
     _board_cache["weather_at"] = now
     url = ("https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day"
@@ -171,7 +283,7 @@ def _board_weather(c):
         code = int(cur.get("weather_code") or 0)
         w = {"temp": round(cur.get("temperature_2m", 0)), "feel": round(cur.get("apparent_temperature", 0)),
              "hum": round(cur.get("relative_humidity_2m", 0)), "text": _WMO.get(code, ("", "cloud"))[0],
-             "icon": _WMO.get(code, ("", "cloud"))[1], "day": bool(cur.get("is_day", 1)), "days": []}
+             "icon": _WMO.get(code, ("", "cloud"))[1], "day": bool(cur.get("is_day", 1)), "days": [], "src": "Open-Meteo"}
         names = ["今天", "明天", "后天"]
         for i, d in enumerate((dl.get("time") or [])[:3]):
             dc = int((dl.get("weather_code") or [0])[i] or 0)
