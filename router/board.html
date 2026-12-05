@@ -294,9 +294,20 @@ var sayKey="",sayI=0,sayT=null;
 // ---- iPad 朗读:iOS 规定网页打开后要先有人点一下屏幕才能出声,点过一次以后新推送就自动念 ----
 var ttsHas=!!(window.speechSynthesis&&window.SpeechSynthesisUtterance),ttsOk=false,ttsLast=null,ttsVoice=null;
 function ttsPick(){if(!ttsHas||ttsVoice)return;var V=speechSynthesis.getVoices()||[],i;for(i=0;i<V.length;i++){if(/^zh[-_]CN/i.test(V[i].lang)){ttsVoice=V[i];return}}for(i=0;i<V.length;i++){if(/^zh/i.test(V[i].lang)){ttsVoice=V[i];return}}}
-function ttsUnlock(){if(!ttsHas||ttsOk)return;try{var u=new SpeechSynthesisUtterance("。");u.volume=0;u.lang="zh-CN";speechSynthesis.speak(u);ttsOk=true}catch(e){}ttsMute()}
-function ttsMute(){var m=$("tmu");if(!m)return;m.innerHTML=(D&&D.ipad_tts&&ttsHas&&!ttsOk)?'<div class="mute">🔇 点一下屏幕，开启 iPad 朗读</div>':''}
-function ttsSay(t,now){if(!ttsHas||!t)return;ttsPick();try{if(now)speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(String(t).slice(0,300));u.lang="zh-CN";if(ttsVoice)u.voice=ttsVoice;u.rate=1;u.volume=1;speechSynthesis.speak(u)}catch(e){}}
+// 点「念」时那一下点击本身就用来开声音,不再先念一句无声的(iOS 12 上先念再打断会整个没声)
+function ttsUnlock(t){if(!ttsHas||ttsOk)return;if(t&&t.getAttribute&&t.getAttribute("data-sp")==="read"){ttsOk=true;ttsMute();return}
+  try{var u=new SpeechSynthesisUtterance("嗯");u.volume=0.01;u.rate=2;u.lang="zh-CN";speechSynthesis.speak(u);ttsOk=true}catch(e){}ttsMute()}
+var ttsMsgT=null;
+function ttsMsg(h,ms){var m=$("tmu");if(!m)return;clearTimeout(ttsMsgT);m.innerHTML=h?'<div class="mute">'+h+'</div>':'';if(h&&ms)ttsMsgT=setTimeout(function(){ttsMsgT=null;ttsMute()},ms)}
+function ttsMute(){if(ttsMsgT)return;var m=$("tmu");if(!m)return;m.innerHTML=(D&&D.ipad_tts&&ttsHas&&!ttsOk)?'<div class="mute">🔇 点一下屏幕，开启 iPad 朗读</div>':''}
+function ttsGo(t,show){t=String(t).replace(/\[[^\]]{1,4}\]/g," ").replace(/[\uD800-\uDFFF\u2600-\u27BF\uFE0F]/g,"").replace(/https?:\/\/\S+/g,"链接");var u=new SpeechSynthesisUtterance(t.slice(0,300)),st=0;u.lang="zh-CN";u.rate=1;u.volume=1;
+  if(show){u.onstart=function(){st=1;ttsMsg("🔊 正在念…",60000)};u.onend=function(){ttsMsg("",0);ttsMute()};
+    u.onerror=function(e){st=1;ttsMsg("iPad 没念出来（"+esc(e&&e.error||"出错")+"）",8000)};
+    setTimeout(function(){if(!st)ttsMsg("iPad 没出声：看看音量、侧边静音开关和控制中心的静音",10000)},2500)}
+  speechSynthesis.speak(u)}
+function ttsSay(t,now){if(!ttsHas||!t)return;try{
+  if(now&&(speechSynthesis.speaking||speechSynthesis.pending)){speechSynthesis.cancel();setTimeout(function(){ttsGo(t,1)},250)}
+  else ttsGo(t,now)}catch(e){ttsMsg("iPad 朗读出错："+esc(String(e)),8000)}}
 // 新推送:页面刚打开时只记下最新一条的时间,不念旧的;之后比它新的按时间顺序念
 function ttsCheck(){var L=saidList(),mx=0,i,nw=[];for(i=0;i<L.length;i++)if((L[i].t||0)>mx)mx=L[i].t||0;
   if(ttsLast===null){ttsLast=mx;return}
@@ -412,7 +423,7 @@ document.addEventListener("touchstart",function(e){var p=e.touches[0];tS={x:p.cl
 document.addEventListener("touchend",function(e){if(!tS)return;var p=e.changedTouches[0],ok=Math.abs(p.clientX-tS.x)<14&&Math.abs(p.clientY-tS.y)<14;tS=null;if(!ok)return;lastTouch=Date.now();if(tap(e.target))e.preventDefault()},false);
 document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return;tap(e.target)},false);
 function tap(t0){
-  ttsUnlock();
+  ttsUnlock(t0&&t0.closest?t0.closest("[data-sp]"):t0);
   wakeUntil=Date.now()+30000;night(new Date());
   var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
