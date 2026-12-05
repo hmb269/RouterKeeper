@@ -26,6 +26,25 @@ struct BoardCountdown: Codable, Hashable, Identifiable {
     }
 }
 
+struct BoardModeSeg: Codable, Hashable {
+    var from: String = "22:00"
+    var to: String = "07:00"
+    var mode: String = "clock"
+}
+
+/// 看板显示模式
+enum BoardMode: String, CaseIterable, Identifiable {
+    case full, clock, clockw
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .full: return "完整看板"
+        case .clock: return "大时钟"
+        case .clockw: return "大时钟 + 天气"
+        }
+    }
+}
+
 struct BoardNight: Codable, Hashable {
     var on: Bool = true
     var from: String = "23:00"
@@ -71,6 +90,8 @@ struct BoardCfg: Decodable {
     var timerStopVid: Int
     var switches: [Int]
     var night: BoardNight
+    var mode: String
+    var modeSched: [BoardModeSeg]
     var nbaTeams: [String]
     var caiyunSet: Bool
     var caiyunToken: String
@@ -80,7 +101,7 @@ struct BoardCfg: Decodable {
     var qweatherHost: String
     var rainSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, ipadShow, ipadShowVid, ipadTtsVid, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, ipadShow, ipadShowVid, ipadTtsVid, alarmMin, timerVids, timerStopVid, switches, night, mode, modeSched, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -107,6 +128,8 @@ struct BoardCfg: Decodable {
         timerStopVid = Int(c.soft(Double.self, .timerStopVid, 0))
         switches = (c.soft([Double].self, .switches, [])).map { Int($0) }
         night = c.soft(BoardNight.self, .night, BoardNight())
+        mode = c.soft(String.self, .mode, "full")
+        modeSched = c.soft([BoardModeSeg].self, .modeSched, [])
         nbaTeams = c.soft([String].self, .nbaTeams, ["LAL", "PHI"])
         caiyunSet = c.soft(Bool.self, .caiyunSet, false)
         caiyunToken = c.soft(String.self, .caiyunToken, "")
@@ -233,6 +256,8 @@ struct BoardSettingsView: View {
     @State private var pickNBA = false
     struct EditTarget: Identifiable { var id: String }
     @State private var switches: Set<Int> = []
+    @State private var dmode = "full"
+    @State private var segs: [ModeSegEdit] = []
     @State private var nightOn = true
     @State private var nightFrom = Date()
     @State private var nightTo = Date()
@@ -272,6 +297,7 @@ struct BoardSettingsView: View {
         a.append("\(alarmMin)")
         let sw: String = switches.sorted().map { String($0) }.joined(separator: ",")
         a.append(sw)
+        a.append(dmode + segs.map { hmStr($0.from) + "-" + hmStr($0.to) + $0.mode }.joined(separator: ","))
         a.append("\(nightOn)")
         a.append(hmStr(nightFrom))
         a.append(hmStr(nightTo))
@@ -296,6 +322,7 @@ struct BoardSettingsView: View {
                 placeSection
                 caiyunSection(info)
                 qweatherSection(info)
+                modeSection
                 nightSection
                 Section {} footer: { Text(saving ? "正在同步到看板…" : "改了就自动保存，iPad 上一两秒内跟着变，不用点保存。") }
             } else if error == nil {
@@ -652,6 +679,40 @@ struct BoardSettingsView: View {
         } catch { geoMsg = "没找到，换个写法试试（比如加上省、市）" }
     }
 
+    // MARK: 显示模式
+
+    private var modeSection: some View {
+        Section {
+            Picker("平时显示", selection: $dmode) {
+                ForEach(BoardMode.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            ForEach($segs) { $g in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        DatePicker("", selection: $g.from, displayedComponents: .hourAndMinute).labelsHidden()
+                        Text("到").foregroundStyle(.secondary)
+                        DatePicker("", selection: $g.to, displayedComponents: .hourAndMinute).labelsHidden()
+                        Spacer()
+                        Button(role: .destructive) { segs.removeAll { $0.id == g.id } } label: { Image(systemName: "minus.circle.fill") }
+                            .buttonStyle(.borderless)
+                    }
+                    Picker("这段时间显示", selection: $g.mode) {
+                        ForEach(BoardMode.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .font(.subheadline)
+                }
+                .padding(.vertical, 2)
+            }
+            if segs.count < 4 {
+                Button { segs.append(ModeSegEdit(from: hm("22:00"), to: hm("07:00"), mode: "clock")) } label: {
+                    Label("添加时间段", systemImage: "plus.circle")
+                }
+            }
+        } header: { Text("显示模式") } footer: {
+            Text("「大时钟」整个屏幕只显示时间，下面一行日期和农历；「大时钟 + 天气」再加一行天气。有倒计时在走也会显示剩余时间，到点照样全屏闪烁。\n时间段：在设定的时间里自动换成那种显示，比如 22:00 到 07:00 显示大时钟，其余时间按「平时显示」。可以跨过半夜，最多 4 段，几段重叠时排在上面的优先。\n大时钟时点一下屏幕，会临时显示 1 分钟完整看板，方便按倒计时、看推送，1 分钟没碰就自动回到大时钟。")
+        }
+    }
+
     // MARK: 夜间
 
     private var nightSection: some View {
@@ -704,6 +765,8 @@ struct BoardSettingsView: View {
             showVid = c.ipadShowVid; ttsVid = c.ipadTtsVid
             alarmMin = c.alarmMin
             switches = Set(c.switches)
+            dmode = c.mode
+            segs = c.modeSched.map { ModeSegEdit(from: hm($0.from), to: hm($0.to), mode: $0.mode) }
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
             info = i
             error = nil
@@ -734,6 +797,8 @@ struct BoardSettingsView: View {
             "timer_stop_vid": tstop,
             "nba_teams": nba,
             "switches": Array(switches),
+            "mode": dmode,
+            "mode_sched": segs.map { ["from": hmStr($0.from), "to": hmStr($0.to), "mode": $0.mode] },
             "night": ["on": nightOn, "from": hmStr(nightFrom), "to": hmStr(nightTo), "level": nightLevel],
         ]
         if message != savedMessage { d["message"] = message }
@@ -848,4 +913,13 @@ private struct NBATeamPicker: View {
             }
         }
     }
+}
+
+
+/// 显示模式时间段（编辑用）
+struct ModeSegEdit: Identifiable, Hashable {
+    let id = UUID()
+    var from: Date
+    var to: Date
+    var mode: String
 }

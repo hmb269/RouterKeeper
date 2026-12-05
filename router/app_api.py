@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.5"
+VERSION = "8.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3334,6 +3334,8 @@ BOARD_DEFAULT = {
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
+    "mode": "full",                     # iPad 平时显示:full 完整看板 / clock 大时钟 / clockw 大时钟+天气
+    "mode_sched": [],                   # 按时间段切显示模式:[{"from":"22:00","to":"07:00","mode":"clock"}],最多 4 段
     "seconds": True,
 }
 
@@ -3478,6 +3480,18 @@ def _board_save(data):
         okt = lambda s, d: s if re.fullmatch(r"\d{1,2}:\d{2}", str(s or "")) else d
         c["night"] = {"on": bool(n.get("on")), "from": okt(n.get("from"), "23:00"), "to": okt(n.get("to"), "06:30"),
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
+    MODES = ("full", "clock", "clockw")
+    if data.get("mode") in MODES:
+        c["mode"] = data["mode"]
+    if isinstance(data.get("mode_sched"), list):
+        ms = []
+        for it in data["mode_sched"][:4]:
+            if not isinstance(it, dict) or it.get("mode") not in MODES:
+                continue
+            f, t = str(it.get("from") or ""), str(it.get("to") or "")
+            if re.fullmatch(r"\d{1,2}:\d{2}", f) and re.fullmatch(r"\d{1,2}:\d{2}", t) and f != t:
+                ms.append({"from": f, "to": t, "mode": it["mode"]})
+        c["mode_sched"] = ms
     if data.get("new_key"):
         c.pop("key", None)
     c["rev"] = int(c.get("rev") or 0) + 1
@@ -3833,6 +3847,8 @@ def _board_data():
     out["theme"] = theme
     out["seconds"] = c.get("seconds", True)
     out["night"] = c["night"]
+    out["mode"] = c.get("mode") or "full"
+    out["mode_sched"] = c.get("mode_sched") or []
     out["city"] = c.get("city") or ""
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
@@ -4620,6 +4636,19 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .si.first .st{margin-left:0;margin-top:1px;font-size:17px;line-height:1.35;color:var(--fg);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
 .tile.run{background:var(--acc12);border-color:var(--acc22)}
 .tile .stop{margin-top:auto;display:block;margin-left:0;margin-right:0}
+/* 大时钟模式:整屏只显示时间(可带日期 / 天气) */
+#big{position:fixed;left:0;top:0;right:0;bottom:0;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;transition:transform 2s ease}
+#big.show{display:-webkit-flex;display:flex}
+#bigHm{font-size:300px;line-height:.92;font-weight:200;letter-spacing:-.04em;white-space:nowrap;color:var(--fg)}
+#bigHm .colon{display:inline-block;margin:0 .01em;-webkit-transform:translateY(-.07em);transform:translateY(-.07em);transition:opacity .4s}
+#bigHm .bs{font-size:.16em;color:var(--acc);letter-spacing:0;margin-left:.25em;vertical-align:top;position:relative;top:.55em}
+#bigSub{margin-top:18px;font-size:28px;letter-spacing:.08em;color:var(--fg2);white-space:nowrap}
+#bigW{margin-top:22px;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;font-size:34px;color:var(--fg);white-space:nowrap}
+#bigW svg{width:48px;height:48px;margin-right:14px}
+#bigW span{color:var(--fg2);font-size:26px;margin-left:22px}
+#bigW em{font-style:normal;color:var(--fg2);font-size:24px;margin-left:22px}
+#bigW em.soon{color:var(--acc)}
+#bigT{margin-top:18px;font-size:30px;color:var(--acc);white-space:nowrap}
 #night{position:absolute;left:0;top:-80px;right:0;bottom:-80px;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #ov{position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
 #ov.show{display:-webkit-flex;display:flex}
@@ -4675,6 +4704,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
     <div class="tile" id="tmr"></div>
   </div>
 </div>
+<div id="big"><div id="bigHm"></div><div id="bigSub"></div><div id="bigW"></div><div id="bigT"></div></div>
 <div id="night"></div>
 <div id="ov"><div class="panel" data-keep="1"><h3>换个背景</h3><p>点一下就换，所有看板同步。想自己调颜色，在路由管家「设置 → 家庭看板」里选「自定义」。</p><div class="swg" id="swatches"></div></div></div>
 <div id="ov2" style="position:fixed;left:0;top:-80px;right:0;bottom:-80px;background:rgba(0,0,0,.55);display:none;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center"><div class="panel" data-keep="1" style="width:560px"><h3>自定义倒计时</h3><div class="big"><div class="unit"><div class="v" id="cH">1</div><div class="u">小时</div><div class="pm"><div class="btn" data-adj="h-1">−</div><div class="btn" data-adj="h1">＋</div></div></div><div class="unit"><div class="v" id="cM">00</div><div class="u">分钟</div><div class="pm"><div class="btn" data-adj="m-10">−10</div><div class="btn" data-adj="m-1">−1</div><div class="btn" data-adj="m1">+1</div><div class="btn" data-adj="m10">+10</div></div></div></div><div class="hint">按住 −1 / +1 不放可以连续加减</div><div class="go" data-go="1">开始倒计时</div></div></div>
@@ -4735,10 +4765,32 @@ function clock(){
   $("sec").textContent=(!D||D.seconds!==false)?pad(s):"";
   $("date").innerHTML=(D&&D.city?'<b>'+esc(D.city)+'</b>':"")+(n.getMonth()+1)+"月"+n.getDate()+"日　"+WK[n.getDay()];
   if(s===0||!clockFitted)fitClock();
-  night(n);
-  if(s===0&&n.getMinutes()%3===0){shiftN++;var dx=[0,4,0,-4][shiftN%4],dy=[0,3,-3,0][shiftN%4];$("app").style.transform="translate("+dx+"px,"+dy+"px)";}
+  night(n);bigTick(n);
+  if(s===0&&n.getMinutes()%3===0){shiftN++;var dx=[0,4,0,-4][shiftN%4],dy=[0,3,-3,0][shiftN%4];$("app").style.transform="translate("+dx+"px,"+dy+"px)";$("big").style.transform="translate("+(dx*3)+"px,"+(dy*3)+"px)";}
 }
 function hm2m(t){var p=String(t).split(":");return(+p[0])*60+(+p[1])}
+// ---- 显示模式:full 完整看板 / clock 大时钟 / clockw 大时钟+天气;按时间段自动切,点一下大时钟可临时看 1 分钟完整看板 ----
+var bigUntil=0,bigMode="",bigFit="";
+function modeNow(n){if(!D)return"full";var c=n.getHours()*60+n.getMinutes(),S=D.mode_sched||[],i,a,b;
+  for(i=0;i<S.length;i++){a=hm2m(S[i].from);b=hm2m(S[i].to);if(a===b)continue;if(a<b?(c>=a&&c<b):(c>=a||c<b))return S[i].mode}
+  return D.mode||"full"}
+function bigTick(n){var m=modeNow(n);if(m!=="full"&&Date.now()<bigUntil)m="full";
+  var B=$("big"),on=m!=="full";
+  if(m!==bigMode){bigMode=m;B.className=on?"show":"";$("app").style.visibility=on?"hidden":"visible";bigFit=""}
+  if(!on)return;
+  var h=n.getHours(),mi=n.getMinutes(),s=n.getSeconds();
+  $("bigHm").innerHTML=pad(h)+'<span class="colon" style="opacity:'+(s%2?0.35:0.85)+'">:</span>'+pad(mi)+((D&&D.seconds!==false)?'<span class="bs">'+pad(s)+'</span>':'');
+  var L=D&&D.lunar;$("bigSub").innerHTML=(n.getMonth()+1)+"月"+n.getDate()+"日　"+WK[n.getDay()]+(L&&L.text?'　'+esc(L.text):'');
+  var W=D&&D.weather,wh="";
+  if(m==="clockw"&&W){var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
+    wh=icon(ic,"var(--acc)")+W.temp+'°　'+esc(W.text)+'<span>湿度 '+W.hum+'%'+(W.air?'　空气 '+esc(W.air):'')+'</span>'+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')}
+  $("bigW").innerHTML=wh;$("bigW").style.display=wh?"":"none";
+  var T=D&&D.timer,th="";if(T&&T.end){var lf=Math.round((T.end*1000-now())/1000);if(lf>0){var hh=Math.floor(lf/3600),mm=Math.floor(lf%3600/60),ss=lf%60;th='倒计时'+(T.name?' '+esc(T.name):'')+'　还剩 '+(hh?hh+':'+pad(mm):mm)+':'+pad(ss)}}
+  $("bigT").innerHTML=th;$("bigT").style.display=th?"":"none";
+  var key=m+"|"+(D&&D.seconds!==false)+"|"+window.innerWidth;if(key!==bigFit||s===0){bigFit=key;bigFitNow(m)}}
+function bigFitNow(m){var hm=$("bigHm");hm.style.fontSize="200px";var w=hm.scrollWidth||hm.offsetWidth;if(!w)return;
+  var vw=window.innerWidth||1024,vh=window.innerHeight||768,maxH=vh*(m==="clockw"?0.52:0.66);
+  hm.style.fontSize=Math.floor(Math.min(200*vw*0.92/w,maxH/0.92))+"px"}
 function night(n){
   var o=0;
   if(D&&D.night&&D.night.on&&Date.now()>wakeUntil){
@@ -4916,6 +4968,8 @@ document.addEventListener("click",function(e){if(Date.now()-lastTouch<800)return
 function tap(t0){
   ttsUnlock(t0&&t0.closest?t0.closest("[data-sp]"):t0);
   wakeUntil=Date.now()+30000;night(new Date());
+  if(bigMode&&bigMode!=="full"&&$("alarm").className!=="show"){bigUntil=Date.now()+60000;bigTick(new Date());return true}   // 大时钟上点一下:临时看 1 分钟完整看板
+  if(bigUntil&&Date.now()<bigUntil)bigUntil=Date.now()+60000;
   var t=t0;while(t&&t!==document.body&&!(t.getAttribute&&(t.getAttribute("data-say")||t.getAttribute("data-sp")||t.getAttribute("data-sw")||t.getAttribute("data-tm")||t.getAttribute("data-stop")||t.getAttribute("data-ack")||t.getAttribute("data-th")||t.getAttribute("data-custom")||t.getAttribute("data-adj")||t.getAttribute("data-go")||t.getAttribute("data-keep")||t.id==="gear"||t.id==="ov"||t.id==="ov2"||t.id==="alarm")))t=t.parentNode;
   if(t&&t.getAttribute&&t.getAttribute("data-keep"))return false;
   if(!t||t===document.body)return false;

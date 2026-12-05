@@ -47,6 +47,8 @@ BOARD_DEFAULT = {
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
+    "mode": "full",                     # iPad 平时显示:full 完整看板 / clock 大时钟 / clockw 大时钟+天气
+    "mode_sched": [],                   # 按时间段切显示模式:[{"from":"22:00","to":"07:00","mode":"clock"}],最多 4 段
     "seconds": True,
 }
 
@@ -191,6 +193,18 @@ def _board_save(data):
         okt = lambda s, d: s if re.fullmatch(r"\d{1,2}:\d{2}", str(s or "")) else d
         c["night"] = {"on": bool(n.get("on")), "from": okt(n.get("from"), "23:00"), "to": okt(n.get("to"), "06:30"),
                       "level": max(0.05, min(0.9, float(n.get("level") or 0.35)))}
+    MODES = ("full", "clock", "clockw")
+    if data.get("mode") in MODES:
+        c["mode"] = data["mode"]
+    if isinstance(data.get("mode_sched"), list):
+        ms = []
+        for it in data["mode_sched"][:4]:
+            if not isinstance(it, dict) or it.get("mode") not in MODES:
+                continue
+            f, t = str(it.get("from") or ""), str(it.get("to") or "")
+            if re.fullmatch(r"\d{1,2}:\d{2}", f) and re.fullmatch(r"\d{1,2}:\d{2}", t) and f != t:
+                ms.append({"from": f, "to": t, "mode": it["mode"]})
+        c["mode_sched"] = ms
     if data.get("new_key"):
         c.pop("key", None)
     c["rev"] = int(c.get("rev") or 0) + 1
@@ -546,6 +560,8 @@ def _board_data():
     out["theme"] = theme
     out["seconds"] = c.get("seconds", True)
     out["night"] = c["night"]
+    out["mode"] = c.get("mode") or "full"
+    out["mode_sched"] = c.get("mode_sched") or []
     out["city"] = c.get("city") or ""
     out["message"] = c.get("message") or ""
     out["message_at"] = c.get("message_at") or 0
