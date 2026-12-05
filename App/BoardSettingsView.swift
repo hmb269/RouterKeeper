@@ -334,6 +334,9 @@ struct BoardSettingsView: View {
             Button { UIPasteboard.general.string = timerURL(info); toast = "已复制，粘到快捷指令「获取 URL 内容」里" } label: {
                 Label("复制倒计时地址", systemImage: "timer")
             }
+            Button { UIPasteboard.general.string = info.cfg.key; toast = "看板口令已复制" } label: {
+                Label("复制看板口令（MQTT 用）", systemImage: "key.horizontal")
+            }
         } header: { Text("iPad 上打开这个地址") } footer: {
             Text("""
             iPad 设置：
@@ -347,6 +350,8 @@ struct BoardSettingsView: View {
             2.「格式化日期」：日期选上一步的闹钟时间，格式选「自定」填 HH:mm。
             3.「获取 URL 内容」：粘贴「复制倒计时地址」复制的地址，在最后的 until= 后面插入上一步的「格式化的日期」。
             运行后 iPad 就开始倒计时到闹钟那个时间（过了今天的就算明天）。地址里 name= 后面是标题，可以改；把 until=… 换成 stop=1 就是取消。只在家里 Wi-Fi 下能用，换了口令要重新复制。
+
+            在外面也要能用（走 MQTT）：第 3 步换成「获取 URL 内容」→ 地址 https://你的EMQX地址:8443/api/v5/publish，方法 POST，头部加 Authorization，值为 Basic 加空格加「App ID:App Secret」的 Base64（EMQX 控制台 → 部署概览 →「API 密钥」新建；也可以用「Base64 编码」动作现算）。请求体选 JSON，三个字段：topic 填 home/board/timer，qos 填数字 1，payload 填文本 {"k":"看板口令","until":"格式化的日期","name":"闹钟"}（看板口令用上面的按钮复制，until 的值插入变量）。返回 {"id":…} 就是发出去了。
             """)
         }
     }

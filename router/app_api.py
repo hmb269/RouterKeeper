@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "7.8"
+VERSION = "7.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3901,6 +3901,8 @@ def board_timer(data):
     {"button": 1~3} 按 App 里设好的按钮;{"min": 分钟, "name": 标题} 自定义;{"stop": true} 取消"""
     if data.get("stop"):
         return _board_act({"act": "timer_stop"})
+    if data.get("until"):
+        return _board_act({"act": "timer_start", "until": str(data["until"]), "name": data.get("name") or ""})
     if data.get("button") not in (None, "", 0):
         try:
             i = int(data["button"]) - 1
@@ -7957,6 +7959,28 @@ def _on_req(client, userdata, msg):
     threading.Thread(target=work, daemon=True).start()
 
 
+TOPIC_BOARD = "home/board/timer"
+
+
+def _on_board_timer(client, userdata, msg):
+    """快捷指令经 EMQX HTTP 接口发来的看板倒计时:{"k":"看板口令","until":"15:40","name":"闹钟"}
+    也可以 {"k":..,"min":30} 或 {"k":..,"stop":1}。只认看板口令,只能开始 / 取消倒计时。"""
+    try:
+        d = json.loads(msg.payload.decode("utf-8", errors="replace"))
+        if not isinstance(d, dict):
+            return
+        want = str(_board_cfg().get("key") or "")
+        if not want or not hmac.compare_digest(str(d.get("k") or "").encode(), want.encode()):
+            log("[看板] MQTT 倒计时口令不对,已忽略")
+            return
+        r = board_timer(d)
+        log(f"[看板] MQTT 倒计时: {r.get('msg')}")
+    except ApiError as e:
+        log(f"[看板] MQTT 倒计时没成功: {e}")
+    except Exception as e:
+        log(f"[看板] MQTT 倒计时出错: {e}")
+
+
 def _attach_loop():
     """等 task_trigger 的 MQTT 客户端建好,把请求 topic 挂上去。"""
     while True:
@@ -7970,6 +7994,7 @@ def _attach_loop():
 
     # 只给这个 topic 单独注册回调,task_trigger 原来的 on_message 不会收到它
     client.message_callback_add(TOPIC_REQ, _on_req)
+    client.message_callback_add(TOPIC_BOARD, _on_board_timer)
 
     orig = client.on_connect
 
@@ -7978,6 +8003,7 @@ def _attach_loop():
             orig(*args, **kwargs)
         try:
             client.subscribe(TOPIC_REQ, qos=1)
+            client.subscribe(TOPIC_BOARD, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
         except Exception as e:
             log(f"订阅 {TOPIC_REQ} 失败: {e}")
@@ -7986,6 +8012,7 @@ def _attach_loop():
     try:
         if client.is_connected():
             client.subscribe(TOPIC_REQ, qos=1)
+            client.subscribe(TOPIC_BOARD, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
     except Exception:
         pass

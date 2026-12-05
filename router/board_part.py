@@ -614,6 +614,8 @@ def board_timer(data):
     {"button": 1~3} 按 App 里设好的按钮;{"min": 分钟, "name": 标题} 自定义;{"stop": true} 取消"""
     if data.get("stop"):
         return _board_act({"act": "timer_stop"})
+    if data.get("until"):
+        return _board_act({"act": "timer_start", "until": str(data["until"]), "name": data.get("name") or ""})
     if data.get("button") not in (None, "", 0):
         try:
             i = int(data["button"]) - 1
