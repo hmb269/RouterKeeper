@@ -62,6 +62,7 @@ struct BoardCfg: Decodable {
     var timers: [Int]
     var timerSpeak: Bool?
     var ipadTts: Bool?
+    var ipadShow: Bool?
     var alarmMin: Int
     var timerNames: [String]
     var timerVids: [Int]
@@ -77,7 +78,7 @@ struct BoardCfg: Decodable {
     var qweatherHost: String
     var rainSrc: WeatherSrc
 
-    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
+    enum CodingKeys: String, CodingKey { case key, theme, custom, glow, seconds, city, lat, lon, message, countdowns, says, timers, timerNames, timerSpeak, ipadTts, ipadShow, alarmMin, timerVids, timerStopVid, switches, night, nbaTeams, caiyunSet, caiyunToken, weatherSrc, qweatherSet, qweatherKey, qweatherHost, rainSrc }
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -95,6 +96,7 @@ struct BoardCfg: Decodable {
         timers = (c.soft([Double].self, .timers, [60, 120])).map { Int($0) }
         timerSpeak = try? c.decode(Bool.self, forKey: .timerSpeak)
         ipadTts = try? c.decode(Bool.self, forKey: .ipadTts)
+        ipadShow = try? c.decode(Bool.self, forKey: .ipadShow)
         alarmMin = Int(c.soft(Double.self, .alarmMin, 10))
         timerNames = c.soft([String].self, .timerNames, [])
         timerVids = (c.soft([Double].self, .timerVids, [])).map { Int($0) }
@@ -238,6 +240,7 @@ struct BoardSettingsView: View {
     @State private var newSay = ""
     @State private var timerSpeak = true
     @State private var ipadTts = false
+    @State private var ipadShow = true
     @State private var alarmMin = 10
     @State private var tvids = [0, 0, 0]
     @State private var tstop = 0
@@ -257,7 +260,7 @@ struct BoardSettingsView: View {
         a.append(tvids.map { String($0) }.joined(separator: ",") + "/\(tstop)")
         a.append(nba.joined(separator: ","))
         a.append("\(timerSpeak)")
-        a.append("tts\(ipadTts)")
+        a.append("tts\(ipadTts)\(ipadShow)")
         a.append("\(alarmMin)")
         let sw: String = switches.sorted().map { String($0) }.joined(separator: ",")
         a.append(sw)
@@ -484,8 +487,9 @@ struct BoardSettingsView: View {
                 }
             } header: { Text("开关按钮") } footer: { Text("选几个虚拟开关放到看板上，点一下就开 / 关。最多 6 个。") }
             Section {
-                Toggle("iPad 自动朗读小爱推送", isOn: $ipadTts)
-            } header: { Text("iPad 朗读") } footer: { Text("打开后，小爱每念一条推送，iPad 也跟着念出来（用 iPad 自带的普通话声音）。iOS 规定网页打开后要先有人在屏幕上点一下才能出声：看板「小爱刚说」旁边出现「🔇 点一下屏幕开启朗读」时，随便点一下屏幕就行，之后一直自动念，直到 iPad 重启或看板更新。卡片上的「念」可以把正在显示的那条再念一遍。iPad 的音量和侧边静音开关会影响朗读。") }
+                Toggle("在 iPad 上显示推送", isOn: $ipadShow)
+                Toggle("iPad 自动朗读推送", isOn: $ipadTts)
+            } header: { Text("iPad 推送") } footer: { Text("这两个开关只管 iPad，跟小爱音箱开没开无关：小爱的播报总开关关了，推送照样显示在 iPad「最近推送」卡片上（标「小爱没念」），朗读开着 iPad 照样念。\n朗读用 iPad 自带的普通话声音。iOS 规定网页打开后要先有人在屏幕上点一下才能出声：卡片上出现「🔇 点一下屏幕，开启 iPad 朗读」时随便点一下就行，之后一直自动念，直到 iPad 重启或看板更新。卡片上的「念」可以把正在显示的那条再念一遍。iPad 的音量和侧边静音开关会影响朗读。") }
         }
     }
 
@@ -676,6 +680,7 @@ struct BoardSettingsView: View {
             nba = c.nbaTeams
             timerSpeak = c.timerSpeak ?? true
             ipadTts = c.ipadTts ?? false
+            ipadShow = c.ipadShow ?? true
             alarmMin = c.alarmMin
             switches = Set(c.switches)
             nightOn = c.night.on; nightFrom = hm(c.night.from); nightTo = hm(c.night.to); nightLevel = c.night.level
@@ -700,6 +705,7 @@ struct BoardSettingsView: View {
             "countdowns": countdowns.map { ["name": $0.name, "date": $0.date, "yearly": $0.yearly ?? false] },
             "timer_speak": timerSpeak,
             "ipad_tts": ipadTts,
+            "ipad_show": ipadShow,
             "alarm_min": alarmMin,
             "timers": tms.filter { $0 > 0 },
             "timer_names": zip(tms, tnames).filter { $0.0 > 0 }.map { $0.1.trimmingCharacters(in: .whitespaces) },

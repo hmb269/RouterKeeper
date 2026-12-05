@@ -40,7 +40,8 @@ BOARD_DEFAULT = {
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
-    "ipad_tts": False,                  # iPad 自动朗读小爱推送(要先在 iPad 上点一下屏幕)
+    "ipad_tts": False,                  # iPad 自动朗读推送(要先在 iPad 上点一下屏幕);跟小爱开没开无关
+    "ipad_show": True,                  # iPad 上显示推送;跟小爱开没开无关
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -161,6 +162,8 @@ def _board_save(data):
         c["timer_speak"] = bool(data["timer_speak"])
     if "ipad_tts" in data:
         c["ipad_tts"] = bool(data["ipad_tts"])
+    if "ipad_show" in data:
+        c["ipad_show"] = bool(data["ipad_show"])
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -531,6 +534,7 @@ def _board_data():
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
     out["ipad_tts"] = bool(c.get("ipad_tts"))
+    out["ipad_show"] = c.get("ipad_show") is not False
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -915,7 +919,8 @@ def _said_text(fn, a, kw):
     return text, frm
 
 
-def _said_record(text, frm=""):
+def _said_record(text, frm="", spk=True):
+    """记一条推送给看板用。spk=False 表示小爱没念(总开关关着),iPad 照样显示 / 朗读。"""
     text = str(text or "").strip()
     if not text:
         return
@@ -924,7 +929,10 @@ def _said_record(text, frm=""):
             lst = _read_json(SAID_RECENT_FILE, [])
             if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
                 return                                    # 同一句话同时走了两层,只记一次
-            lst.append({"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]})
+            it = {"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]}
+            if not spk:
+                it["spk"] = False
+            lst.append(it)
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
         pass
@@ -937,11 +945,12 @@ def _said_patch(sp):
     def wrap(fn, voice):
         def inner(*a, **kw):
             r = fn(*a, **kw)
-            if not (isinstance(r, dict) and r.get("muted")):
-                if voice:
-                    _said_record("（一段语音喊话）")
-                else:
-                    _said_record(*_said_text(fn, a, kw))
+            spk = not (isinstance(r, dict) and r.get("muted"))
+            if voice:
+                _said_record("（一段语音喊话）", "", spk)
+            else:
+                t, f = _said_text(fn, a, kw)
+                _said_record(t, f, spk)
             return r
         inner._rk_orig = fn
         return inner

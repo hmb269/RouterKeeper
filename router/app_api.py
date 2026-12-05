@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.1"
+VERSION = "8.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3327,7 +3327,8 @@ BOARD_DEFAULT = {
     "caiyun_token": "",                 # 彩云天气令牌;填了天气就用彩云,出错自动退回 Open-Meteo
     "qweather_key": "",                 # 和风天气 API Key,只用来取分钟级降雨
     "qweather_host": "",                # 和风天气 API Host(每个账号不一样,如 abc123.re.qweatherapi.com)
-    "ipad_tts": False,                  # iPad 自动朗读小爱推送(要先在 iPad 上点一下屏幕)
+    "ipad_tts": False,                  # iPad 自动朗读推送(要先在 iPad 上点一下屏幕);跟小爱开没开无关
+    "ipad_show": True,                  # iPad 上显示推送;跟小爱开没开无关
     "alarm_min": 10,                    # 时间到了全屏闪多少分钟,之后回到正常页面,留个「未确认」
     "switches": [],                     # 虚拟设备 id
     "night": {"on": True, "from": "23:00", "to": "06:30", "level": 0.35},
@@ -3448,6 +3449,8 @@ def _board_save(data):
         c["timer_speak"] = bool(data["timer_speak"])
     if "ipad_tts" in data:
         c["ipad_tts"] = bool(data["ipad_tts"])
+    if "ipad_show" in data:
+        c["ipad_show"] = bool(data["ipad_show"])
     if "alarm_min" in data:
         c["alarm_min"] = max(1, min(120, int(data["alarm_min"] or 10)))
     if isinstance(data.get("switches"), list):
@@ -3818,6 +3821,7 @@ def _board_data():
     out["timers"] = c.get("timers") or []
     out["alarm_min"] = int(c.get("alarm_min") or 10)
     out["ipad_tts"] = bool(c.get("ipad_tts"))
+    out["ipad_show"] = c.get("ipad_show") is not False
     out["timer_names"] = c.get("timer_names") or []
     out["rev"] = c.get("rev") or 0
     t = c.get("timer")
@@ -4202,7 +4206,8 @@ def _said_text(fn, a, kw):
     return text, frm
 
 
-def _said_record(text, frm=""):
+def _said_record(text, frm="", spk=True):
+    """记一条推送给看板用。spk=False 表示小爱没念(总开关关着),iPad 照样显示 / 朗读。"""
     text = str(text or "").strip()
     if not text:
         return
@@ -4211,7 +4216,10 @@ def _said_record(text, frm=""):
             lst = _read_json(SAID_RECENT_FILE, [])
             if lst and lst[-1].get("text") == text and time.time() - lst[-1].get("t", 0) < 10:
                 return                                    # 同一句话同时走了两层,只记一次
-            lst.append({"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]})
+            it = {"t": int(time.time()), "text": text[:300], "from": str(frm or "")[:20]}
+            if not spk:
+                it["spk"] = False
+            lst.append(it)
             _write_json(SAID_RECENT_FILE, lst[-20:])
     except Exception:
         pass
@@ -4224,11 +4232,12 @@ def _said_patch(sp):
     def wrap(fn, voice):
         def inner(*a, **kw):
             r = fn(*a, **kw)
-            if not (isinstance(r, dict) and r.get("muted")):
-                if voice:
-                    _said_record("（一段语音喊话）")
-                else:
-                    _said_record(*_said_text(fn, a, kw))
+            spk = not (isinstance(r, dict) and r.get("muted"))
+            if voice:
+                _said_record("（一段语音喊话）", "", spk)
+            else:
+                t, f = _said_text(fn, a, kw)
+                _said_record(t, f, spk)
             return r
         inner._rk_orig = fn
         return inner
@@ -4557,6 +4566,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 #sx .sh{font-size:12px;color:var(--fg3);letter-spacing:.04em}
 #sx .sh b{font-weight:400;color:var(--acc);margin-left:8px}
 #sx .sh i{font-style:normal;color:var(--fg3);margin-left:8px}
+#sx .sh em{font-style:normal;color:var(--fg3);margin-left:8px;padding:0 6px;border:1px solid var(--line);border-radius:6px;font-size:11px}
 .sb{display:inline-block;padding:6px 12px;margin:-6px 0 -6px 6px;border:1px solid var(--line);border-radius:99px;color:var(--fg);font-size:13px;letter-spacing:.04em;cursor:pointer}
 .sb.off{opacity:.3}
 .mute{display:block;margin:2px 0 6px;padding:5px 10px;border-radius:10px;background:rgba(255,255,255,.08);color:var(--warn);font-size:13px;text-align:center}
@@ -4756,10 +4766,11 @@ function sayClean(t){return String(t||"").replace(/^\s*\d{4}-\d{1,2}-\d{1,2}\s+\
 function sayShow(){
   clearTimeout(sayT);var L=saidList(),box=$("sv"),sx=$("sx");if(!box)return;
   sx.style.webkitTransition=sx.style.transition="none";sx.style.webkitTransform=sx.style.transform="translateY(0)";
-  if(!L.length){sx.innerHTML='<div class="px">小爱音箱播报的内容会显示在这里</div>';$("sn").innerHTML="";return}
+  if(D&&D.ipad_show===false){sx.innerHTML='<div class="px">推送不在 iPad 上显示'+(D.ipad_tts?'，有新推送照样会念':'')+'<br><small>在路由管家「家庭看板 → iPad 推送」里打开</small></div>';$("sn").innerHTML="";return}
+  if(!L.length){sx.innerHTML='<div class="px">收到的推送会显示在这里</div>';$("sn").innerHTML="";return}
   if(sayI>=L.length)sayI=L.length-1;if(sayI<0)sayI=0;var P=L[sayI];
   $("sn").innerHTML=(ttsHas?'<span class="sb" data-sp="read">念</span>':'')+'<span class="sb'+(sayI>=L.length-1?" off":"")+'" data-sp="prev">‹ 上一条</span><span class="sb'+(sayI?"":" off")+'" data-sp="new">最新</span>';
-  sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+esc(sayClean(P.text))+'</div>';
+  sx.innerHTML='<div class="sh">'+fmtT(P.t)+'　'+ago(P.t)+(P.from?'<b>'+esc(P.from)+'</b>':'')+(P.spk===false?'<em>小爱没念</em>':'')+(sayI?'<i>往前第 '+sayI+' 条</i>':'')+'</div><div class="st" id="sst">'+esc(sayClean(P.text))+'</div>';
   var st=$("sst"),fs=19;st.style.fontSize=fs+"px";
   while(fs>14&&sx.offsetHeight>box.clientHeight){fs--;st.style.fontSize=fs+"px"}
   var over=sx.offsetHeight-box.clientHeight;
@@ -4792,11 +4803,11 @@ function durCn(m){m=+m;if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小�
 function ago(t){var a=Math.max(0,Math.round((now()/1000-t)/60));return a<1?"刚刚":(a<60?a+" 分钟前":(a<1440?Math.floor(a/60)+" 小时前":Math.floor(a/1440)+" 天前"))}
 function renderActs(){
   var T=D.timer&&now()<D.timer.end*1000?D.timer:null;
-  var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
-  if(!$("sv"))$("push").innerHTML='<div class="th"><span>小爱刚说</span><span id="sn"></span></div><div id="tmu"></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';  var h="";
+  var key=JSON.stringify([D.timers,D.switches,T,D.timer,acked,D.said,D.ipad_show,D.ipad_tts,Math.floor(Date.now()/60000)]);if(key===actsKey)return;actsKey=key;
+  if(!$("sv"))$("push").innerHTML='<div class="th"><span>最近推送</span><span id="sn"></span></div><div id="tmu"></div><div class="sv" id="sv"><div id="sx"></div></div><div id="swb"></div>';  var h="";
   if(D.switches&&D.switches.length){h+='<div class="sw" style="margin-top:8px">';for(var i=0;i<D.switches.length;i++){var s=D.switches[i];h+='<div class="btn'+(s.on?" on":"")+'" data-sw="'+s.id+'">'+icon("power")+esc(s.name)+'</div>'}h+='</div>'}
   var swk=h!==swKey;if(swk){swKey=h;$("swb").innerHTML=h}
-  var sk=JSON.stringify(D.said||[]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow();ttsCheck()}else if(swk)sayShow()
+  var sk=JSON.stringify([D.said||[],D.ipad_show]);if(sk!==sayKey){sayKey=sk;sayI=0;sayShow();ttsCheck()}else if(swk)sayShow()
   ttsMute()
 
   var t=$("tmr");
@@ -5428,6 +5439,14 @@ def _speak_patch(sp):
         def inner(*a, **kw):
             if not _master_on() and not getattr(_speak_local, "bypass", False):
                 log(f"[音箱] 总开关关着,{what}没念")
+                try:   # 小爱不念,但看板 / iPad 照样要收到这条
+                    if what == "这段喊话":
+                        _said_record("（一段语音喊话）", "", False)
+                    else:
+                        _t, _f = _said_text(fn, a, kw)
+                        _said_record(_t, _f, False)
+                except Exception:
+                    pass
                 return {"ok": True, "muted": True, "msg": f"音箱总开关关着,{what}没念"}
             return fn(*a, **kw)
         inner._rk_orig = fn
