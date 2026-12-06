@@ -91,6 +91,8 @@ struct SettingsView: View {
 
                 FilesEntryCard()
 
+                TheftEntryCard()
+
                 AppearanceCard()
 
                 CardSection(footer: "小爱念消息要登录小米账号。登录失效时会提醒你，在这里填新的 passToken 就能换上，在外面也能换。") {
