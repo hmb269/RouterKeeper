@@ -7,6 +7,8 @@ struct PresenceView: View {
     @State private var error: String?
     @State private var toast: String?
     @State private var busy = false
+    @State private var customKind: String?       // 自己输入时间："dw" 开关门后多久 / "dm" 没开门多久
+    @State private var customText = ""
 
     @State private var editPerson: PersonDraft?
     @State private var editDevice: DeviceDraft?
@@ -48,6 +50,25 @@ struct PresenceView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .toast($toast)
+        .alert(customKind == "dw" ? "开关门后多久内没信号算出门" : "没开关门时，所有设备没信号多久算出门",
+               isPresented: Binding(get: { customKind != nil }, set: { if !$0 { customKind = nil } })) {
+            TextField("分钟", text: $customText).keyboardType(.numberPad)
+            Button("取消", role: .cancel) { customKind = nil }
+            Button("确定") {
+                let k = customKind ?? ""
+                let m = max(0, Int(customText.trimmingCharacters(in: .whitespaces)) ?? 0)
+                customKind = nil
+                if k == "dw" {
+                    let v = min(60, max(1, m)) * 60
+                    Task { await saveSetting(["dw": v], "开关门后 \(PresenceFmt.seconds(v)) 内没信号算出门") }
+                } else if k == "dm" {
+                    let v = m == 0 ? 1 : min(720, m) * 60
+                    Task { await saveSetting(["dm": v], "没开关门时：所有设备都没信号" + doorMaxText(v)) }
+                }
+            }
+        } message: {
+            Text(customKind == "dw" ? "输入分钟数，1 到 60。" : "输入分钟数，0 = 不用等、直接算出门，最多 720。")
+        }
         .task(id: api.connectGeneration) {
             guard api.isConnected else { return }
             while !Task.isCancelled {
@@ -348,8 +369,12 @@ struct PresenceView: View {
     }
 
     private static let holdOptions = [0, 300, 600, 900, 1200, 1800, 3600]
-    private static let doorWinOptions = [180, 300, 600, 900, 1200, 1800]
-    private static let doorMaxOptions = [0, 1800, 3600, 7200, 14400, 28800]
+    private static let doorWinOptions = [60, 120, 180, 300, 600, 900]
+    private static let doorMaxOptions = [1, 300, 600, 1800, 3600, 0]     // 1 = 不用等，按离家判定直接算；0 = 一直不算
+
+    private func doorMaxText(_ v: Int) -> String {
+        v == 0 ? "一直不算出门" : (v <= 1 ? "直接算出门" : "等 \(PresenceFmt.seconds(v)) 再算出门")
+    }
 
     /// 门磁确认出门（固件 1.5.0 起）：家庭 App 里「门打开时 → 打开某个虚拟开关」，ESP32 记下开门时间，
     /// 只有开门后一段时间内信号没了才算出门
@@ -399,36 +424,40 @@ struct PresenceView: View {
             }
             if let conf, let cur {
                 HStack {
-                    Text("开门后多久内没信号算出门").font(.caption)
+                    Text("开关门后多久内没信号算出门").font(.caption)
                     Spacer()
                     Menu {
                         ForEach(Self.doorWinOptions, id: \.self) { v in
-                            Button(PresenceFmt.seconds(v)) { Task { await saveSetting(["dw": v], "开门后 \(PresenceFmt.seconds(v)) 内没信号算出门") } }
+                            Button(PresenceFmt.seconds(v)) { Task { await saveSetting(["dw": v], "开关门后 \(PresenceFmt.seconds(v)) 内没信号算出门") } }
                         }
+                        Divider()
+                        Button("自己输入…") { customText = String((conf.dw ?? 600) / 60); customKind = "dw" }
                     } label: {
                         Text(PresenceFmt.seconds(conf.dw ?? 600)).font(.caption.weight(.semibold))
                     }
                 }
                 HStack {
-                    Text("没开门但所有设备都没信号").font(.caption)
+                    Text("没开关门、但这个人所有设备都没信号").font(.caption)
                     Spacer()
                     Menu {
                         ForEach(Self.doorMaxOptions, id: \.self) { v in
-                            Button(v == 0 ? "一直不算出门" : "\(PresenceFmt.seconds(v)) 后也算出门") {
-                                Task { await saveSetting(["dm": v], v == 0 ? "没开门就一直不算出门" : "没开门时 \(PresenceFmt.seconds(v)) 没信号也算出门") }
+                            Button(doorMaxText(v)) {
+                                Task { await saveSetting(["dm": v], "没开关门时：所有设备都没信号" + doorMaxText(v)) }
                             }
                         }
+                        Divider()
+                        Button("自己输入…") { customText = String(max(1, (conf.dm ?? 3600) / 60)); customKind = "dm" }
                     } label: {
-                        Text((conf.dm ?? 3600) == 0 ? "一直不算" : "\(PresenceFmt.seconds(conf.dm ?? 3600)) 后算").font(.caption.weight(.semibold))
+                        Text(doorMaxText(conf.dm ?? 3600)).font(.caption.weight(.semibold))
                     }
                 }
                 let ago = conf.dago ?? -1
-                Label(ago < 0 ? "开机后还没收到过开门信号。家庭 App 里设好自动化后，开一下门试试，这里会显示。"
-                              : "最近一次开门：\(PresenceFmt.seconds(ago)) 前",
+                Label(ago < 0 ? "开机后还没收到过开关门信号。家庭 App 里设好自动化后，开一下门试试，这里会显示。"
+                              : "最近一次开关门：\(PresenceFmt.seconds(ago)) 前",
                       systemImage: ago < 0 ? "exclamationmark.triangle.fill" : "door.left.hand.open")
                     .font(.caption)
                     .foregroundStyle(ago < 0 ? Color.orange : Theme.up)
-                Text("家庭 App → 自动化 → 新建 → 「门磁」打开时 → 打开「\(cur.name)」。ESP32 收到就记下开门时间，3 秒后自己关上。")
+                Text("家庭 App 里建两条自动化：「门磁」打开时 → 打开「\(cur.name)」；「门磁」关闭时 → 也打开「\(cur.name)」。开门、关门都算一次，从最后一次算起。这个开关 3 秒后自己关上。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
