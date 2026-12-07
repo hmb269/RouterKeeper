@@ -98,6 +98,7 @@ String cfgToJson(bool forBackup) {
   doc["nv"] = cfg.nextVid;
   JsonObject s = doc["s"].to<JsonObject>();
   s["away"]  = cfg.s.awaySec;
+  s["hold"]  = cfg.s.holdSec;
   s["zh"]    = cfg.s.zoneHold;
   s["zs"]    = cfg.s.zoneStale;
   s["sc"]    = cfg.s.scanMode;
@@ -166,6 +167,7 @@ bool cfgFromJson(const String& json, Config& out) {
   out.nextVid = doc["nv"] | 1;
   JsonObject s = doc["s"];
   out.s.awaySec   = s["away"] | 180;
+  out.s.holdSec   = s["hold"] | 600;
   out.s.zoneHold  = s["zh"]   | 10;
   out.s.zoneStale = s["zs"]   | 30;
   out.s.scanMode  = s["sc"]   | 1;

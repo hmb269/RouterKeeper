@@ -125,7 +125,7 @@ static void hState() {
     o["persist"] = v.persist; o["on"] = vState[v.id];
   }
   JsonObject s = d["s"].to<JsonObject>();
-  s["away"] = cfg.s.awaySec; s["rssi"] = cfg.s.rssiMin; s["zh"] = cfg.s.zoneHold; s["zs"] = cfg.s.zoneStale; s["scan"] = cfg.s.scanMode; s["mh"] = cfg.s.mqttHost; s["mp"] = cfg.s.mqttPort;
+  s["away"] = cfg.s.awaySec; s["hold"] = cfg.s.holdSec; s["rssi"] = cfg.s.rssiMin; s["zh"] = cfg.s.zoneHold; s["zs"] = cfg.s.zoneStale; s["scan"] = cfg.s.scanMode; s["mh"] = cfg.s.mqttHost; s["mp"] = cfg.s.mqttPort;
   s["mu"] = cfg.s.mqttUser; s["mwset"] = cfg.s.mqttPass.length() > 0; s["pre"] = cfg.s.prefix;
   s["lp"] = cfg.s.ledPin; s["lb"] = cfg.s.ledBright; s["wpset"] = cfg.s.webPass.length() > 0;
 
@@ -307,6 +307,7 @@ static void hSettings() {
   JsonDocument d; if (!body(d)) return;
   bool mqttChanged = false;
   if (d["away"].is<int>()) cfg.s.awaySec = constrain((int)d["away"], 0, 3600);
+  if (d["hold"].is<int>()) cfg.s.holdSec = constrain((int)d["hold"], 0, 7200);
   if (d["zh"].is<int>()) cfg.s.zoneHold = constrain((int)d["zh"], 0, 600);
   if (d["zs"].is<int>()) cfg.s.zoneStale = constrain((int)d["zs"], 5, 600);
   bool scanChanged = false;

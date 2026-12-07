@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.4.1"
+#define FW_VERSION      "1.4.2"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -87,6 +87,7 @@ struct VDev {
 
 struct Settings {
   uint16_t awaySec   = 180;              // 多久没检测到算离家（0 = 一扫不到就算）
+  uint16_t holdSec   = 600;              // 「以手表为准」时：手表没信号但同一人的手机还在，再多等多久才算出门（0 = 不多等）
   uint16_t zoneHold  = 10;               // 新区域要连续待满多少秒才切过去（防乱跳）
   uint16_t zoneStale = 30;               // 多少秒没收到信号就不算在任何区域
   uint8_t  scanMode  = 1;                // 蓝牙扫描强度：0 省电 25%，1 均衡 70%，2 全力 100%

@@ -38,6 +38,7 @@ bool devicePresent(const Device& d, uint32_t now) {
 
 static bool computeHome(const Person& p, uint32_t now) {
   bool hasWatch = false, watchHere = false, anyHere = false;
+  uint32_t watchLast = 0;                  // 这个人的手表最后一次收到蓝牙信号的时间
   if (p.rule == RULE_DEV) {
     Device* m = findDevice(p.main);
     if (m && m->person == p.id) return devicePresent(*m, now);    // 那台设备删了就退回「任一设备」
@@ -45,10 +46,22 @@ static bool computeHome(const Person& p, uint32_t now) {
   for (auto& d : cfg.devices) {
     if (d.person != p.id) continue;
     bool here = devicePresent(d, now);
-    if (d.type == DEV_WATCH) { hasWatch = true; if (here) watchHere = true; }
+    if (d.type == DEV_WATCH) {
+      hasWatch = true;
+      if (here) watchHere = true;
+      uint32_t l = devRt[d.id].lastBleMs;
+      if (l && (!watchLast || (int32_t)(l - watchLast) > 0)) watchLast = l;
+    }
     if (here) anyHere = true;
   }
-  if (p.rule == RULE_WATCH && hasWatch) return watchHere;
+  if (p.rule == RULE_WATCH && hasWatch) {
+    if (watchHere) return true;
+    // 手表睡觉、充电、被身体挡住时蓝牙广播会断几十秒；这时同一个人的手机还在家（蓝牙或 Wi-Fi），
+    // 就再多等 holdSec 秒，手表一直没回来才算出门。真出门时手机一般也跟着走了，照样按离家判定算。
+    if (anyHere && perRt[p.id].home && cfg.s.holdSec && watchLast &&
+        (int32_t)(now - watchLast) < (int32_t)(awayMs() + (uint32_t)cfg.s.holdSec * 1000UL)) return true;
+    return false;
+  }
   return anyHere;
 }
 

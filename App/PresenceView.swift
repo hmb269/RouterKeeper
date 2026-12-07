@@ -282,6 +282,8 @@ struct PresenceView: View {
         CardSection(title: "检测设置") {
             awayRow(st)
             RowDivider()
+            holdRow(st)
+            RowDivider()
             scanRow(st)
             RowDivider()
             rssiRow(st)
@@ -338,6 +340,47 @@ struct PresenceView: View {
             } else if away == 0 {
                 Label("0 秒按 1.5 秒算：一次没扫到就算出门。", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private static let holdOptions = [0, 300, 600, 900, 1200, 1800, 3600]
+
+    /// 手表没信号、手机还在家时多等多久（固件 1.4.2 起）
+    @ViewBuilder
+    private func holdRow(_ st: PresenceState) -> some View {
+        let hold = st.s?.hold
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手机在家时多等")
+                    Text(hold == nil ? "要先把 ESP32 固件升级到 1.4.2（在家 → 进阶 → 固件升级）"
+                                     : "以手表为准的人：手表断了信号但手机还在家，再等这么久手表还没回来才算出门")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let hold {
+                    Menu {
+                        ForEach(Self.holdOptions, id: \.self) { v in
+                            Button {
+                                Task { await saveSetting(["hold": v], v == 0 ? "手机在家时不多等" : "手机在家时多等 \(PresenceFmt.seconds(v))") }
+                            } label: {
+                                let t = v == 0 ? "不多等" : PresenceFmt.seconds(v)
+                                if v == hold { Label(t, systemImage: "checkmark") } else { Text(t) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(hold == 0 ? "不多等" : PresenceFmt.seconds(hold))
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .disabled(busy)
+                }
             }
         }
         .padding(.vertical, 10)
