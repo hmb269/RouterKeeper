@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.6"
+VERSION = "8.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4837,7 +4837,9 @@ function ttsUnlock(t){if(!ttsHas||ttsOk)return;if(t&&t.getAttribute&&t.getAttrib
 var ttsMsgT=null;
 function ttsMsg(h,ms){var m=$("tmu");if(!m)return;clearTimeout(ttsMsgT);m.innerHTML=h?'<div class="mute">'+h+'</div>':'';if(h&&ms)ttsMsgT=setTimeout(function(){ttsMsgT=null;ttsMute()},ms)}
 function ttsMute(){if(ttsMsgT)return;var m=$("tmu");if(!m)return;m.innerHTML=(D&&D.ipad_tts&&ttsHas&&!ttsOk)?'<div class="mute">🔇 点一下屏幕，开启 iPad 朗读</div>':''}
-function ttsGo(t,show){t=String(t).replace(/\[[^\]]{1,4}\]/g," ").replace(/[\uD800-\uDFFF\u2600-\u27BF\uFE0F]/g,"").replace(/https?:\/\/\S+/g,"链接");var u=new SpeechSynthesisUtterance(t.slice(0,300)),st=0;u.lang="zh-CN";u.rate=1;u.volume=1;
+// 念之前去掉:表情和各种符号(▶️ ⏰ ✅ ☀️ 这类)、[图片] 这类标记、网址
+var TTS_SYM=/[\uD800-\uDFFF\u2190-\u21FF\u2300-\u23FF\u2460-\u24FF\u25A0-\u27BF\u2900-\u297F\u2B00-\u2BFF\u3030\u303D\u3297\u3299\u200D\u20E3\uFE0E\uFE0F]/g;
+function ttsGo(t,show){t=String(t).replace(/\[[^\]]{1,4}\]/g," ").replace(TTS_SYM," ").replace(/https?:\/\/\S+/g,"链接").replace(/\s+/g," ").trim();var u=new SpeechSynthesisUtterance(t.slice(0,300)),st=0;u.lang="zh-CN";u.rate=1;u.volume=1;
   if(show){u.onstart=function(){st=1;ttsMsg("🔊 正在念…",60000)};u.onend=function(){ttsMsg("",0);ttsMute()};
     u.onerror=function(e){st=1;ttsMsg("iPad 没念出来（"+esc(e&&e.error||"出错")+"）",8000)};
     setTimeout(function(){if(!st)ttsMsg("iPad 没出声：看看音量、侧边静音开关和控制中心的静音",10000)},2500)}
@@ -4847,8 +4849,14 @@ function ttsSay(t,now){if(!ttsHas||!t)return;try{
   else ttsGo(t,now)}catch(e){ttsMsg("iPad 朗读出错："+esc(String(e)),8000)}}
 // 新推送:页面刚打开时只记下最新一条的时间,不念旧的;之后比它新的按时间顺序念
 // 念的内容跟小爱一样:「张三发来微信：内容」;日期时间、星期、[链接]、表情、网址都不念
-function ttsText(P){var t=String(P.text||"").replace(/\d{4}\s*[-\/.年]\s*\d{1,2}\s*[-\/.月]\s*\d{1,2}\s*日?(\s*\d{1,2}[:：]\d{2}([:：]\d{2})?)?/g," ")
-  .replace(/(^|\s)\d{1,2}[:：]\d{2}[:：]\d{2}(?=\s|$)/g," ").replace(/(星期|周)[一二三四五六日天]/g," ").replace(/\s+/g," ").replace(/^[\s，,。:：]+/,"").trim();
+function ttsStrip(x){return String(x||"")
+  .replace(/\d{2,4}\s*[-\/.年]\s*\d{1,2}\s*[-\/.月]\s*\d{1,2}\s*[日号]?/g," ")     // 2026-12-07、2026/12/7、2026年12月7日
+  .replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g," ")                                  // 12月7日
+  .replace(/\d{1,2}\s*[:：]\s*\d{2}(\s*[:：]\s*\d{2})?/g," ")                        // 09:44、09:44:27
+  .replace(/\d{1,2}\s*[点时]\s*\d{1,2}\s*分(\s*\d{1,2}\s*秒)?/g," ")                  // 9点44分
+  .replace(/(星期|周|礼拜)[一二三四五六日天]/g," ")
+  .replace(TTS_SYM," ").replace(/\s+/g," ").replace(/^[\s，,。:：、\-·|]+/,"").trim()}
+function ttsText(P){var t=ttsStrip(P.text);
   var f=String(P.from||"").trim();if(!f||f==="家庭看板")return t;
   if(P.app==="wechat")return f+"发来微信："+t;if(P.app==="sms")return f+"发来短信："+t;return f+"："+t}
 function ttsCheck(){var L=saidList(),mx=0,i,nw=[];for(i=0;i<L.length;i++)if((L[i].t||0)>mx)mx=L[i].t||0;
