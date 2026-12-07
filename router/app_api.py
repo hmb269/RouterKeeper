@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.8"
+VERSION = "8.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1593,6 +1593,12 @@ def presence_settings(data):
         body["away"] = max(0, min(3600, int(data["away"])))
     if "hold" in data:
         body["hold"] = max(0, min(7200, int(data["hold"])))
+    if "door" in data:
+        body["door"] = max(0, min(255, int(data["door"])))
+    if "dw" in data:
+        body["dw"] = max(60, min(3600, int(data["dw"])))
+    if "dm" in data:
+        body["dm"] = max(0, min(43200, int(data["dm"])))
     if "zh" in data:
         body["zh"] = max(0, min(600, int(data["zh"])))
     if "zs" in data:

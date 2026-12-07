@@ -3,6 +3,7 @@
 #include <Preferences.h>
 
 bool vState[256];
+uint32_t lastDoorMs = 0;
 static uint32_t offAt[256];
 static int8_t   pending[256];
 static bool     dirty = false;
@@ -45,6 +46,12 @@ void virtInit() {
 void virtSet(uint8_t id, bool on, const char* src) {
   VDev* v = findVirtual(id);
   if (!v || v->type == V_BUTTON) return;
+  if (on && id == cfg.s.doorVid) {
+    // 门磁：每次被打开都记一次开门时间；没设自动关的话 3 秒后自己关上，下次开门才能再触发
+    lastDoorMs = millis() | 1;
+    Serial.printf("[在家] 开门了（%s）\n", src);
+    if (!v->autoOff) { offAt[id] = (millis() + 3000UL) | 1; }
+  }
   if (on && v->autoOff) { offAt[id] = millis() + (uint32_t)v->autoOff * 1000UL; if (!offAt[id]) offAt[id] = 1; }
   else if (!on) offAt[id] = 0;
   if (vState[id] == on) return;

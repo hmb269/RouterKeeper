@@ -282,6 +282,8 @@ struct PresenceView: View {
         CardSection(title: "检测设置") {
             awayRow(st)
             RowDivider()
+            doorRow(st)
+            RowDivider()
             holdRow(st)
             RowDivider()
             scanRow(st)
@@ -346,6 +348,109 @@ struct PresenceView: View {
     }
 
     private static let holdOptions = [0, 300, 600, 900, 1200, 1800, 3600]
+    private static let doorWinOptions = [180, 300, 600, 900, 1200, 1800]
+    private static let doorMaxOptions = [0, 1800, 3600, 7200, 14400, 28800]
+
+    /// 门磁确认出门（固件 1.5.0 起）：家庭 App 里「门打开时 → 打开某个虚拟开关」，ESP32 记下开门时间，
+    /// 只有开门后一段时间内信号没了才算出门
+    @ViewBuilder
+    private func doorRow(_ st: PresenceState) -> some View {
+        let conf = st.s
+        let switches = (st.virtual ?? []).filter { ["switch", "outlet", "light"].contains($0.type) }
+        let cur = switches.first { $0.id == (conf?.door ?? 0) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("门磁确认出门")
+                    Text(conf?.door == nil ? "要先把 ESP32 固件升级到 1.5.0（在家 → 进阶 → 固件升级）"
+                         : "开过门才算出门：睡觉时手表信号断了也不会误报")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if conf?.door != nil {
+                    Menu {
+                        Button {
+                            Task { await saveSetting(["door": 0], "不用门磁确认了") }
+                        } label: {
+                            if cur == nil { Label("不用", systemImage: "checkmark") } else { Text("不用") }
+                        }
+                        ForEach(switches) { v in
+                            Button {
+                                Task { await saveSetting(["door": v.id], "开门信号用「\(v.name)」") }
+                            } label: {
+                                if v.id == cur?.id { Label(v.name, systemImage: "checkmark") } else { Text(v.name) }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            Task { await createDoorSwitch() }
+                        } label: { Label("新建「大门开了」开关", systemImage: "plus") }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(cur?.name ?? "不用")
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .disabled(busy)
+                }
+            }
+            if let conf, let cur {
+                HStack {
+                    Text("开门后多久内没信号算出门").font(.caption)
+                    Spacer()
+                    Menu {
+                        ForEach(Self.doorWinOptions, id: \.self) { v in
+                            Button(PresenceFmt.seconds(v)) { Task { await saveSetting(["dw": v], "开门后 \(PresenceFmt.seconds(v)) 内没信号算出门") } }
+                        }
+                    } label: {
+                        Text(PresenceFmt.seconds(conf.dw ?? 600)).font(.caption.weight(.semibold))
+                    }
+                }
+                HStack {
+                    Text("没开门但所有设备都没信号").font(.caption)
+                    Spacer()
+                    Menu {
+                        ForEach(Self.doorMaxOptions, id: \.self) { v in
+                            Button(v == 0 ? "一直不算出门" : "\(PresenceFmt.seconds(v)) 后也算出门") {
+                                Task { await saveSetting(["dm": v], v == 0 ? "没开门就一直不算出门" : "没开门时 \(PresenceFmt.seconds(v)) 没信号也算出门") }
+                            }
+                        }
+                    } label: {
+                        Text((conf.dm ?? 3600) == 0 ? "一直不算" : "\(PresenceFmt.seconds(conf.dm ?? 3600)) 后算").font(.caption.weight(.semibold))
+                    }
+                }
+                let ago = conf.dago ?? -1
+                Label(ago < 0 ? "开机后还没收到过开门信号。家庭 App 里设好自动化后，开一下门试试，这里会显示。"
+                              : "最近一次开门：\(PresenceFmt.seconds(ago)) 前",
+                      systemImage: ago < 0 ? "exclamationmark.triangle.fill" : "door.left.hand.open")
+                    .font(.caption)
+                    .foregroundStyle(ago < 0 ? Color.orange : Theme.up)
+                Text("家庭 App → 自动化 → 新建 → 「门磁」打开时 → 打开「\(cur.name)」。ESP32 收到就记下开门时间，3 秒后自己关上。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func createDoorSwitch() async {
+        busy = true
+        do {
+            _ = try await api.get("presence.virtual", ["id": 0, "name": "大门开了", "type": "switch", "auto_off": 3, "persist": false],
+                                  as: PresenceResp.self)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await load()
+            if let v = (st?.virtual ?? []).last(where: { $0.name == "大门开了" }) {
+                busy = false
+                await saveSetting(["door": v.id], "已新建「大门开了」，去家庭 App 设自动化")
+                return
+            }
+            toast = "开关建好了，在上面选它"
+        } catch { toast = error.localizedDescription }
+        busy = false
+    }
 
     /// 手表没信号、手机还在家时多等多久（固件 1.4.2 起）
     @ViewBuilder

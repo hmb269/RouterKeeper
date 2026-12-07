@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.4.2"
+#define FW_VERSION      "1.5.0"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -87,6 +87,9 @@ struct VDev {
 
 struct Settings {
   uint16_t awaySec   = 180;              // 多久没检测到算离家（0 = 一扫不到就算）
+  uint8_t  doorVid   = 0;                // 门磁确认出门：家庭 App 里开门时打开的那个虚拟开关 id（0 = 不用）
+  uint16_t doorWin   = 600;              // 开门后多少秒内信号没了才算出门
+  uint16_t doorMax   = 3600;             // 没检测到开门，但这个人所有设备都没信号这么久，也算出门（0 = 不算）
   uint16_t holdSec   = 600;              // 「以手表为准」时：手表没信号但同一人的手机还在，再多等多久才算出门（0 = 不多等）
   uint16_t zoneHold  = 10;               // 新区域要连续待满多少秒才切过去（防乱跳）
   uint16_t zoneStale = 30;               // 多少秒没收到信号就不算在任何区域
@@ -144,6 +147,7 @@ extern uint8_t       devZone[256];     // 设备当前所在区域 id，0 = 不�
 extern bool          hkZoneOcc[256];
 extern bool          hkSensor[256];
 extern bool          vState[256];      // 虚拟设备状态
+extern uint32_t      lastDoorMs;       // 最近一次开门（门磁虚拟开关被打开）的时间，0 = 开机后还没开过
 extern String        nodeId;
 extern uint32_t      rebootAt;
 extern int           hsStatus;

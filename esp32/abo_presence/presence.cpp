@@ -65,6 +65,22 @@ static bool computeHome(const Person& p, uint32_t now) {
   return anyHere;
 }
 
+// 门磁确认出门：设了门磁虚拟开关后，只有最近开过门才允许判成出门。
+// 没开过门但这个人所有设备都没信号很久了（doorMax），也算出门，免得门磁漏报时一直卡在「在家」。
+static bool doorAllowsLeave(const Person& p, uint32_t now) {
+  if (!cfg.s.doorVid || !findVirtual(cfg.s.doorVid)) return true;
+  if (lastDoorMs && (int32_t)(now - lastDoorMs) < (int32_t)((uint32_t)cfg.s.doorWin * 1000UL + awayMs())) return true;
+  if (!cfg.s.doorMax) return false;
+  uint32_t last = 0;
+  for (auto& d : cfg.devices) {
+    if (d.person != p.id) continue;
+    if (devicePresent(d, now)) return false;                 // 还有设备在家：肯定不算
+    uint32_t l = devRt[d.id].lastBleMs;
+    if (l && (!last || (int32_t)(l - last) > 0)) last = l;
+  }
+  return !last || (int32_t)(now - last) >= (int32_t)((uint32_t)cfg.s.doorMax * 1000UL);
+}
+
 static void saveHomeSet() {
   String s;
   for (auto& p : cfg.people) if (perRt[p.id].home) { if (s.length()) s += ","; s += String(p.id); }
@@ -226,6 +242,7 @@ void presenceLoop() {
   for (auto& p : cfg.people) {
     bool home = computeHome(p, now);
     if (!home && perRt[p.id].home && inGrace) home = true;   // 刚开机：等满一个离家周期再判断
+    if (!home && perRt[p.id].home && !doorAllowsLeave(p, now)) home = true;   // 没开过门：不算出门
     if (home != perRt[p.id].home) {
       perRt[p.id].home      = home;
       perRt[p.id].changedMs = now;
