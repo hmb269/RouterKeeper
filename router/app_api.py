@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "8.9"
+VERSION = "9.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7537,12 +7537,56 @@ def _mi_patch_log(sp):
         pass
 
 
+def _mi_patch_lib():
+    """修 miservice 的一个坑:云端令牌(serviceToken)过期时,它会把整个登录凭据连 passToken 一起扔掉,
+    改用账号密码重新登录(路由器上基本都会失败,还容易触发小米风控),失败后再把 .mi.token 文件删掉。
+    结果就是:passToken 明明还能用,却显示「登录失效」。
+    这里改成:要重新登录时,先从 .mi.token.bak 把 passToken 拿回来,用它换新的 serviceToken;
+    登录失败也不删文件。这个进程里 speak.py、电饭锅、检查都用同一个 miservice,改一处全都生效。"""
+    try:
+        import miservice
+    except Exception:
+        return
+    MA = getattr(miservice, "MiAccount", None)
+    if MA is None or getattr(MA, "_rk_patched", False):
+        return
+    orig_login = MA.login
+
+    async def login(self, sid):
+        try:
+            tok = self.token if isinstance(self.token, dict) else None
+            if not tok or not tok.get("passToken"):
+                bak = _read_json(_mi_token_path() + ".bak", {})
+                if bak.get("passToken") and bak.get("userId"):
+                    self.token = {k: bak[k] for k in ("deviceId", "userId", "passToken") if bak.get(k)}
+                    log(f"[小米账号] 重新登录:用备份里的 passToken 换新的令牌({sid})")
+        except Exception:
+            pass
+        return await orig_login(self, sid)
+
+    MA.login = login
+    MA._rk_patched = True
+    TS = getattr(miservice, "MiTokenStore", None)
+    if TS is not None and not getattr(TS, "_rk_patched", False):
+        orig_save = TS.save_token
+
+        def save_token(self, token=None):
+            if token is None:              # 原来:登录失败就删掉 .mi.token。现在:留着,下次还能用 passToken
+                return
+            return orig_save(self, token)
+
+        TS.save_token = save_token
+        TS._rk_patched = True
+    log("[小米账号] 已打补丁:令牌过期时用 passToken 自动续,不再丢掉登录凭据")
+
+
 def _mi_check_now():
-    """主动查一次:用 speak.py 自己的登录方式列一下音箱。"""
+    """主动查一次:用 speak.py 自己的登录方式列一下音箱。第一次失败(令牌过期)会用 passToken 重登再试一次。"""
     sp = _g.get("_speak")
     if sp is None or not hasattr(sp, "_account"):
         raise ApiError("小爱模块没加载")
     import asyncio
+    _mi_patch_lib()
 
     async def run():
         from aiohttp import ClientSession
@@ -7550,15 +7594,28 @@ def _mi_check_now():
         async with ClientSession() as s:
             return await MiNAService(sp._account(s)).device_list()
 
-    try:
-        devs = asyncio.run(run())
-        if not isinstance(devs, list):
-            raise RuntimeError(f"返回不对:{str(devs)[:80]}")
-        _mi_set_state(True, "", "检查")
-        return [d.get("name") or d.get("alias") or "音箱" for d in devs]
-    except Exception as e:
-        _mi_set_state(False, str(e), "检查")
-        return None
+    last = None
+    for i in range(2):
+        try:
+            devs = asyncio.run(run())
+            if not isinstance(devs, list):
+                raise RuntimeError(f"返回不对:{str(devs)[:80]}")
+            _mi_set_state(True, "", "检查")
+            return [d.get("name") or d.get("alias") or "音箱" for d in devs]
+        except Exception as e:
+            last = e
+            log(f"[小米账号] 检查第 {i + 1} 次失败: {e}")
+            if i == 0:
+                # 把过期的云端令牌清掉,只留 passToken,下一次强制用 passToken 重新换
+                try:
+                    bak = _read_json(_mi_token_path() + ".bak", {})
+                    if bak.get("passToken"):
+                        _write_json(_mi_token_path(), {k: bak[k] for k in ("deviceId", "userId", "passToken") if bak.get(k)})
+                except Exception:
+                    pass
+                time.sleep(1)
+    _mi_set_state(False, str(last), "检查")
+    return None
 
 
 def _mi_loop():
@@ -7568,6 +7625,7 @@ def _mi_loop():
         try:
             _mi_patch_log(_g.get("_speak"))
             _mi_patch_tts(_g.get("_speak"))
+            _mi_patch_lib()
             if not _mi_local_cfg().get("token") and not _mi_local_cfg().get("tried"):
                 c0 = _mi_local_cfg()
                 c0["tried"] = True
