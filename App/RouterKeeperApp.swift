@@ -83,12 +83,20 @@ struct RootView: View {
               autoTried != bundled,
               let info = try? await api.get("ping", as: PingInfo.self),
               BundledRouter.newer(bundled, than: info.version) else { return }
-        do {
-            _ = try await api.lan("system.update", ["code": code], as: MsgResp.self)
-            autoTried = bundled
-            autoMsg = "路由器端已自动更新：v\(info.version) → v\(bundled)"
-        } catch {
-            // 不在家（内网连不上）就安静地跳过，下次打开 App 再试
+        // 路由器要先检查语法、备份旧版，文件大了要好几秒；给足时间，失败再试一次
+        for attempt in 0..<2 {
+            do {
+                _ = try await api.lan("system.update", ["code": code], as: MsgResp.self, timeout: 45)
+                autoTried = bundled
+                autoMsg = "路由器端已自动更新：v\(info.version) → v\(bundled)"
+                UserDefaults.standard.removeObject(forKey: "routerAutoUpdateErr")
+                return
+            } catch {
+                // 不在家（内网连不上）就安静地跳过，下次打开 App 再试；原因记下来，设置页里能看到
+                UserDefaults.standard.set("\(Date().formatted(date: .omitted, time: .shortened)) 自动更新没成功：\(error.localizedDescription)",
+                                          forKey: "routerAutoUpdateErr")
+                if attempt == 0 { try? await Task.sleep(nanoseconds: 4_000_000_000) }
+            }
         }
     }
 

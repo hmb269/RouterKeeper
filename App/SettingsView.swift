@@ -345,7 +345,8 @@ struct RouterUpdateCard: View {
     }
 
     var body: some View {
-        CardSection(title: "路由器端", footer: "App 里带着对应版本的 app_api.py，点更新会通过家里内网发给路由器：先检查语法、备份旧版，再自动重启服务。要连家里 Wi-Fi。") {
+        CardSection(title: "路由器端", footer: "App 里带着对应版本的 app_api.py，点更新会通过家里内网发给路由器：先检查语法、备份旧版，再自动重启服务。要连家里 Wi-Fi。"
+                    + (needs ? (UserDefaults.standard.string(forKey: "routerAutoUpdateErr").map { "\n" + $0 } ?? "") : "")) {
             HStack(spacing: 12) {
                 GradientIcon(symbol: needs ? "arrow.down.circle.fill" : "checkmark.seal.fill",
                              colors: needs ? (.orange, Color(red: 1.0, green: 0.4, blue: 0.4)) : (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
@@ -394,7 +395,7 @@ struct RouterUpdateCard: View {
         busy = true
         defer { busy = false }
         do {
-            let r = try await api.lan("system.update", ["code": code], as: MsgResp.self)
+            let r = try await api.lan("system.update", ["code": code], as: MsgResp.self, timeout: 45)
             ok = true
             message = r.msg
             onUpdated(bundled)
