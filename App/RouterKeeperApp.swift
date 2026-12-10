@@ -62,6 +62,7 @@ struct RootView: View {
         .onAppear {
             if !api.isConfigured { tab = 4 }
             KeyboardDismisser.shared.install()
+            LocalNetworkPrompt.trigger()
         }
         .task(id: api.connectGeneration) {
             await autoUpdateRouter()
