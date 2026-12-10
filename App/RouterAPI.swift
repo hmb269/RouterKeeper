@@ -204,7 +204,22 @@ final class RouterAPI: ObservableObject {
         do {
             (respData, _) = try await URLSession.shared.data(for: req)
         } catch {
-            throw APIError.msg("连不上路由器内网（\(host)）。改脚本要连家里 Wi-Fi；第一次用还要在弹窗里允许「本地网络」")
+            // 分清是哪种连不上，方便排查
+            let code = (error as? URLError)?.code
+            let why: String
+            switch code {
+            case .timedOut?:
+                why = "等了 \(Int(timeout)) 秒路由器没回复（路由器忙或卡住了）"
+            case .cannotConnectToHost?:
+                why = "路由器 \(Self.lanPort) 端口没响应（路由管家服务可能没在运行）"
+            case .notConnectedToInternet?, .cannotFindHost?, .networkConnectionLost?:
+                why = "手机到不了这个地址：要连家里 Wi-Fi，并在 设置 → 隐私与安全性 → 本地网络 里打开路由管家"
+            case .cancelled?:
+                why = "请求被中断了（App 切到后台或重新连接）"
+            default:
+                why = error.localizedDescription
+            }
+            throw APIError.msg("连不上路由器内网（\(host)）：\(why)")
         }
         guard let obj = try JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
             throw APIError.msg("路由器返回的数据看不懂")
