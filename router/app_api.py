@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.2"
+VERSION = "9.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -802,6 +802,7 @@ def ping(data):
         "load": " ".join(load[:3]),
         "mem_total_mb": mem.get("MemTotal"),
         "mem_free_mb": mem.get("MemAvailable"),
+        "lan_ok": _lan_health.get("ok"),
     }
 
 
@@ -3275,6 +3276,8 @@ def _start_lan_server():
             resp["id"] = req.get("id")
             self._send(200, resp)
 
+        timeout = 60                     # 慢客户端最多占一分钟,不让它一直挂着
+
         def log_message(self, fmt, *args):
             pass
 
@@ -3290,6 +3293,39 @@ def _start_lan_server():
                 time.sleep(30)
 
     threading.Thread(target=serve, daemon=True).start()
+    threading.Thread(target=_lan_watchdog, daemon=True).start()
+
+
+_lan_health = {"ok": None, "at": "", "fails": 0}
+
+
+def _lan_watchdog():
+    """每分钟自己连一下 8089:连续 3 次没回应(服务卡死),就重启路由管家服务。最多 15 分钟重启一次。"""
+    import urllib.request, urllib.error
+    time.sleep(90)
+    last_restart = 0.0
+    while True:
+        ok = False
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{LAN_PORT}/rk-health", timeout=8).read()
+            ok = True
+        except urllib.error.HTTPError:
+            ok = True                      # 回了 404 之类也算活着
+        except Exception:
+            ok = False
+        _lan_health.update(ok=ok, at=f"{datetime.now():%m-%d %H:%M}", fails=0 if ok else _lan_health["fails"] + 1)
+        if not ok and _lan_health["fails"] >= 3 and time.time() - last_restart > 900:
+            last_restart = time.time()
+            log("内网通道(8089)连续 3 次没回应,重启路由管家服务")
+            threading.Thread(target=_restart_self, daemon=True).start()
+        time.sleep(60)
+
+
+def system_restart(data):
+    """App 里点「重启路由管家服务」:走 MQTT 也能用(内网通道卡住时靠它救)。"""
+    log("App 要求重启路由管家服务")
+    threading.Thread(target=_restart_self, daemon=True).start()
+    return {"msg": "路由管家服务正在重启，大约 10 秒后恢复"}
 
 
 # >>> BOARD(由 embed_board.py 生成,改 board_part.py / board.html)
@@ -8085,6 +8121,7 @@ ACTIONS = {
     "scripts.log": scripts_log,
     "scripts.stop": scripts_stop,
     "system.update": system_update,
+    "system.restart": system_restart,
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
     "speaker.status": speaker_status,

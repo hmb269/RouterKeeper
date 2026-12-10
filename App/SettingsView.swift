@@ -337,8 +337,22 @@ struct RouterUpdateCard: View {
     @State private var message: String?
     @State private var ok = true
     @State private var confirm = false
+    @State private var confirmRestart = false
 
     private var bundled: String { BundledRouter.version ?? "?" }
+
+    private func restartService() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let r = try await api.get("system.restart", as: MsgResp.self, timeout: 10)
+            ok = true
+            message = r.msg
+        } catch {
+            ok = false
+            message = error.localizedDescription
+        }
+    }
     private var needs: Bool {
         guard let r = routerVersion, let b = BundledRouter.version else { return false }
         return BundledRouter.newer(b, than: r)
@@ -384,6 +398,23 @@ struct RouterUpdateCard: View {
                     .foregroundStyle(ok ? Theme.up : Theme.down)
                     .padding(.vertical, 10)
             }
+            RowDivider()
+            Button {
+                confirmRestart = true
+            } label: {
+                Label("重启路由管家服务", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .disabled(busy || !api.isConnected)
+        }
+        .confirmationDialog("重启路由管家服务？", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("重启") { Task { await restartService() } }
+        } message: {
+            Text("内网连不上、更新卡住时用。路由器上的任务、播报会停十秒左右。走外网也能用。")
         }
         .confirmationDialog("路由器已经是 v\(routerVersion ?? "?")，还要重新安装吗？", isPresented: $confirm, titleVisibility: .visible) {
             Button("重新安装") { Task { await update() } }
