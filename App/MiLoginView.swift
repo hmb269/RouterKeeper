@@ -59,6 +59,7 @@ struct MiLoginView: View {
                 statusSection(st)
                 updateSection
                 helpSection
+                kitchenSection(st)
                 localSection(st)
                 channelSection(st)
             } else if error == nil {
@@ -193,6 +194,39 @@ struct MiLoginView: View {
                     Text("\(i + 1).").font(.footnote).foregroundStyle(.secondary).frame(width: 18, alignment: .trailing)
                     Text(l).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+            }
+        }
+    }
+
+    // MARK: 厨房传感器（「有人才念」靠它判断有没有人）
+
+    @ViewBuilder
+    private func kitchenSection(_ s: MiStatus) -> some View {
+        if let k = s.kitchen, k.loaded == true, k.did == true {
+            Section {
+                HStack {
+                    Text("厨房人体传感器")
+                    Spacer()
+                    if k.local == true {
+                        Label("本地直连 \(k.ip ?? "")", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline).foregroundStyle(Theme.up)
+                    } else {
+                        Label("走小米云端", systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline).foregroundStyle(.orange)
+                    }
+                }
+                if k.local != true {
+                    Button {
+                        Task { await call("mi.lock_kitchen", [:], busyKey: "kitchen") }
+                    } label: {
+                        Label(busy == "kitchen" ? "正在查…" : "改成本地直连", systemImage: "house.fill")
+                    }
+                    .disabled(busy != nil || s.state == "bad")
+                }
+            } header: { Text("「有人才念」看的厨房传感器") } footer: {
+                Text(k.local == true
+                     ? "查厨房有没有人直接在家里问传感器，小米账号失效也不影响「有人才念」。"
+                     : "现在查厨房有没有人要经过小米云端：账号一失效就查不到，「有人才念」会当成没人，消息就不念了。点上面改成在家里直接问传感器（要在小米账号登录正常时点，路由管家会重启一下）。")
             }
         }
     }

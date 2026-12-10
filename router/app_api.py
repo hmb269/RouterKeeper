@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.0"
+VERSION = "9.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7795,7 +7795,10 @@ def mi_lock_kitchen(data):
         f.write(new)
     log(f"[厨房] 改成本地直连 {ip},2 秒后重启路由管家生效")
     subprocess.Popen(["sh", "-c", "sleep 2; /etc/init.d/task-trigger restart"], start_new_session=True)
-    return {"ip": ip, "msg": f"厨房传感器改成本地直连了（{ip}）。路由管家正在重启，10 秒后生效。建议在路由器里给 {ip} 设成静态地址"}
+    r = mi_status({})
+    r["kitchen"] = {"loaded": True, "did": True, "local": True, "ip": ip}
+    r["msg"] = f"厨房传感器改成本地直连了（{ip}）。路由管家正在重启，10 秒后生效。建议在路由器里给 {ip} 设成静态地址"
+    return r
 
 
 
