@@ -33,6 +33,8 @@ struct MiStatus: Decodable {
     var allChannels: [Channel]?
     var kitchen: MiKitchen?
     var local: MiLocal?
+    var failopen: Bool?
+    var autoSensorOff: Bool?
     var speakers: [String]?
     var msg: String?
 }
@@ -216,6 +218,13 @@ struct MiLoginView: View {
                     }
                 }
                 if k.local != true {
+                    Toggle("小米账号失效时临时改成「全部都念」", isOn: Binding(
+                        get: { s.failopen ?? true },
+                        set: { v in Task { await call("mi.save", ["failopen": v]) } }))
+                    if s.autoSensorOff == true {
+                        Label("现在是临时「全部都念」，登录恢复后自动改回「有人才念」", systemImage: "speaker.wave.3.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     Button {
                         Task { await call("mi.lock_kitchen", [:], busyKey: "kitchen") }
                     } label: {
@@ -226,7 +235,7 @@ struct MiLoginView: View {
             } header: { Text("「有人才念」看的厨房传感器") } footer: {
                 Text(k.local == true
                      ? "查厨房有没有人直接在家里问传感器，小米账号失效也不影响「有人才念」。"
-                     : "现在查厨房有没有人要经过小米云端：账号一失效就查不到，「有人才念」会当成没人，消息就不念了。点上面改成在家里直接问传感器（要在小米账号登录正常时点，路由管家会重启一下）。")
+                     : "这个传感器只能经过小米云端查有没有人：账号一失效就查不到，「有人才念」会一直当成没人。打开上面的开关，账号失效时自动改成「全部都念」，登录恢复后改回来，消息不会漏。")
             }
         }
     }

@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.1"
+VERSION = "9.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7496,6 +7496,7 @@ def _mi_set_state(ok, err="", source=""):
         if ok:
             c.pop("told_at", None)
         _write_json(MI_CFG_FILE, c)
+    note = _mi_failopen(ok, c)
     ch = _mi_channels(c)
     if not ch:
         return
@@ -7505,11 +7506,43 @@ def _mi_set_state(ok, err="", source=""):
             send_to(ch, "⚠️ 小米账号登录失效",
                     "小爱念消息、厨房人体检测现在用不了。\n"
                     "打开路由管家 → 设置 → 小米账号，按说明拿新的 passToken 填进去，点「更新」。在外面也能更新。\n"
-                    f"原因：{str(err)[:120]}")
+                    f"原因：{str(err)[:120]}" + (f"\n{note}" if note else ""))
         elif tell_ok and source != "update":
-            send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常")
+            send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常" + (f"\n{note}" if note else ""))
     except Exception as e:
         log(f"[小米账号] 推送失败: {e}")
+
+
+def _mi_failopen(ok, c=None):
+    """厨房传感器只能走小米云端时:账号一失效就查不到有没有人,「有人才念」会一直当成没人、什么都不念。
+    所以账号失效时临时改成「全部都念」,登录恢复后再改回「有人才念」。返回要附在提醒里的一句话。"""
+    try:
+        c = c if c is not None else _mi_cfg()
+        if c.get("failopen", True) is False:
+            return ""
+        if _mi_kitchen_info().get("local"):
+            return ""                                   # 传感器本地直连,不受账号影响
+        if not ok and not c.get("auto_sensor_off"):
+            st = speaker_status({})
+            if st.get("sensor") is True:
+                _speak_call({"cmd": "sensor_off"})
+                with _mi_lock:
+                    c2 = _mi_cfg()
+                    c2["auto_sensor_off"] = True
+                    _write_json(MI_CFG_FILE, c2)
+                log("[小米账号] 失效:厨房查不到有没有人,临时改成「全部都念」")
+                return "厨房查不到有没有人，已临时改成「全部都念」，登录恢复后自动改回「有人才念」。"
+        elif ok and c.get("auto_sensor_off"):
+            _speak_call({"cmd": "sensor_on"})
+            with _mi_lock:
+                c2 = _mi_cfg()
+                c2.pop("auto_sensor_off", None)
+                _write_json(MI_CFG_FILE, c2)
+            log("[小米账号] 恢复:改回「有人才念」")
+            return "已改回「有人才念」。"
+    except Exception as e:
+        log(f"[小米账号] 自动切换播报模式失败: {e}")
+    return ""
 
 
 def _mi_patch_log(sp):
@@ -7661,6 +7694,7 @@ def mi_status(data):
     tok = _read_json(_mi_token_path() + ".bak", {}) or _read_json(_mi_token_path(), {})
     return {"state": c.get("state") or "unknown", "at": c.get("at") or "", "err": c.get("err") or "",
             "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
+            "failopen": c.get("failopen", True) is not False, "auto_sensor_off": bool(c.get("auto_sensor_off")),
             "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
             "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info(),
             "local": {k: v for k, v in _mi_local_cfg().items() if k != "token"} | {"ready": bool(_mi_local_cfg().get("token"))}}
@@ -7671,6 +7705,8 @@ def mi_save(data):
         c = _mi_cfg()
         if isinstance(data.get("channels"), list):
             c["channels"] = [str(x) for x in data["channels"]][:10]
+        if "failopen" in data:
+            c["failopen"] = bool(data["failopen"])
         _write_json(MI_CFG_FILE, c)
     return mi_status({})
 
