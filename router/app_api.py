@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.5"
+VERSION = "9.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7594,7 +7594,7 @@ def _mi_patch_log(sp):
         try:
             t = str(msg)
             if "Login fail" in t or "验证码输入错误" in t or "70016" in t:
-                threading.Thread(target=_mi_set_state, args=(False, t, "日志"), daemon=True).start()
+                threading.Thread(target=_mi_verify, args=(t,), daemon=True).start()
         except Exception:
             pass
         return r
@@ -7604,6 +7604,25 @@ def _mi_patch_log(sp):
         sp._log = inner
     except Exception:
         pass
+
+
+_mi_verify_at = [0.0]
+
+
+def _mi_verify(t):
+    """日志里出现登录失败:先自己重查一遍(小爱 + 米家设备两部分,失败会用 passToken 重登再试),
+    重查也不行才算失效、推送提醒;偶尔一次失败、重登就好的不打扰你。2 分钟内只重查一次。"""
+    if time.time() - _mi_verify_at[0] < 120:
+        return
+    _mi_verify_at[0] = time.time()
+    try:
+        time.sleep(3)
+        if _mi_check_now() is None:
+            log(f"[小米账号] 重查也登录不上,算失效(起因:{t[:120]})")
+        else:
+            log("[小米账号] 刚才有一次登录失败,重查正常,不提醒")
+    except Exception as e:
+        _mi_set_state(False, f"{t[:150]}（重查出错:{e}）", "日志")
 
 
 def _mi_patch_lib():
@@ -7657,18 +7676,33 @@ def _mi_check_now():
     import asyncio
     _mi_patch_lib()
 
+    did = str(getattr(sp, "OCCUPY_DID", "") or "")
+    need_io = bool(did) and not _mi_kitchen_info().get("local")
+
     async def run():
         from aiohttp import ClientSession
-        from miservice import MiNAService
+        from miservice import MiNAService, MiIOService
         async with ClientSession() as s:
-            return await MiNAService(sp._account(s)).device_list()
+            devs = await MiNAService(sp._account(s)).device_list()
+            if not isinstance(devs, list):
+                raise RuntimeError(f"小爱那部分返回不对:{str(devs)[:80]}")
+            if need_io:       # 厨房传感器走的是另一套登录(米家设备),也要查,不然会出现「小爱好了就报恢复、厨房其实还坏着」
+                try:
+                    if _kq["occ"] is None and callable(getattr(sp, "_find_occupy_iid", None)):
+                        _kq["occ"] = sp._find_occupy_iid()
+                    if _kq["occ"]:
+                        (si, pi), _ = _kq["occ"]
+                        await MiIOService(sp._account(s)).miot_get_props(did, [(si, pi)])
+                    else:
+                        await MiIOService(sp._account(s)).device_list()
+                except Exception as e:
+                    raise RuntimeError(f"小爱正常，但米家设备（厨房传感器）登录不上: {e}")
+            return devs
 
     last = None
     for i in range(2):
         try:
             devs = asyncio.run(run())
-            if not isinstance(devs, list):
-                raise RuntimeError(f"返回不对:{str(devs)[:80]}")
             _mi_set_state(True, "", "检查")
             return [d.get("name") or d.get("alias") or "音箱" for d in devs]
         except Exception as e:
@@ -7751,8 +7785,19 @@ def _kitchen_patch(sp):
         try:
             if (_kitchen_poll_cfg() == 0 and _master_on() and not getattr(_speak_local, "bypass", False)
                     and not _mi_kitchen_info().get("local") and _mi_cfg().get("state") != "bad"):
+                ms = ""
+                try:     # 这条消息自己指定了 sensor=on / off 的,以它为准
+                    import inspect
+                    f0 = orig
+                    while hasattr(f0, "_rk_orig"):
+                        f0 = f0._rk_orig
+                    ba = inspect.signature(f0).bind_partial(*a, **kw)
+                    ms = str(ba.arguments.get("sensor") or "")
+                except Exception:
+                    ms = str(kw.get("sensor") or "")
                 gm = getattr(sp, "get_sensor_mode", None)
-                if not callable(gm) or gm() == "on":
+                mode = gm() if callable(gm) else "on"
+                if ms == "on" or (ms != "off" and mode == "on"):
                     present = _kitchen_now(sp)
                     if present is not None:
                         rs = getattr(sp, "_read_switch", None)
@@ -7859,7 +7904,8 @@ def mi_check(data):
     names = _mi_check_now()
     r = mi_status({})
     r["speakers"] = names or []
-    r["msg"] = f"登录正常，找到 {len(names)} 个音箱" if names is not None else "登录不上，按说明换一个新的 passToken"
+    r["msg"] = (f"登录正常（小爱和米家设备都通），找到 {len(names)} 个音箱" if names is not None
+                else (r.get("err") or "登录不上，按说明换一个新的 passToken")[:120])
     return r
 
 
