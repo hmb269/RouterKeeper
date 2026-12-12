@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.6"
+VERSION = "9.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7640,17 +7640,61 @@ def _mi_patch_lib():
         return
     orig_login = MA.login
 
+    import asyncio as _aio
+    _login_lock = threading.Lock()
+
     async def login(self, sid):
+        # 同一时间只让一处登录(speak 的厨房检测、念消息、检查、来消息查厨房都可能同时要登录),
+        # 免得几处拿着不同版本的凭据互相覆盖
+        t0 = time.time()
+        got = False
+        while True:
+            if _login_lock.acquire(blocking=False):
+                got = True
+                break
+            if time.time() - t0 > 30:
+                break
+            await _aio.sleep(0.2)
         try:
-            tok = self.token if isinstance(self.token, dict) else None
-            if not tok or not tok.get("passToken"):
-                bak = _read_json(_mi_token_path() + ".bak", {})
-                if bak.get("passToken") and bak.get("userId"):
+            try:
+                # 登录前先读文件里最新的凭据:长期运行的对象内存里可能还是你换之前的旧 passToken
+                path = _mi_token_path()
+                cur = _read_json(path, {}) or {}
+                bak = _read_json(path + ".bak", {}) or {}
+                mine = self.token if isinstance(self.token, dict) else {}
+                if cur.get("passToken") and cur.get("passToken") != mine.get("passToken"):
+                    self.token = dict(cur)
+                    log(f"[小米账号] 登录前换成文件里最新的凭据({sid})")
+                elif not mine.get("passToken") and bak.get("passToken") and bak.get("userId"):
                     self.token = {k: bak[k] for k in ("deviceId", "userId", "passToken") if bak.get(k)}
                     log(f"[小米账号] 重新登录:用备份里的 passToken 换新的令牌({sid})")
-        except Exception:
-            pass
-        return await orig_login(self, sid)
+                elif mine and cur.get(sid) and mine.get(sid) != cur.get(sid):
+                    self.token = dict(cur)         # 别处刚换过这个服务的令牌,直接用
+            except Exception:
+                pass
+            before = (self.token or {}).get("passToken") if isinstance(self.token, dict) else None
+            ok = await orig_login(self, sid)
+            try:
+                if ok and isinstance(self.token, dict) and self.token.get("passToken"):
+                    # 小米登录时可能发回新的 passToken:备份也跟着换,不然以后从备份恢复会用到作废的旧凭据
+                    if self.token.get("passToken") != before:
+                        log("[小米账号] 小米发回了新的 passToken,已同步到备份")
+                    bakp = _mi_token_path() + ".bak"
+                    b = _read_json(bakp, {}) or {}
+                    if b.get("passToken") != self.token.get("passToken"):
+                        b.update({k: self.token[k] for k in ("deviceId", "userId", "passToken") if self.token.get(k)})
+                        _write_json(bakp, b)
+                elif not ok:
+                    log(f"[小米账号] 登录 {sid} 失败")
+            except Exception:
+                pass
+            return ok
+        finally:
+            if got:
+                try:
+                    _login_lock.release()
+                except Exception:
+                    pass
 
     MA.login = login
     MA._rk_patched = True
