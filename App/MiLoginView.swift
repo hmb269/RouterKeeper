@@ -380,7 +380,7 @@ struct MiLoginView: View {
 struct MiWebLoginSheet: View {
     var onGot: (String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var hint = "用小爱那个小米账号登录，登录成功会自动关掉"
+    @State private var hint = "用小爱那个小米账号登录。登录成功后页面会再跳几下，等它停稳几秒才自动关掉，别急着点取消"
 
     var body: some View {
         NavigationStack {
@@ -437,15 +437,32 @@ struct MiWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { look() }
 
-        /// 登录成功后 account.xiaomi.com 会种下 passToken 和 userId 两个 cookie
+        private var lastTok = ""
+        private var stableSince = Date()
+
+        /// 登录成功后 account.xiaomi.com 会种下 passToken 和 userId 两个 cookie。
+        /// 注意：刚登录时种下的 passToken 不是最终的——后面几步跳转小米还会换一个新的，旧的一分钟左右就作废。
+        /// 所以要等页面跳转全部走完、passToken 连续 4 秒不再变化，才取最后那个。
         private func look() {
-            guard !done, let store = web?.configuration.websiteDataStore.httpCookieStore else { return }
+            guard !done, let wv = web, let store = web?.configuration.websiteDataStore.httpCookieStore else { return }
+            let loading = wv.isLoading
             store.getAllCookies { [weak self] cookies in
                 guard let self, !self.done else { return }
                 let mine = cookies.filter { $0.domain.contains("xiaomi.com") }
-                func val(_ n: String) -> String { mine.first(where: { $0.name == n && !$0.value.isEmpty })?.value ?? "" }
+                // 同名 cookie 可能有好几个（不同子域），取最新设的那个
+                func val(_ n: String) -> String {
+                    mine.filter { $0.name == n && !$0.value.isEmpty }
+                        .sorted { ($0.properties?[.init("Created")] as? Double ?? 0) < ($1.properties?[.init("Created")] as? Double ?? 0) }
+                        .last?.value ?? ""
+                }
                 let tok = val("passToken"), uid = val("userId")
-                guard tok.hasPrefix("V1:"), !uid.isEmpty else { return }
+                guard tok.hasPrefix("V1:"), !uid.isEmpty else { self.lastTok = ""; return }
+                if tok != self.lastTok || loading {
+                    self.lastTok = tok
+                    self.stableSince = Date()
+                    return
+                }
+                guard Date().timeIntervalSince(self.stableSince) >= 4 else { return }
                 self.done = true
                 self.stop()
                 let did = val("deviceId")

@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.8"
+VERSION = "9.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7993,9 +7993,9 @@ def mi_diag(data):
                 continue
             r = b["r"] if isinstance(b["r"], dict) else {}
             out.append(f"用{name}登录{label}:code {r.get('code')} · {r.get('desc') or r.get('description') or ''}"
-                       f" · 能登 {bool(r.get('location'))} · 要验证 {bool(r.get('notificationUrl') or r.get('captchaUrl'))}"
+                       f" · 能登 {r.get('code') == 0 and bool(r.get('location'))} · 要验证 {bool(r.get('notificationUrl') or r.get('captchaUrl'))}"
                        + (" · 小米发回了新的 passToken" if r.get("passToken") and r.get("passToken") != tok.get("passToken") else ""))
-            if r.get("passToken") and r.get("passToken") != tok.get("passToken") and name == "凭据文件" and r.get("location"):
+            if r.get("passToken") and r.get("passToken") != tok.get("passToken") and name == "凭据文件" and r.get("code") == 0:
                 try:      # 存下新的,免得旧的作废后大家都登不上
                     c2 = _read_json(path, {}) or {}
                     c2["passToken"] = r["passToken"]
