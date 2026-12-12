@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.4"
+VERSION = "9.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7687,8 +7687,88 @@ def _mi_check_now():
     return None
 
 
-KITCHEN_POLL_DEFAULT = 20     # 厨房传感器走云端时多少秒查一次。原来 2 秒,一天 4 万多次,会被小米风控作废 passToken
+KITCHEN_POLL_DEFAULT = 0      # 厨房传感器走云端:0 = 来消息时才查(默认);>0 = 每隔几秒查一次。原来 2 秒一次,一天 4 万多次,会被小米风控作废 passToken
+KITCHEN_IDLE_POLL = 3600      # 「来消息时才查」时,speak.py 自己的定时查询放慢到 1 小时一次(基本不动)
 _kpoll_last = None
+_kq = {"occ": None, "at": 0, "val": None}
+
+
+def _kitchen_poll_cfg(c=None):
+    c = c if c is not None else _mi_cfg()
+    v = c.get("kitchen_poll", KITCHEN_POLL_DEFAULT)
+    try:
+        v = int(v)
+    except Exception:
+        v = KITCHEN_POLL_DEFAULT
+    return 0 if v <= 0 else max(5, min(600, v))
+
+
+def _kitchen_now(sp):
+    """现查一次厨房 AInice 有没有人(走小米云端)。返回 True/False,查不到返回 None。几秒内连着来的消息共用一次结果。"""
+    if time.time() - _kq["at"] < 10 and _kq["val"] is not None:
+        return _kq["val"]
+    did = str(getattr(sp, "OCCUPY_DID", "") or "")
+    if not did or not hasattr(sp, "_account"):
+        return None
+    if _kq["occ"] is None:
+        f = getattr(sp, "_find_occupy_iid", None)
+        if not callable(f):
+            return None
+        _kq["occ"] = f()                      # ((siid, piid), 无人时的值)
+    (siid, piid), nobody = _kq["occ"]
+    import asyncio
+    box = {}
+
+    def run():
+        async def q():
+            from aiohttp import ClientSession
+            from miservice import MiIOService
+            async with ClientSession() as s:
+                return (await MiIOService(sp._account(s)).miot_get_props(did, [(siid, piid)]))[0]
+        try:
+            box["v"] = asyncio.run(q())
+        except Exception as e:
+            box["e"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(8)
+    if "v" not in box:
+        log(f"[厨房] 来消息时查厨房没查到: {box.get('e') or '超时'}")
+        return None
+    val = box["v"] != nobody
+    _kq.update(at=time.time(), val=val)
+    return val
+
+
+def _kitchen_patch(sp):
+    """来消息时先现查一次厨房有没有人,按结果开 / 关播报开关,再交给 speak.py 处理。
+    这样不用一直轮询云端,查到的就是来消息那一刻的状态,不会漏念。"""
+    if sp is None or getattr(sp, "_rk_kitchen_patched", False) or not callable(getattr(sp, "enqueue", None)):
+        return
+    orig = sp.enqueue
+
+    def enqueue(*a, **kw):
+        try:
+            if (_kitchen_poll_cfg() == 0 and _master_on() and not getattr(_speak_local, "bypass", False)
+                    and not _mi_kitchen_info().get("local") and _mi_cfg().get("state") != "bad"):
+                gm = getattr(sp, "get_sensor_mode", None)
+                if not callable(gm) or gm() == "on":
+                    present = _kitchen_now(sp)
+                    if present is not None:
+                        rs = getattr(sp, "_read_switch", None)
+                        cur = rs()[0] if callable(rs) else None
+                        if cur != present:
+                            ss = getattr(sp, "set_switch", None)
+                            if callable(ss):
+                                ss(present, by="来消息时查到厨房" + ("有人" if present else "没人"))
+                            else:
+                                _speak_call({"cmd": "on" if present else "off"})
+        except Exception as e:
+            log(f"[厨房] 来消息时查厨房出错: {e}")
+        return orig(*a, **kw)
+    enqueue._rk_orig = orig
+    sp.enqueue = enqueue
+    sp._rk_kitchen_patched = True
 
 
 def _mi_apply_poll(sp=None):
@@ -7698,13 +7778,14 @@ def _mi_apply_poll(sp=None):
     if sp is None or not hasattr(sp, "CLOUD_POLL_SEC"):
         return
     c = _mi_cfg()
-    want = max(5, min(600, int(c.get("kitchen_poll") or KITCHEN_POLL_DEFAULT)))
+    want = _kitchen_poll_cfg(c) or KITCHEN_IDLE_POLL
     if c.get("state") == "bad":
         want = max(want, 300)
     if getattr(sp, "CLOUD_POLL_SEC", None) != want:
         sp.CLOUD_POLL_SEC = want
         if _kpoll_last != want:
-            log(f"[厨房] 云端查询间隔改成 {want} 秒" + ("(小米登录失效,先放慢)" if c.get("state") == "bad" else ""))
+            log("[厨房] 改成来消息时才查云端" if want == KITCHEN_IDLE_POLL and c.get("state") != "bad" else
+                f"[厨房] 云端查询间隔改成 {want} 秒" + ("(小米登录失效,先放慢)" if c.get("state") == "bad" else ""))
         _kpoll_last = want
 
 
@@ -7717,6 +7798,7 @@ def _mi_loop():
             _mi_patch_tts(_g.get("_speak"))
             _mi_patch_lib()
             _mi_apply_poll()
+            _kitchen_patch(_g.get("_speak"))
             if not _mi_local_cfg().get("token") and not _mi_local_cfg().get("tried"):
                 c0 = _mi_local_cfg()
                 c0["tried"] = True
@@ -7753,7 +7835,7 @@ def mi_status(data):
     return {"state": c.get("state") or "unknown", "at": c.get("at") or "", "err": c.get("err") or "",
             "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
             "failopen": c.get("failopen", True) is not False, "auto_sensor_off": bool(c.get("auto_sensor_off")),
-            "kitchen_poll": int(c.get("kitchen_poll") or KITCHEN_POLL_DEFAULT),
+            "kitchen_poll": _kitchen_poll_cfg(c),
             "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
             "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info(),
             "local": {k: v for k, v in _mi_local_cfg().items() if k != "token"} | {"ready": bool(_mi_local_cfg().get("token"))}}
@@ -7767,7 +7849,7 @@ def mi_save(data):
         if "failopen" in data:
             c["failopen"] = bool(data["failopen"])
         if "kitchen_poll" in data:
-            c["kitchen_poll"] = max(5, min(600, int(data["kitchen_poll"] or KITCHEN_POLL_DEFAULT)))
+            c["kitchen_poll"] = _kitchen_poll_cfg({"kitchen_poll": data["kitchen_poll"]})
         _write_json(MI_CFG_FILE, c)
     _mi_apply_poll()
     return mi_status({})
