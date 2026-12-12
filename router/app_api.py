@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.9"
+VERSION = "10.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7698,6 +7698,48 @@ def _mi_patch_lib():
 
     MA.login = login
     MA._rk_patched = True
+
+    # 小米每次用 passToken 登录都会「轮换」:回应的 Cookie 里带一个新的 passToken,旧的几分钟后作废(code 70016)。
+    # miservice 只读回应的 JSON,不读 Cookie,所以一直拿着要作废的旧值。这里把 Cookie 里的新 passToken 也存下来。
+    orig_sl = getattr(MA, "_serviceLogin", None)
+    if orig_sl is not None and not getattr(orig_sl, "_rk", False):
+        def _jar_tok(self):
+            jar = getattr(getattr(self, "session", None), "cookie_jar", None)
+            v = ""
+            try:
+                for c in (jar or []):
+                    if c.key == "passToken" and c.value and "EXPIRED" not in c.value.upper():
+                        v = c.value
+            except Exception:
+                pass
+            return v
+
+        async def _serviceLogin(self, uri, data=None):
+            before_jar = _jar_tok(self)
+            resp = await orig_sl(self, uri, data)
+            try:
+                newtok = ""
+                if isinstance(resp, dict) and resp.get("passToken"):
+                    newtok = str(resp["passToken"])
+                after_jar = _jar_tok(self)
+                if after_jar and after_jar != before_jar:      # 只认这一次回应新种下的
+                    newtok = after_jar
+                ok = isinstance(resp, dict) and resp.get("code") == 0
+                tok = self.token if isinstance(self.token, dict) else None
+                if ok and newtok and tok is not None and newtok != tok.get("passToken"):
+                    tok["passToken"] = newtok
+                    path = _mi_token_path()
+                    for fp in (path, path + ".bak"):
+                        d = _read_json(fp, {}) or {}
+                        if fp == path or d.get("userId") in (None, tok.get("userId")):
+                            d.update({k: tok[k] for k in ("deviceId", "userId", "passToken") if tok.get(k)})
+                            _write_json(fp, d)
+                    log("[小米账号] 小米轮换了 passToken,已存下新的(凭据文件和备份)")
+            except Exception as e:
+                log(f"[小米账号] 存新 passToken 出错: {e}")
+            return resp
+        _serviceLogin._rk = True
+        MA._serviceLogin = _serviceLogin
     TS = getattr(miservice, "MiTokenStore", None)
     if TS is not None and not getattr(TS, "_rk_patched", False):
         orig_save = TS.save_token
