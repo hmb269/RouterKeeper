@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.3"
+VERSION = "9.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7687,6 +7687,27 @@ def _mi_check_now():
     return None
 
 
+KITCHEN_POLL_DEFAULT = 20     # 厨房传感器走云端时多少秒查一次。原来 2 秒,一天 4 万多次,会被小米风控作废 passToken
+_kpoll_last = None
+
+
+def _mi_apply_poll(sp=None):
+    """把厨房传感器的云端查询间隔改成 App 里设的值;登录失效期间放慢到 5 分钟,免得一直拿坏凭据去撞登录。"""
+    global _kpoll_last
+    sp = sp or _g.get("_speak")
+    if sp is None or not hasattr(sp, "CLOUD_POLL_SEC"):
+        return
+    c = _mi_cfg()
+    want = max(5, min(600, int(c.get("kitchen_poll") or KITCHEN_POLL_DEFAULT)))
+    if c.get("state") == "bad":
+        want = max(want, 300)
+    if getattr(sp, "CLOUD_POLL_SEC", None) != want:
+        sp.CLOUD_POLL_SEC = want
+        if _kpoll_last != want:
+            log(f"[厨房] 云端查询间隔改成 {want} 秒" + ("(小米登录失效,先放慢)" if c.get("state") == "bad" else ""))
+        _kpoll_last = want
+
+
 def _mi_loop():
     time.sleep(20)
     last = 0
@@ -7695,6 +7716,7 @@ def _mi_loop():
             _mi_patch_log(_g.get("_speak"))
             _mi_patch_tts(_g.get("_speak"))
             _mi_patch_lib()
+            _mi_apply_poll()
             if not _mi_local_cfg().get("token") and not _mi_local_cfg().get("tried"):
                 c0 = _mi_local_cfg()
                 c0["tried"] = True
@@ -7731,6 +7753,7 @@ def mi_status(data):
     return {"state": c.get("state") or "unknown", "at": c.get("at") or "", "err": c.get("err") or "",
             "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
             "failopen": c.get("failopen", True) is not False, "auto_sensor_off": bool(c.get("auto_sensor_off")),
+            "kitchen_poll": int(c.get("kitchen_poll") or KITCHEN_POLL_DEFAULT),
             "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
             "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info(),
             "local": {k: v for k, v in _mi_local_cfg().items() if k != "token"} | {"ready": bool(_mi_local_cfg().get("token"))}}
@@ -7743,7 +7766,10 @@ def mi_save(data):
             c["channels"] = [str(x) for x in data["channels"]][:10]
         if "failopen" in data:
             c["failopen"] = bool(data["failopen"])
+        if "kitchen_poll" in data:
+            c["kitchen_poll"] = max(5, min(600, int(data["kitchen_poll"] or KITCHEN_POLL_DEFAULT)))
         _write_json(MI_CFG_FILE, c)
+    _mi_apply_poll()
     return mi_status({})
 
 

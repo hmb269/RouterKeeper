@@ -35,6 +35,7 @@ struct MiStatus: Decodable {
     var local: MiLocal?
     var failopen: Bool?
     var autoSensorOff: Bool?
+    var kitchenPoll: Int?
     var speakers: [String]?
     var msg: String?
 }
@@ -225,17 +226,16 @@ struct MiLoginView: View {
                         Label("现在是临时「全部都念」，登录恢复后自动改回「有人才念」", systemImage: "speaker.wave.3.fill")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    Button {
-                        Task { await call("mi.lock_kitchen", [:], busyKey: "kitchen") }
-                    } label: {
-                        Label(busy == "kitchen" ? "正在查…" : "改成本地直连", systemImage: "house.fill")
+                    Picker("多久去云端查一次", selection: Binding(
+                        get: { s.kitchenPoll ?? 20 },
+                        set: { v in Task { await call("mi.save", ["kitchen_poll": v]) } })) {
+                        ForEach([5, 10, 20, 30, 60], id: \.self) { Text("\($0) 秒").tag($0) }
                     }
-                    .disabled(busy != nil || s.state == "bad")
                 }
             } header: { Text("「有人才念」看的厨房传感器") } footer: {
                 Text(k.local == true
                      ? "查厨房有没有人直接在家里问传感器，小米账号失效也不影响「有人才念」。"
-                     : "这个传感器只能经过小米云端查有没有人：账号一失效就查不到，「有人才念」会一直当成没人。打开上面的开关，账号失效时自动改成「全部都念」，登录恢复后改回来，消息不会漏。")
+                     : "这个传感器只能经过小米云端查有没有人：账号一失效就查不到，「有人才念」会一直当成没人。打开上面的开关，账号失效时自动改成「全部都念」，登录恢复后改回来，消息不会漏。\n查询间隔：原来是 2 秒一次，一天 4 万多次，小米会当成异常把登录作废（passToken 一两天就失效）。现在默认 20 秒，一天约 4300 次。越短越及时，但越容易被作废；20 秒的代价是人刚进厨房的头 20 秒里来的消息可能不念（iPad 照样显示）。登录失效期间路由器会自动放慢到 5 分钟一次。")
             }
         }
     }
