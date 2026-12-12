@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "9.7"
+VERSION = "9.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7944,6 +7944,76 @@ def mi_save(data):
     return mi_status({})
 
 
+def mi_diag(data):
+    """诊断登录:拿现在的凭据直接去小米登录一次(小爱、米家设备两套),加上最近的相关日志,整理成一段文字。
+    不显示 passToken 本身。小米要是发回了新的 passToken,顺手存起来,免得旧的被作废。"""
+    import asyncio
+    out = [f"路由器后台 {VERSION} · {datetime.now():%Y-%m-%d %H:%M:%S}"]
+    path = _mi_token_path()
+    cur = _read_json(path, {}) or {}
+    bak = _read_json(path + ".bak", {}) or {}
+    mask = lambda v: (str(v)[:4] + "…" + str(v)[-2:]) if v and len(str(v)) > 8 else ("有" if v else "无")
+    out.append(f"凭据文件:{'有' if cur else '没有'} · 项目 {sorted(k for k in cur if k != 'passToken')} · passToken {'有' if cur.get('passToken') else '无'}"
+               f" · deviceId {mask(cur.get('deviceId'))} · userId {_mi_mask(cur.get('userId'))}")
+    out.append(f"备份文件:passToken {'有' if bak.get('passToken') else '无'} · 跟凭据文件{'一样' if bak.get('passToken') == cur.get('passToken') else '不一样'}"
+               f" · deviceId {'一样' if bak.get('deviceId') == cur.get('deviceId') else '不一样(' + mask(bak.get('deviceId')) + ')'}")
+    sp = _g.get("_speak")
+    out.append(f"小爱模块:{'已加载' if sp else '没加载'} · 厨房查询:{'来消息时才查' if _kitchen_poll_cfg() == 0 else str(_kitchen_poll_cfg()) + ' 秒一次'}"
+               f" · speak 定时间隔 {getattr(sp, 'CLOUD_POLL_SEC', '?') if sp else '?'} 秒")
+
+    def try_login(tok, sid):
+        async def go():
+            from aiohttp import ClientSession
+            from miservice import MiAccount
+            async with ClientSession() as s:
+                a = MiAccount(s, "", "", "/tmp/rk_mi_diag.token")
+                a.token = {k: tok[k] for k in ("deviceId", "userId", "passToken") if tok.get(k)}
+                return await a._serviceLogin(f"serviceLogin?sid={sid}&_json=true")
+        box = {}
+
+        def run():
+            try:
+                box["r"] = asyncio.run(go())
+            except Exception as e:
+                box["e"] = e
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(20)
+        return box
+
+    sources = [("凭据文件", cur)] + ([("备份", bak)] if bak.get("passToken") and bak.get("passToken") != cur.get("passToken") else [])
+    for name, tok in sources:
+        if not tok.get("passToken"):
+            out.append(f"用{name}登录:没有 passToken,跳过")
+            continue
+        for sid, label in (("micoapi", "小爱"), ("xiaomiio", "米家设备")):
+            b = try_login(tok, sid)
+            if "r" not in b:
+                out.append(f"用{name}登录{label}:出错 {b.get('e') or '超时'}")
+                continue
+            r = b["r"] if isinstance(b["r"], dict) else {}
+            out.append(f"用{name}登录{label}:code {r.get('code')} · {r.get('desc') or r.get('description') or ''}"
+                       f" · 能登 {bool(r.get('location'))} · 要验证 {bool(r.get('notificationUrl') or r.get('captchaUrl'))}"
+                       + (" · 小米发回了新的 passToken" if r.get("passToken") and r.get("passToken") != tok.get("passToken") else ""))
+            if r.get("passToken") and r.get("passToken") != tok.get("passToken") and name == "凭据文件" and r.get("location"):
+                try:      # 存下新的,免得旧的作废后大家都登不上
+                    c2 = _read_json(path, {}) or {}
+                    c2["passToken"] = r["passToken"]
+                    _write_json(path, c2)
+                    b2 = _read_json(path + ".bak", {}) or {}
+                    b2.update({k: c2[k] for k in ("deviceId", "userId", "passToken") if c2.get(k)})
+                    _write_json(path + ".bak", b2)
+                    tok["passToken"] = r["passToken"]
+                    out.append("  已把新的 passToken 存进凭据文件和备份")
+                except Exception as e:
+                    out.append(f"  存新 passToken 失败:{e}")
+    lines = _read(_g.get("LOG_FILE", "/root/task_trigger.log")).splitlines()
+    hit = [l for l in lines if re.search(r"厨房|小米账号|Login fail|passToken", l)][:30]
+    out.append("最近相关日志(新的在上):")
+    out += [l[:220] for l in hit] or ["(没有)"]
+    return {"text": "\n".join(out)}
+
+
 def mi_check(data):
     names = _mi_check_now()
     r = mi_status({})
@@ -8337,6 +8407,7 @@ ACTIONS = {
     "mi.status": mi_status,
     "mi.save": mi_save,
     "mi.check": mi_check,
+    "mi.diag": mi_diag,
     "mi.update": mi_update,
     "mi.lock_kitchen": mi_lock_kitchen,
     "mi.local_detect": mi_local_detect,

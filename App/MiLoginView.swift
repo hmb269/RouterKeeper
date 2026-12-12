@@ -43,6 +43,7 @@ struct MiStatus: Decodable {
 struct MiLoginView: View {
     @EnvironmentObject var api: RouterAPI
     @State private var st: MiStatus?
+    @State private var diagText: String?
     @State private var error: String?
     @State private var userId = ""
     @State private var passToken = ""
@@ -71,6 +72,9 @@ struct MiLoginView: View {
         }
         .glassList()
         .navigationTitle("小米账号")
+        .sheet(isPresented: Binding(get: { diagText != nil }, set: { if !$0 { diagText = nil } })) {
+            MiDiagSheet(text: diagText ?? "")
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toast($toast)
         .task { await load() }
@@ -112,8 +116,14 @@ struct MiLoginView: View {
                 Label(busy == "check" ? "正在检查…" : "现在检查一次", systemImage: "arrow.clockwise")
             }
             .disabled(busy != nil)
+            Button {
+                Task { await diag() }
+            } label: {
+                Label(busy == "diag" ? "正在诊断…（要十几秒）" : "诊断登录", systemImage: "stethoscope")
+            }
+            .disabled(busy != nil)
         } footer: {
-            Text("路由器每 6 小时自己查一次；小爱或厨房检测一出现登录失败，也会马上推送提醒你（12 小时内只提醒一次）。")
+            Text("路由器每 6 小时自己查一次；小爱或厨房检测一出现登录失败，也会马上推送提醒你（12 小时内只提醒一次）。\n「诊断登录」：路由器拿现在的凭据直接去小米登录一次，再附上最近的相关日志。登录老出问题时点它，把结果复制发给 Claude。结果里不含 passToken。")
         }
     }
 
@@ -326,6 +336,15 @@ struct MiLoginView: View {
         do { apply(try await api.get("mi.status", as: MiStatus.self)) } catch { self.error = error.localizedDescription }
     }
 
+    private func diag() async {
+        busy = "diag"
+        defer { busy = nil }
+        do {
+            let r = try await api.get("mi.diag", as: MiDiag.self, timeout: 90)
+            diagText = r.text
+        } catch { toast = error.localizedDescription }
+    }
+
     private func check() async {
         busy = "check"
         defer { busy = nil }
@@ -431,6 +450,36 @@ struct MiWebView: UIViewRepresentable {
                 self.stop()
                 let did = val("deviceId")
                 DispatchQueue.main.async { self.onGot(uid, tok, did) }
+            }
+        }
+    }
+}
+
+
+struct MiDiag: Decodable { var text: String }
+
+/// 诊断登录的结果：可以整段复制发给 Claude
+struct MiDiagSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(text)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("诊断结果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(copied ? "已复制" : "复制") { UIPasteboard.general.string = text; copied = true }
+                }
             }
         }
     }
