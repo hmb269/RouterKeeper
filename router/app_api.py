@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.1"
+VERSION = "10.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2625,7 +2625,8 @@ LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", 
             "migrate.export", "migrate.export_status", "migrate.chunk", "migrate.cloud_cred", "presence.wifireset",
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
-            "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart"}
+            "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart",
+            "mi.pw_start", "mi.pw_finish"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -7986,6 +7987,140 @@ def mi_save(data):
     return mi_status({})
 
 
+# ---- 让路由器自己用账号密码登录小米(发给路由器本人的 passToken,不会因为「换设备用」被作废) ----
+# 流程:mi.pw_start 交账号密码 → 小米要验证就返回验证页地址(App 打开,收短信验证)/ 或图形验证码 →
+#       mi.pw_finish 用同一个会话再登录一次,拿到 passToken → 交给 mi_update 存好、测好。
+# 密码只在这一步用,不写文件、不写日志。设备号用固定的那个(app_device_id)。
+_mi_pw = {}
+_mi_pw_lock = threading.Lock()      # 不能用 _mi_lock:成功后要调 mi_update,它自己会拿 _mi_lock
+MI_UA = "APP/com.xiaomi.mihome APPV/6.0.103 iosPassportSDK/3.9.0 iOS/14.4 miHSTS"
+
+
+def _mi_app_did():
+    import random, string
+    mc = _mi_cfg()
+    if not mc.get("app_device_id"):
+        mc["app_device_id"] = "".join(random.choices(string.ascii_uppercase + string.digits, k=16))
+        _write_json(MI_CFG_FILE, mc)
+    return mc["app_device_id"]
+
+
+def _mi_http(method, url, cookies, data=None):
+    """发一个小米账号的请求,返回 (json, 回应里新种的 cookie)。"""
+    import asyncio
+    box = {}
+
+    async def go():
+        from aiohttp import ClientSession
+        async with ClientSession() as s:
+            async with s.request(method, url, data=data, cookies=cookies,
+                                 headers={"User-Agent": MI_UA}, allow_redirects=False) as r:
+                raw = await r.read()
+                got = {k: m.value for k, m in r.cookies.items() if m.value and "EXPIRED" not in m.value.upper()}
+                if url.endswith(".jpg") or "getCode" in url or r.headers.get("Content-Type", "").startswith("image"):
+                    return {"_image": raw}, got
+                txt = raw.decode("utf-8", errors="replace")
+                txt = txt[txt.find("{"):] if "{" in txt else "{}"
+                return json.loads(txt), got
+
+    def run():
+        try:
+            box["r"] = asyncio.run(go())
+        except Exception as e:
+            box["e"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(25)
+    if "r" not in box:
+        raise ApiError(f"连小米账号服务器出错:{box.get('e') or '超时'}")
+    return box["r"]
+
+
+def _mi_pw_result(resp, ck):
+    """看 serviceLoginAuth2 / serviceLogin 的回应:成功 / 要验证 / 要图形码 / 失败"""
+    st = _mi_pw
+    st["cookies"].update(ck)
+    for k in ("userId", "passToken", "cUserId"):
+        if resp.get(k):
+            st["cookies"][k] = str(resp[k])
+    code = resp.get("code")
+    tok = st["cookies"].get("passToken") or resp.get("passToken")
+    uid = str(st["cookies"].get("userId") or resp.get("userId") or "")
+    if code == 0 and tok and uid and (resp.get("location") or resp.get("ssecurity")):
+        st.clear()
+        r = mi_update({"user_id": uid, "pass_token": tok, "device_id": _mi_app_did()})
+        log("[小米账号] 路由器自己登录成功,已换上它自己的 passToken")
+        return dict(r, done=True, msg="路由器自己登录成功 ✅")
+    nurl = resp.get("notificationUrl")
+    if nurl:
+        if nurl.startswith("/"):
+            nurl = "https://account.xiaomi.com" + nurl
+        st["stage"] = "verify"
+        log(f"[小米账号] 路由器登录要验证身份(code {code})")
+        return {"need_verify": True, "url": nurl,
+                "msg": "小米要验证身份：在打开的页面里按提示收短信验证码，完成后点「验证完成」"}
+    curl = resp.get("captchaUrl")
+    if curl:
+        if curl.startswith("/"):
+            curl = "https://account.xiaomi.com" + curl
+        img, ck2 = _mi_http("GET", curl, st["cookies"])
+        st["cookies"].update(ck2)
+        st["stage"] = "captcha"
+        import base64
+        log(f"[小米账号] 路由器登录要图形验证码(code {code})")
+        return {"need_captcha": True, "image": base64.b64encode(img.get("_image") or b"").decode(),
+                "msg": "小米要图形验证码：看图填上再点登录"}
+    desc = resp.get("desc") or resp.get("description") or ""
+    log(f"[小米账号] 路由器登录没成功: code {code} {desc}")
+    if code == 70016:
+        raise ApiError("账号或密码不对（账号可以填手机号、邮箱或小米 ID）")
+    if code == 87001:
+        raise ApiError("图形验证码不对，重新看图再填")
+    raise ApiError(f"小米返回 code {code} {desc}".strip())
+
+
+def mi_pw_start(data):
+    import hashlib
+    user = str(data.get("user") or "").strip()
+    pwd = str(data.get("password") or "")
+    if not user or not pwd:
+        raise ApiError("账号和密码都要填")
+    with _mi_pw_lock:
+        did = _mi_app_did()
+        if data.get("captcha") and _mi_pw.get("stage") == "captcha":
+            ck = dict(_mi_pw["cookies"])
+            sign = _mi_pw.get("sign", {})
+        else:
+            _mi_pw.clear()
+            ck = {"sdkVersion": "3.9", "deviceId": did}
+            r1, c1 = _mi_http("GET", "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true", ck)
+            ck.update(c1)
+            sign = {k: r1.get(k) or "" for k in ("_sign", "qs", "callback", "sid")}
+            _mi_pw.update(cookies=ck, sign=sign, at=time.time())
+        form = {"_json": "true", "user": user, "hash": hashlib.md5(pwd.encode()).hexdigest().upper(),
+                "sid": sign.get("sid") or "micoapi", "qs": sign.get("qs") or "%3Fsid%3Dmicoapi",
+                "_sign": sign.get("_sign") or "", "callback": sign.get("callback") or "https://api.mina.mi.com/sts"}
+        if data.get("captcha"):
+            form["captCode"] = str(data["captcha"]).strip()
+        _mi_pw.setdefault("cookies", ck)
+        resp, c2 = _mi_http("POST", "https://account.xiaomi.com/pass/serviceLoginAuth2", ck, form)
+        return _mi_pw_result(resp, c2)
+
+
+def mi_pw_finish(data):
+    """在手机上验证完以后,用同一个会话再登录一次拿 passToken。"""
+    if not _mi_pw.get("cookies"):
+        raise ApiError("登录过程已经过期了，重新点「登录」")
+    with _mi_pw_lock:
+        resp, ck = _mi_http("GET", "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true", _mi_pw["cookies"])
+        if resp.get("code") != 0 and not resp.get("notificationUrl"):
+            # 还没验证完 / 会话不认:提示再试
+            desc = resp.get("desc") or resp.get("description") or ""
+            log(f"[小米账号] 验证后重登没成功: code {resp.get('code')} {desc}")
+            raise ApiError(f"小米还没认（code {resp.get('code')} {desc}）。确认手机上验证页显示成功了，再点一次「验证完成」；不行就重新点「登录」")
+        return _mi_pw_result(resp, ck)
+
+
 def mi_diag(data):
     """诊断登录:拿现在的凭据直接去小米登录一次(小爱、米家设备两套),加上最近的相关日志,整理成一段文字。
     不显示 passToken 本身。小米要是发回了新的 passToken,顺手存起来,免得旧的被作废。"""
@@ -8462,6 +8597,8 @@ ACTIONS = {
     "mi.save": mi_save,
     "mi.check": mi_check,
     "mi.diag": mi_diag,
+    "mi.pw_start": mi_pw_start,
+    "mi.pw_finish": mi_pw_finish,
     "mi.update": mi_update,
     "mi.lock_kitchen": mi_lock_kitchen,
     "mi.local_detect": mi_local_detect,

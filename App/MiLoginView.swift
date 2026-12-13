@@ -53,6 +53,12 @@ struct MiLoginView: View {
     @State private var showWeb = false
     @State private var showHelp = false
     @State private var selected: [String] = []
+    @State private var pwUser = ""
+    @State private var pwPass = ""
+    @State private var captchaImg: UIImage?
+    @State private var captchaCode = ""
+    @State private var verifyURL: URL?
+    @State private var verifyHint = ""
 
     var body: some View {
         Form {
@@ -61,6 +67,7 @@ struct MiLoginView: View {
             }
             if let st {
                 statusSection(st)
+                routerLoginSection
                 updateSection
                 helpSection
                 kitchenSection(st)
@@ -74,6 +81,23 @@ struct MiLoginView: View {
         .navigationTitle("小米账号")
         .sheet(isPresented: Binding(get: { diagText != nil }, set: { if !$0 { diagText = nil } })) {
             MiDiagSheet(text: diagText ?? "")
+        }
+        .sheet(isPresented: Binding(get: { verifyURL != nil }, set: { if !$0 { verifyURL = nil } })) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    Text(verifyHint.isEmpty ? "按页面提示验证身份（一般是收短信验证码）。页面显示验证成功后，点右上角「验证完成」" : verifyHint)
+                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(8)
+                    if let u = verifyURL { MiPlainWeb(url: u) }
+                }
+                .navigationTitle("小米身份验证")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { verifyURL = nil } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(busy == "pw" ? "检查中…" : "验证完成") { Task { await pwFinish() } }.disabled(busy != nil)
+                    }
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toast($toast)
@@ -136,6 +160,67 @@ struct MiLoginView: View {
     }
 
     // MARK: 更新
+
+    // MARK: 让路由器自己登录
+
+    private var routerLoginSection: some View {
+        Section {
+            TextField("小米账号（手机号 / 邮箱 / 小米 ID）", text: $pwUser)
+                .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("密码", text: $pwPass).textContentType(.password)
+            if let img = captchaImg {
+                HStack {
+                    Image(uiImage: img).resizable().scaledToFit().frame(height: 44)
+                    TextField("图里的字", text: $captchaCode).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+            }
+            Button {
+                Task { await pwStart() }
+            } label: {
+                Label(busy == "pw" ? "登录中…" : "让路由器登录", systemImage: "wifi.router")
+            }
+            .disabled(busy != nil || pwUser.isEmpty || pwPass.isEmpty || (captchaImg != nil && captchaCode.isEmpty))
+        } header: { Text("让路由器自己登录（推荐）") } footer: {
+            Text("路由器用自己固定的设备号直接登录小米，拿到的 passToken 是发给路由器本人的，不会像「手机登录再转交」那样几个小时就被小米当成盗用作废，一般能用一个月左右。小米多半会要求验证身份：会弹出验证页，收短信验证码填上，看到成功后点「验证完成」。密码只在这一下经家里 Wi-Fi 发给路由器用一次，路由器不保存、不记日志；只能在家里 Wi-Fi 下用。")
+        }
+    }
+
+    private func pwStart() async {
+        busy = "pw"
+        defer { busy = nil }
+        var d: [String: Any] = ["user": pwUser.trimmingCharacters(in: .whitespaces), "password": pwPass]
+        if captchaImg != nil { d["captcha"] = captchaCode }
+        do {
+            let r = try await api.get("mi.pw_start", d, as: MiPwResp.self, timeout: 90)
+            handlePw(r)
+        } catch { toast = error.localizedDescription }
+    }
+
+    private func pwFinish() async {
+        busy = "pw"
+        defer { busy = nil }
+        do {
+            let r = try await api.get("mi.pw_finish", as: MiPwResp.self, timeout: 90)
+            handlePw(r)
+        } catch { verifyHint = error.localizedDescription }
+    }
+
+    private func handlePw(_ r: MiPwResp) {
+        if r.done == true {
+            verifyURL = nil; captchaImg = nil; captchaCode = ""; pwPass = ""
+            toast = r.msg ?? "路由器自己登录成功"
+            Task { await load() }
+        } else if r.needVerify == true, let s = r.url, let u = URL(string: s) {
+            captchaImg = nil; captchaCode = ""
+            verifyHint = ""
+            verifyURL = u
+        } else if r.needCaptcha == true, let b = r.image, let data = Data(base64Encoded: b) {
+            captchaImg = UIImage(data: data); captchaCode = ""
+            toast = r.msg
+        } else {
+            toast = r.msg ?? "没成功，再试一次"
+        }
+    }
 
     private var updateSection: some View {
         Section {
@@ -500,4 +585,27 @@ struct MiDiagSheet: View {
             }
         }
     }
+}
+
+
+struct MiPwResp: Decodable {
+    var done: Bool?
+    var needVerify: Bool?
+    var url: String?
+    var needCaptcha: Bool?
+    var image: String?
+    var msg: String?
+}
+
+/// 小米身份验证页（不留登录记录）
+struct MiPlainWeb: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.load(URLRequest(url: url))
+        return wv
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
