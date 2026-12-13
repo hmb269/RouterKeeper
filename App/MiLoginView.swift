@@ -191,7 +191,7 @@ struct MiLoginView: View {
         var d: [String: Any] = ["user": pwUser.trimmingCharacters(in: .whitespaces), "password": pwPass]
         if captchaImg != nil { d["captcha"] = captchaCode }
         do {
-            let r = try await api.get("mi.pw_start", d, as: MiPwResp.self, timeout: 90)
+            let r = try await api.lan("mi.pw_start", d, as: MiPwResp.self, timeout: 60)
             handlePw(r)
         } catch { toast = error.localizedDescription }
     }
@@ -200,7 +200,7 @@ struct MiLoginView: View {
         busy = "pw"
         defer { busy = nil }
         do {
-            let r = try await api.get("mi.pw_finish", as: MiPwResp.self, timeout: 90)
+            let r = try await api.lan("mi.pw_finish", as: MiPwResp.self, timeout: 60)
             handlePw(r)
         } catch { verifyHint = error.localizedDescription }
     }
