@@ -90,6 +90,17 @@ struct PresenceState: Decodable {
         var on: Bool
     }
     struct Bridge: Decodable { var ok: Bool; var age: Int }
+    /// 米家蓝牙门窗传感器（固件 1.6.0 起）
+    struct MiSensor: Decodable, Identifiable, Hashable {
+        var id: Int
+        var name: String
+        var mac: String
+        var door: Bool
+        var st: Int        // -1 不知道 0 关 1 开
+        var bat: Int
+        var seen: Int      // 多少秒前收到广播，-1 没收到过
+        var chg: Int       // 多少秒前开 / 关过，-1 开机后没变过
+    }
     var sun: Sun?
 
     var v: String
@@ -114,6 +125,7 @@ struct PresenceState: Decodable {
     var zones: [Zone]?
     var sensors: [VSensor]?
     var virtual: [VDev]?
+    var mi: [MiSensor]?
     var s: Conf?
     var host: String?
     var autoHost: Bool?

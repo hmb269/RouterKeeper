@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.2"
+VERSION = "10.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1655,6 +1655,83 @@ def presence_virtual_set(data):
     else:
         body["on"] = bool(data.get("on"))
     return _esp_post("/api/virtual/set", body)
+
+
+# ---------- 米家蓝牙门窗传感器:从小米账号里找设备、拿解密钥(bindkey),交给 ESP32 自己收广播 ----------
+
+def _mi_cloud(fn):
+    sp = _g.get("_speak")
+    if sp is None or not hasattr(sp, "_account"):
+        raise ApiError("小米账号模块没加载(speak.py)")
+    import asyncio
+    _mi_patch_lib()
+
+    async def run():
+        from aiohttp import ClientSession
+        from miservice import MiIOService
+        async with ClientSession() as s:
+            return await fn(MiIOService(sp._account(s)))
+
+    try:
+        return asyncio.run(run())
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(f"小米云端查不了:{str(e)[:120]}(先确认 设置 → 小米账号 登录正常)")
+
+
+def _mi_ble_list(io_devs):
+    out = []
+    for d in io_devs or []:
+        model = str(d.get("model") or "")
+        name = str(d.get("name") or "")
+        if "magnet" in model or "门窗" in name:
+            out.append({"did": str(d.get("did") or ""), "name": name, "model": model,
+                        "mac": str(d.get("mac") or "").upper()})
+    return out
+
+
+def presence_mi_cloud(data):
+    """列出小米账号里的门窗传感器(米家门窗传感器 2 是蓝牙的,型号 isa.magnet.dw2hl)。"""
+    async def fn(io):
+        return await io.device_list()
+    return {"devices": _mi_ble_list(_mi_cloud(fn))}
+
+
+def presence_mi_add(data):
+    did = str(data.get("did") or "")
+    if not did:
+        raise ApiError("没选设备")
+
+    async def fn(io):
+        devs = _mi_ble_list(await io.device_list())
+        dev = next((x for x in devs if x["did"] == did), None)
+        if not dev:
+            raise ApiError("小米账号里找不到这个设备")
+        r = await io.miio_request("/v2/device/blt_get_beaconkey", {"did": did, "pdid": 1})
+        key = str((r or {}).get("beaconkey") or "") if isinstance(r, dict) else ""
+        return dev, key
+
+    dev, key = _mi_cloud(fn)
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", key or ""):
+        raise ApiError("小米云端没给出这个设备的解密钥(bindkey),它可能不是蓝牙加密广播的型号")
+    if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", dev["mac"]):
+        raise ApiError("小米云端没给出这个设备的蓝牙地址")
+    name = str(data.get("name") or dev["name"] or "门窗传感器").strip()[:24]
+    log(f"[在家] 添加米家门窗传感器「{name}」{dev['mac'][:8]}…")
+    return _esp_post("/api/mi", {"id": 0, "name": name, "mac": dev["mac"], "key": key,
+                                 "door": bool(data.get("door"))})
+
+
+def presence_mi_edit(data):
+    body = {"id": int(data.get("id") or 0), "name": str(data.get("name") or "").strip()[:24]}
+    if "door" in data:
+        body["door"] = bool(data.get("door"))
+    return _esp_post("/api/mi", body)
+
+
+def presence_mi_del(data):
+    return _esp_post("/api/mi/del", {"id": int(data.get("id") or 0)})
 
 
 def presence_unpair(data):
@@ -8615,6 +8692,10 @@ ACTIONS = {
     "presence.restart": presence_restart,
     "presence.config": presence_config,
     "presence.virtual": presence_virtual,
+    "presence.mi_cloud": presence_mi_cloud,
+    "presence.mi_add": presence_mi_add,
+    "presence.mi_edit": presence_mi_edit,
+    "presence.mi_del": presence_mi_del,
     "presence.virtual_del": presence_virtual_del,
     "presence.virtual_set": presence_virtual_set,
     "presence.unpair": presence_unpair,

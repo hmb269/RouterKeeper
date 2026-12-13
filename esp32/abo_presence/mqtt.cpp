@@ -84,6 +84,11 @@ void mqttPublishVirtual(uint8_t id) {
   pub(T("virtual/") + id, vState[id] ? "1" : "0");
 }
 
+void mqttPublishMi(uint8_t id) {
+  if (miState[id] < 0) return;
+  pub(T("mi/") + id, miState[id] ? "open" : "closed");
+}
+
 void mqttPublishPress(uint8_t id, uint8_t kind) {
   static const char* names[] = {"single", "double", "long"};
   pub(T("virtual/") + id + "/press", names[kind > 2 ? 0 : kind], false);

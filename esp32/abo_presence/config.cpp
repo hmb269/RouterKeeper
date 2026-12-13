@@ -96,6 +96,7 @@ String cfgToJson(bool forBackup) {
   doc["nz"] = cfg.nextZid;
   doc["ns"] = cfg.nextSid;
   doc["nv"] = cfg.nextVid;
+  doc["nm"] = cfg.nextMid;
   JsonObject s = doc["s"].to<JsonObject>();
   s["away"]  = cfg.s.awaySec;
   s["hold"]  = cfg.s.holdSec;
@@ -153,6 +154,11 @@ String cfgToJson(bool forBackup) {
     JsonObject o = va.add<JsonObject>();
     o["i"] = v.id; o["n"] = v.name; o["t"] = v.type; o["ao"] = v.autoOff; o["ps"] = v.persist;
   }
+  JsonArray ma = doc["mi"].to<JsonArray>();
+  for (auto& m : cfg.mis) {
+    JsonObject o = ma.add<JsonObject>();
+    o["i"] = m.id; o["n"] = m.name; o["m"] = macToStr(m.mac); o["k"] = bytesToHex(m.key, 16); o["d"] = m.door;
+  }
   String out;
   serializeJson(doc, out);
   return out;
@@ -168,6 +174,7 @@ bool cfgFromJson(const String& json, Config& out) {
   out.nextZid = doc["nz"] | 1;
   out.nextSid = doc["ns"] | 1;
   out.nextVid = doc["nv"] | 1;
+  out.nextMid = doc["nm"] | 1;
   JsonObject s = doc["s"];
   out.s.awaySec   = s["away"] | 180;
   out.s.holdSec   = s["hold"] | 600;
@@ -232,6 +239,12 @@ bool cfgFromJson(const String& json, Config& out) {
     VDev v;
     v.id = o["i"]; v.name = o["n"] | "虚拟开关"; v.type = o["t"] | 0; v.autoOff = o["ao"] | 0; v.persist = o["ps"] | true;
     if (v.id) out.vdevs.push_back(v);
+  }
+  for (JsonObject o : doc["mi"].as<JsonArray>()) {
+    MiDev m;
+    m.id = o["i"] | 0; m.name = o["n"] | "门窗传感器"; m.door = o["d"] | false;
+    if (!m.id || !parseMac(o["m"] | "", m.mac) || !parseIrk(o["k"] | "", m.key)) continue;
+    out.mis.push_back(m);
   }
   return true;
 }

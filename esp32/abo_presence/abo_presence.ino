@@ -106,6 +106,7 @@ void setup() {
   cfgLoad();
   presenceInit();
   virtInit();
+  miInit();
   ledInit();
 
   homeSpan.setPortNum(1201)                    // 80 端口留给管理网页
@@ -133,6 +134,7 @@ void loop() {
   bleLoop();
   presenceLoop();
   virtLoop();
+  miLoop();
   ledLoop();
   netWatch();
 

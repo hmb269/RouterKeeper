@@ -4,13 +4,14 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.5.0"
+#define FW_VERSION      "1.6.0"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
 #define MAX_SENSORS     16
 #define MAX_CONDS       6
 #define MAX_VIRTUAL     24
+#define MAX_MI          8
 #define HK_PAIR_CODE    "38291746"          // HomeKit 配对码 382-91-746
 #define WIFI_STALE_MS   (15UL * 60UL * 1000UL) // TR3000 超过 15 分钟没更新 Wi-Fi 状态就视为离线
 
@@ -85,6 +86,15 @@ struct VDev {
   bool     persist;      // 重启后保持原来的状态
 };
 
+// 米家蓝牙门窗传感器（米家门窗传感器 2）：收它的加密广播，用 bindkey 解开
+struct MiDev {
+  uint8_t id;
+  String  name;
+  uint8_t mac[6];        // 显示顺序（AA:BB:CC:…）
+  uint8_t key[16];       // bindkey
+  bool    door = false;  // 当大门门磁用：开关都算一次开门信号
+};
+
 struct Settings {
   uint16_t awaySec   = 180;              // 多久没检测到算离家（0 = 一扫不到就算）
   uint8_t  doorVid   = 0;                // 门磁确认出门：家庭 App 里开门时打开的那个虚拟开关 id（0 = 不用）
@@ -114,12 +124,14 @@ struct Config {
   std::vector<Zone>   zones;
   std::vector<VSensor> sensors;
   std::vector<VDev>   vdevs;
+  std::vector<MiDev>  mis;
   Settings s;
   uint8_t nextPid = 1;
   uint8_t nextDid = 1;
   uint8_t nextZid = 1;
   uint8_t nextSid = 1;
   uint8_t nextVid = 1;
+  uint8_t nextMid = 1;
 };
 
 struct DevRuntime {
@@ -147,7 +159,12 @@ extern uint8_t       devZone[256];     // 设备当前所在区域 id，0 = 不�
 extern bool          hkZoneOcc[256];
 extern bool          hkSensor[256];
 extern bool          vState[256];      // 虚拟设备状态
-extern uint32_t      lastDoorMs;       // 最近一次开门（门磁虚拟开关被打开）的时间，0 = 开机后还没开过
+extern uint32_t      lastDoorMs;
+extern int8_t        miState[256];     // 米家门窗：-1 不知道，0 关，1 开
+extern int8_t        miBat[256];
+extern uint32_t      miLastMs[256];
+extern uint32_t      miChangeMs[256];
+extern bool          hkMiOpen[256];       // 最近一次开门（门磁虚拟开关被打开）的时间，0 = 开机后还没开过
 extern String        nodeId;
 extern uint32_t      rebootAt;
 extern int           hsStatus;
@@ -215,6 +232,8 @@ void hkAddSensor(uint8_t id);
 void hkRemoveSensor(uint8_t id);
 void hkAddVirtual(uint8_t id);
 void hkRemoveVirtual(uint8_t id);
+void hkAddMi(uint8_t id);
+void hkRemoveMi(uint8_t id);
 
 // virtual.cpp
 void virtInit();
@@ -224,6 +243,15 @@ void virtPress(uint8_t id, uint8_t kind);     // 按钮：0 单击 1 双击 2 �
 int8_t virtTakePress(uint8_t id);             // HomeKit 取走待发的按键，没有返回 -1
 const char* vTypeName(uint8_t t);
 uint8_t vTypeFromName(const String& s);
+
+// mibeacon.cpp
+void   miInit();
+void   miLoop();
+void   miRebuild();
+void   miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n);
+MiDev* findMi(uint8_t id);
+bool   parseMac(const String& in, uint8_t out[6]);
+String macToStr(const uint8_t m[6]);
 
 // mqtt.cpp
 void mqttLoop();
@@ -241,6 +269,7 @@ void mqttPublishZoneOcc(uint8_t zoneId);
 void mqttPublishSensor(uint8_t sid);
 void mqttPublishVirtual(uint8_t id);
 void mqttPublishPress(uint8_t id, uint8_t kind);
+void mqttPublishMi(uint8_t id);
 
 // web.cpp
 void webBegin();

@@ -124,6 +124,14 @@ static void hState() {
     o["id"] = v.id; o["name"] = v.name; o["type"] = vTypeName(v.type); o["auto_off"] = v.autoOff;
     o["persist"] = v.persist; o["on"] = vState[v.id];
   }
+  JsonArray ma = d["mi"].to<JsonArray>();
+  for (auto& m : cfg.mis) {
+    JsonObject o = ma.add<JsonObject>();
+    o["id"] = m.id; o["name"] = m.name; o["mac"] = macToStr(m.mac); o["door"] = m.door;
+    o["st"] = miState[m.id]; o["bat"] = miBat[m.id];
+    o["seen"] = miLastMs[m.id] ? (int32_t)((millis() - miLastMs[m.id]) / 1000) : -1;
+    o["chg"] = miChangeMs[m.id] ? (int32_t)((millis() - miChangeMs[m.id]) / 1000) : -1;
+  }
   JsonObject s = d["s"].to<JsonObject>();
   s["away"] = cfg.s.awaySec; s["hold"] = cfg.s.holdSec;
   s["door"] = cfg.s.doorVid; s["dw"] = cfg.s.doorWin; s["dm"] = cfg.s.doorMax;
@@ -505,6 +513,63 @@ static void hVirtual() {
   reply(true, "已保存");
 }
 
+// 米家门窗传感器：新增 / 修改（mac + bindkey + 名字 + 是否当大门门磁）
+static void hMi() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  String name = d["name"] | ""; name.trim();
+  if (!name.length()) name = "门窗传感器";
+  MiDev* m = id ? findMi(id) : nullptr;
+  if (id && !m) return reply(false, "设备不存在");
+  uint8_t mac[6], key[16];
+  bool hasMac = parseMac(d["mac"] | "", mac);
+  bool hasKey = parseIrk(d["key"] | "", key);
+  if (!m) {
+    if (!hasMac) return reply(false, "蓝牙地址不对");
+    if (!hasKey) return reply(false, "bindkey 不对（要 32 位十六进制）");
+    for (auto& x : cfg.mis) if (memcmp(x.mac, mac, 6) == 0) { m = &x; break; }
+  }
+  if (!m) {
+    if (cfg.mis.size() >= MAX_MI) return reply(false, "米家门窗传感器最多 " + String(MAX_MI) + " 个");
+    MiDev nm; nm.id = 0;
+    for (int tries = 0; tries < 255 && !nm.id; tries++) {
+      uint8_t c = cfg.nextMid++;
+      if (cfg.nextMid == 0 || cfg.nextMid > 200) cfg.nextMid = 1;
+      if (c && c <= 200 && !findMi(c)) nm.id = c;
+    }
+    if (!nm.id) return reply(false, "编号用完了");
+    cfg.mis.push_back(nm);
+    m = &cfg.mis.back();
+  }
+  m->name = name;
+  if (hasMac) memcpy(m->mac, mac, 6);
+  if (hasKey) memcpy(m->key, key, 16);
+  if (d["door"].is<bool>()) m->door = d["door"];
+  uint8_t mid = m->id;
+  cfgSave();
+  miRebuild();
+  hkAddMi(mid);
+  reply(true, "已保存");
+}
+
+static void hMiDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  uint8_t id = d["id"] | 0;
+  for (size_t i = 0; i < cfg.mis.size(); i++) {
+    if (cfg.mis[i].id == id) {
+      cfg.mis.erase(cfg.mis.begin() + i);
+      miState[id] = -1; hkMiOpen[id] = false;
+      cfgSave();
+      miRebuild();
+      hkRemoveMi(id);
+      return reply(true, "已删除");
+    }
+  }
+  reply(false, "设备不存在");
+}
+
 static void hVirtualDel() {
   if (!auth()) return;
   JsonDocument d; if (!body(d)) return;
@@ -612,6 +677,8 @@ void webBegin() {
   server.on("/api/sensor/del", HTTP_POST, hSensorDel);
   server.on("/api/backup", HTTP_GET, hBackup);
   server.on("/api/virtual", HTTP_POST, hVirtual);
+  server.on("/api/mi", HTTP_POST, hMi);
+  server.on("/api/mi/del", HTTP_POST, hMiDel);
   server.on("/api/virtual/del", HTTP_POST, hVirtualDel);
   server.on("/api/virtual/set", HTTP_POST, hVirtualSet);
   server.on("/api/restore", HTTP_POST, hRestore);

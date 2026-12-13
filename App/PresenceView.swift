@@ -657,6 +657,12 @@ struct PresenceView: View {
             }
             .disabled(!st.supportsRules)
             RowDivider()
+            navRow(symbol: "door.left.hand.closed", colors: (Color(red: 1.0, green: 0.62, blue: 0.30), Color(red: 0.95, green: 0.42, blue: 0.30)),
+                   title: "米家门窗传感器",
+                   sub: st.mi == nil ? "要 ESP32 固件 1.6.0" : ((st.mi ?? []).isEmpty ? "蓝牙款直接接进家庭 App" : "\((st.mi ?? []).count) 个")) {
+                PresenceMiView()
+            }
+            RowDivider()
             navRow(symbol: "slider.horizontal.3", colors: (Color(red: 0.75, green: 0.50, blue: 1.0), Color(red: 0.50, green: 0.35, blue: 0.95)),
                    title: "自定义传感器",
                    sub: sensorsSub(st)) {

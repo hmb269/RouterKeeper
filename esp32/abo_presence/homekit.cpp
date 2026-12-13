@@ -187,6 +187,36 @@ void hkRemoveVirtual(uint8_t id) {
   if (homeSpan.deleteAccessory(virtAid(id))) homeSpan.updateDatabase();
 }
 
+// 米家门窗：家庭 App 里是门窗传感器
+struct MiContact : Service::ContactSensor {
+  SpanCharacteristic* st;
+  uint8_t id;
+  MiContact(uint8_t i, const char* n) : Service::ContactSensor(), id(i) {
+    new Characteristic::Name(n);
+    st = new Characteristic::ContactSensorState(hkMiOpen[i] ? 1 : 0);   // 1 = 打开（没接触）
+  }
+  void loop() override { int want = hkMiOpen[id] ? 1 : 0; if (st->getVal() != want) st->setVal(want); }
+};
+
+static uint32_t miAid(uint8_t id) { return 6000 + id; }
+
+static void buildMi(const MiDev& m) {
+  const char* n = keep(m.name);
+  accessory(miAid(m.id), n);
+  new MiContact(m.id, n);
+}
+
+void hkAddMi(uint8_t id) {
+  MiDev* m = findMi(id);
+  if (!m) return;
+  homeSpan.deleteAccessory(miAid(id));
+  buildMi(*m);
+  homeSpan.updateDatabase();
+}
+void hkRemoveMi(uint8_t id) {
+  if (homeSpan.deleteAccessory(miAid(id))) homeSpan.updateDatabase();
+}
+
 static uint32_t zoneAid(uint8_t id)   { return 3000 + id; }
 static uint32_t sensorAid(uint8_t id) { return 4000 + id; }
 
@@ -251,6 +281,7 @@ void hkBuild() {
   for (auto& z : cfg.zones) buildZone(z);
   for (auto& v : cfg.sensors) buildSensor(v);
   for (auto& v : cfg.vdevs) buildVirtual(v);
+  for (auto& m : cfg.mis) buildMi(m);
 }
 
 void hkEnsurePairingCode() {
