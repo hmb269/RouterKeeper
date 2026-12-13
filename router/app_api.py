@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.0"
+VERSION = "10.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -8050,9 +8050,12 @@ def mi_diag(data):
                 except Exception as e:
                     out.append(f"  存新 passToken 失败:{e}")
     lines = _read(_g.get("LOG_FILE", "/root/task_trigger.log")).splitlines()
-    hit = [l for l in lines if re.search(r"厨房|小米账号|Login fail|passToken", l)][:30]
-    out.append("最近相关日志(新的在上):")
-    out += [l[:220] for l in hit] or ["(没有)"]
+    acct = [l for l in lines if re.search(r"小米账号|Login fail|passToken|70016", l) and "[speak] 来源" not in l][:30]
+    kit = [l for l in lines if "[厨房]" in l or "来消息时查" in l][:6]
+    out.append("最近小米账号日志(新的在上):")
+    out += [l[:220] for l in acct] or ["(没有)"]
+    out.append("最近厨房查询:")
+    out += [l[:200] for l in kit] or ["(没有)"]
     return {"text": "\n".join(out)}
 
 
@@ -8093,13 +8096,22 @@ def mi_update(data):
             io_ok = bool(await acc.login("xiaomiio"))
             return devs, io_ok
 
-    tries = []
+    # 设备号顺序:先用固定的「App 式」设备号(路由器是以米家 App 的身份登录的,用网页的 wb_ 设备号对不上,
+    # 小米可能很快作废 passToken);再试旧的;网页 wb_ 设备号放最后
+    mc = _mi_cfg()
+    app_did = mc.get("app_device_id")
+    if not app_did:
+        app_did = "".join(random.choices(string.ascii_uppercase + string.digits, k=16))
+        mc["app_device_id"] = app_did
+        _write_json(MI_CFG_FILE, mc)
     given = re.sub(r"[^0-9A-Za-z_-]", "", str(data.get("device_id") or ""))[:40]
-    if given:
-        tries.append(given)                       # App 里登录时浏览器自己的设备号,和 passToken 最配
-    if old_bak.get("deviceId") and str(old_bak.get("userId")) == uid and old_bak["deviceId"] not in tries:
-        tries.append(old_bak["deviceId"])
-    tries.append("".join(random.choices(string.ascii_uppercase + string.digits, k=16)))
+    tries = [app_did]
+    od = old_bak.get("deviceId") if str(old_bak.get("userId")) == uid else ""
+    if od and not str(od).startswith("wb_") and od not in tries:
+        tries.append(od)
+    for d in (given, od):
+        if d and d not in tries:
+            tries.append(d)
     last = ""
     with _mi_lock:
         for did in tries:
