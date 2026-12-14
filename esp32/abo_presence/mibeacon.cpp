@@ -18,12 +18,17 @@ struct MiEnt {
   uint8_t key[16];
   bool    door;
   int16_t lastCnt = -1;     // 上一条处理过的帧序号，重复广播不重复处理
+  bool    learn = false;    // 小米云端没给蓝牙地址：等它发广播时，用 bindkey 能解开的那个就是它
 };
 static std::vector<MiEnt> ents;
 static SemaphoreHandle_t miMtx = nullptr;
 
 // 状态变化先放这里，主循环里再发 MQTT / 存盘（扫描回调在蓝牙任务里，不能做这些）
 static volatile bool pendingPub[256];
+static volatile bool pendingLearn[256];
+static uint8_t learnedAddr[256][6];
+
+static bool macZero(const uint8_t m[6]) { for (int i = 0; i < 6; i++) if (m[i]) return false; return true; }
 
 bool parseMac(const String& in, uint8_t out[6]) {
   String s = in; s.replace(":", ""); s.replace("-", ""); s.trim();
@@ -50,7 +55,7 @@ MiDev* findMi(uint8_t id) {
 
 void miInit() {
   if (!miMtx) miMtx = xSemaphoreCreateMutex();
-  for (int i = 0; i < 256; i++) { miState[i] = -1; miBat[i] = -1; miLastMs[i] = 0; miChangeMs[i] = 0; hkMiOpen[i] = false; pendingPub[i] = false; }
+  for (int i = 0; i < 256; i++) { miState[i] = -1; miBat[i] = -1; miLastMs[i] = 0; miChangeMs[i] = 0; hkMiOpen[i] = false; pendingPub[i] = false; pendingLearn[i] = false; }
   miRebuild();
 }
 
@@ -65,6 +70,7 @@ void miRebuild() {
     for (int i = 0; i < 6; i++) e.addr[i] = m.mac[5 - i];      // 显示顺序 AA:BB:.. → 广播里的低位在前
     memcpy(e.key, m.key, 16);
     e.door = m.door;
+    e.learn = macZero(m.mac);
     ents.push_back(e);
   }
   xSemaphoreGive(miMtx);
@@ -87,25 +93,52 @@ static bool decrypt(const uint8_t key[16], const uint8_t nonce[12], const uint8_
 void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
   if (n < 5 || !miMtx || ents.empty()) return;
   if (xSemaphoreTake(miMtx, pdMS_TO_TICKS(5)) != pdTRUE) return;
-  MiEnt* e = nullptr;
-  for (auto& x : ents) if (memcmp(x.addr, a, 6) == 0) { e = &x; break; }
-  if (!e) { xSemaphoreGive(miMtx); return; }
-
   uint16_t fc = d[0] | (d[1] << 8);
   uint8_t ver = (fc >> 12) & 0x0F;
   bool enc = fc & 0x0008, hasMac = fc & 0x0010, hasCap = fc & 0x0020, hasObj = fc & 0x0040;
   uint8_t cnt = d[4];
   uint32_t now = millis();
-  miLastMs[e->id] = now | 1;
-  if (!hasObj || ver < 4 || (e->lastCnt == cnt)) { xSemaphoreGive(miMtx); return; }
   size_t i = 5;
   if (hasMac) i += 6;
   if (hasCap) { if (i >= n) { xSemaphoreGive(miMtx); return; } uint8_t cap = d[i++]; if (cap & 0x20) i += 2; }
-  if (i >= n) { xSemaphoreGive(miMtx); return; }
 
+  MiEnt* e = nullptr;
+  for (auto& x : ents) if (!x.learn && memcmp(x.addr, a, 6) == 0) { e = &x; break; }
   uint8_t plain[32];
   size_t plen = 0;
-  if (enc) {
+  bool done = false;              // 学地址时已经解开过了
+  if (!e) {
+    // 还不知道地址的传感器：拿它的 bindkey 试着解这条广播，解得开就是它，记下地址
+    bool anyLearn = false;
+    for (auto& x : ents) if (x.learn) { anyLearn = true; break; }
+    if (!anyLearn || !enc || !hasObj || ver < 4 || i >= n || n < i + 3 + 4 + 3 || n - i - 7 > sizeof(plain)) {
+      xSemaphoreGive(miMtx); return;
+    }
+    uint8_t nonce[12];
+    memcpy(nonce, a, 6); nonce[6] = d[2]; nonce[7] = d[3]; nonce[8] = cnt; memcpy(nonce + 9, d + n - 7, 3);
+    for (auto& x : ents) {
+      if (!x.learn) continue;
+      if (decrypt(x.key, nonce, d + i, n - i - 7, d + n - 4, plain)) {
+        e = &x;
+        memcpy(x.addr, a, 6);
+        x.learn = false;
+        memcpy(learnedAddr[x.id], a, 6);
+        pendingLearn[x.id] = true;
+        plen = n - i - 7;
+        done = true;
+        Serial.printf("[米家门窗] %d 认出来了，地址 %02X:%02X:%02X:%02X:%02X:%02X\n", x.id, a[5], a[4], a[3], a[2], a[1], a[0]);
+        break;
+      }
+    }
+    if (!e) { xSemaphoreGive(miMtx); return; }
+  }
+  miLastMs[e->id] = now | 1;
+  if (!done && (!hasObj || ver < 4 || (e->lastCnt == cnt))) { xSemaphoreGive(miMtx); return; }
+  if (i >= n) { xSemaphoreGive(miMtx); return; }
+
+  if (done) {
+    // 上面已经解开
+  } else if (enc) {
     if (n < i + 3 + 4 + 3) { xSemaphoreGive(miMtx); return; }
     size_t clen = n - i - 7;
     if (clen > sizeof(plain)) { xSemaphoreGive(miMtx); return; }
@@ -156,6 +189,14 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
 }
 
 void miLoop() {
+  bool save = false;
+  for (auto& m : cfg.mis) {
+    if (pendingLearn[m.id]) {
+      pendingLearn[m.id] = false;
+      if (macZero(m.mac)) { for (int k = 0; k < 6; k++) m.mac[k] = learnedAddr[m.id][5 - k]; save = true; }
+    }
+  }
+  if (save) cfgSave();
   for (auto& m : cfg.mis) {
     if (pendingPub[m.id]) { pendingPub[m.id] = false; mqttPublishMi(m.id); }
   }

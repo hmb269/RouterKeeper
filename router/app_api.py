@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.5"
+VERSION = "10.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1705,8 +1705,15 @@ def _mi_ble_list(io_devs):
         model = str(d.get("model") or "")
         name = str(d.get("name") or "")
         if "magnet" in model or "门窗" in name:
-            out.append({"did": str(d.get("did") or ""), "name": name, "model": model,
-                        "mac": str(d.get("mac") or "").upper()})
+            mac = ""
+            for k in ("mac", "bt_mac", "bssid"):
+                v = str(d.get(k) or "").strip().upper().replace("-", ":")
+                if re.fullmatch(r"[0-9A-F]{12}", v):
+                    v = ":".join(v[i:i + 2] for i in range(0, 12, 2))
+                if re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", v) and v != "00:00:00:00:00:00":
+                    mac = v
+                    break
+            out.append({"did": str(d.get("did") or ""), "name": name, "model": model, "mac": mac})
     return out
 
 
@@ -1736,12 +1743,16 @@ def presence_mi_add(data):
     dev, key = _mi_cloud(fn)
     if not re.fullmatch(r"[0-9a-fA-F]{32}", key or ""):
         raise ApiError("小米云端没给出这个设备的解密钥(bindkey),它可能不是蓝牙加密广播的型号")
-    if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", dev["mac"]):
-        raise ApiError("小米云端没给出这个设备的蓝牙地址")
+    # 小米云端经常不给蓝牙款的地址:那就不给,ESP32 收到广播时用 bindkey 能解开的就是它,自己记下地址
     name = str(data.get("name") or dev["name"] or "门窗传感器").strip()[:24]
-    log(f"[在家] 添加米家门窗传感器「{name}」{dev['mac'][:8]}…")
-    return _esp_post("/api/mi", {"id": 0, "name": name, "mac": dev["mac"], "key": key,
-                                 "door": bool(data.get("door"))})
+    log(f"[在家] 添加米家门窗传感器「{name}」{(dev['mac'][:8] + '…') if dev['mac'] else '(地址待认)'}")
+    try:
+        return _esp_post("/api/mi", {"id": 0, "name": name, "mac": dev["mac"], "key": key,
+                                     "door": bool(data.get("door"))})
+    except ApiError as e:
+        if not dev["mac"] and "蓝牙地址" in str(e):
+            raise ApiError("小米云端没给这个设备的蓝牙地址,要 ESP32 自己认:先把 ESP32 固件升级到 1.6.1(在家 → 进阶 → 固件升级)")
+        raise
 
 
 def presence_mi_edit(data):

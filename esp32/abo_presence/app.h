@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.6.0"
+#define FW_VERSION      "1.6.1"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -90,8 +90,8 @@ struct VDev {
 struct MiDev {
   uint8_t id;
   String  name;
-  uint8_t mac[6];        // 显示顺序（AA:BB:CC:…）
-  uint8_t key[16];       // bindkey
+  uint8_t mac[6] = {0};  // 显示顺序（AA:BB:CC:…）；全 0 = 还没认出来
+  uint8_t key[16] = {0}; // bindkey
   bool    door = false;  // 当大门门磁用：开关都算一次开门信号
 };
 

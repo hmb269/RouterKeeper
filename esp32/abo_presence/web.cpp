@@ -526,9 +526,17 @@ static void hMi() {
   bool hasMac = parseMac(d["mac"] | "", mac);
   bool hasKey = parseIrk(d["key"] | "", key);
   if (!m) {
-    if (!hasMac) return reply(false, "蓝牙地址不对");
+    // 没有蓝牙地址也能加：先记 00:00:..，等它发广播时用 bindkey 认出来
+    if (!hasMac) {
+      String ms = d["mac"] | "";
+      if (ms.length()) return reply(false, "蓝牙地址不对");
+      memset(mac, 0, 6);
+    }
     if (!hasKey) return reply(false, "bindkey 不对（要 32 位十六进制）");
-    for (auto& x : cfg.mis) if (memcmp(x.mac, mac, 6) == 0) { m = &x; break; }
+    static const uint8_t z[6] = {0, 0, 0, 0, 0, 0};
+    for (auto& x : cfg.mis) {
+      if (memcmp(x.key, key, 16) == 0 || (memcmp(mac, z, 6) != 0 && memcmp(x.mac, mac, 6) == 0)) { m = &x; break; }
+    }
   }
   if (!m) {
     if (cfg.mis.size() >= MAX_MI) return reply(false, "米家门窗传感器最多 " + String(MAX_MI) + " 个");
@@ -543,14 +551,15 @@ static void hMi() {
     m = &cfg.mis.back();
   }
   m->name = name;
-  if (hasMac) memcpy(m->mac, mac, 6);
+  if (hasMac) memcpy(m->mac, mac, 6);   // 没给地址（等着认）的不动它，免得把认出来的地址清掉
   if (hasKey) memcpy(m->key, key, 16);
   if (d["door"].is<bool>()) m->door = d["door"];
   uint8_t mid = m->id;
   cfgSave();
   miRebuild();
   hkAddMi(mid);
-  reply(true, "已保存");
+  static const uint8_t z0[6] = {0, 0, 0, 0, 0, 0};
+  reply(true, memcmp(m->mac, z0, 6) == 0 ? "已添加：开关一下门窗，ESP32 会自动认出它" : "已保存");
 }
 
 static void hMiDel() {

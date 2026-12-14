@@ -112,7 +112,9 @@ struct PresenceMiView: View {
 
     private func sub(_ m: PresenceState.MiSensor) -> String {
         var p: [String] = []
-        if m.seen < 0 {
+        if m.mac == "00:00:00:00:00:00" {
+            p.append("还没认出它：开关一下这扇门窗，ESP32 会自动认出来")
+        } else if m.seen < 0 {
             p.append("还没收到它的信号（开关一下门试试）")
         } else {
             p.append("\(PresenceFmt.seconds(m.seen)) 前收到")
