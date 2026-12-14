@@ -11,6 +11,7 @@ int8_t   miBat[256];        // 电量 %，-1 不知道
 uint32_t miLastMs[256];     // 最后一次收到它的广播
 uint32_t miChangeMs[256];   // 最后一次开 / 关的时间
 bool     hkMiOpen[256];
+uint16_t miLastOid[256];   // 最后一次解出来的对象编号（排查用）
 volatile uint32_t miFe95 = 0, miTry = 0;
 MiSeen miSeen[MI_SEEN_MAX];
 volatile uint8_t miSeenCnt = 0;
@@ -198,7 +199,8 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n, int rssi) {
     uint8_t len = plain[p + 2];
     if (p + 3 + len > plen) break;
     const uint8_t* v = plain + p + 3;
-    if (oid == 0x0019 && len >= 1) {            // 门窗：0 开 1 关 2 超时没关 3 重置
+    miLastOid[id] = oid;
+    if ((oid == 0x1019 || oid == 0x0019) && len >= 1) {   // 门窗：0 开 1 关 2 超时没关 3 重置
       int8_t st = (v[0] == 1) ? 0 : (v[0] == 3 ? miState[id] : 1);
       if (st != miState[id]) {
         bool first = miState[id] < 0;
@@ -209,7 +211,7 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n, int rssi) {
         if (door && !first) lastDoorMs = now | 1;
         Serial.printf("[米家门窗] %d %s\n", id, st ? "开了" : "关了");
       }
-    } else if (oid == 0x000A && len >= 1) {     // 电量
+    } else if ((oid == 0x100A || oid == 0x000A || oid == 0x4803) && len >= 1) {     // 电量
       if (miBat[id] != (int8_t)v[0]) { miBat[id] = v[0]; pendingPub[id] = true; }
     }
     p += 3 + len;

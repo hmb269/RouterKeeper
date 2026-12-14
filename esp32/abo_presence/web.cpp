@@ -128,7 +128,7 @@ static void hState() {
   for (auto& m : cfg.mis) {
     JsonObject o = ma.add<JsonObject>();
     o["id"] = m.id; o["name"] = m.name; o["mac"] = macToStr(m.mac); o["door"] = m.door;
-    o["st"] = miState[m.id]; o["bat"] = miBat[m.id];
+    o["st"] = miState[m.id]; o["bat"] = miBat[m.id]; o["oid"] = miLastOid[m.id];
     o["seen"] = miLastMs[m.id] ? (int32_t)((millis() - miLastMs[m.id]) / 1000) : -1;
     o["chg"] = miChangeMs[m.id] ? (int32_t)((millis() - miChangeMs[m.id]) / 1000) : -1;
   }
