@@ -132,6 +132,7 @@ static void hState() {
     o["seen"] = miLastMs[m.id] ? (int32_t)((millis() - miLastMs[m.id]) / 1000) : -1;
     o["chg"] = miChangeMs[m.id] ? (int32_t)((millis() - miChangeMs[m.id]) / 1000) : -1;
   }
+  d["mife"] = miFe95; d["mitry"] = miTry;
   JsonObject s = d["s"].to<JsonObject>();
   s["away"] = cfg.s.awaySec; s["hold"] = cfg.s.holdSec;
   s["door"] = cfg.s.doorVid; s["dw"] = cfg.s.doorWin; s["dm"] = cfg.s.doorMax;

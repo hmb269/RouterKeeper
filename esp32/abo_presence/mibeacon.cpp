@@ -11,6 +11,7 @@ int8_t   miBat[256];        // 电量 %，-1 不知道
 uint32_t miLastMs[256];     // 最后一次收到它的广播
 uint32_t miChangeMs[256];   // 最后一次开 / 关的时间
 bool     hkMiOpen[256];
+volatile uint32_t miFe95 = 0, miTry = 0;
 
 struct MiEnt {
   uint8_t id;
@@ -92,6 +93,7 @@ static bool decrypt(const uint8_t key[16], const uint8_t nonce[12], const uint8_
 // 扫描回调里调用：a 是广播地址（低位在前），d 是 0xFE95 的服务数据
 void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
   if (n < 5 || !miMtx || ents.empty()) return;
+  miFe95 = miFe95 + 1;
   if (xSemaphoreTake(miMtx, pdMS_TO_TICKS(5)) != pdTRUE) return;
   uint16_t fc = d[0] | (d[1] << 8);
   uint8_t ver = (fc >> 12) & 0x0F;
@@ -100,7 +102,7 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
   uint32_t now = millis();
   size_t i = 5;
   if (hasMac) i += 6;
-  if (hasCap) { if (i >= n) { xSemaphoreGive(miMtx); return; } uint8_t cap = d[i++]; if (cap & 0x20) i += 2; }
+  if (hasCap) { if (i >= n) { xSemaphoreGive(miMtx); return; } uint8_t cap = d[i++]; if (cap & 0x20) i += 1; }
 
   MiEnt* e = nullptr;
   for (auto& x : ents) if (!x.learn && memcmp(x.addr, a, 6) == 0) { e = &x; break; }
@@ -114,6 +116,7 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
     if (!anyLearn || !enc || !hasObj || ver < 4 || i >= n || n < i + 3 + 4 + 3 || n - i - 7 > sizeof(plain)) {
       xSemaphoreGive(miMtx); return;
     }
+    miTry = miTry + 1;
     uint8_t nonce[12];
     memcpy(nonce, a, 6); nonce[6] = d[2]; nonce[7] = d[3]; nonce[8] = cnt; memcpy(nonce + 9, d + n - 7, 3);
     for (auto& x : ents) {

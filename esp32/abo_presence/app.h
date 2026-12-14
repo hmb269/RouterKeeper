@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.6.1"
+#define FW_VERSION      "1.6.2"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -163,6 +163,7 @@ extern uint32_t      lastDoorMs;
 extern int8_t        miState[256];     // 米家门窗：-1 不知道，0 关，1 开
 extern int8_t        miBat[256];
 extern uint32_t      miLastMs[256];
+extern volatile uint32_t miFe95, miTry;   // 收到的小米广播条数、拿 bindkey 试着认地址的次数
 extern uint32_t      miChangeMs[256];
 extern bool          hkMiOpen[256];       // 最近一次开门（门磁虚拟开关被打开）的时间，0 = 开机后还没开过
 extern String        nodeId;

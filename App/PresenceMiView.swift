@@ -31,6 +31,12 @@ struct PresenceMiView: View {
                         }
                     } else {
                         listCard(st)
+                        if let fe = st.mife {
+                            Text("ESP32 开机以来收到小米蓝牙广播 \(fe) 条，试着认地址 \(st.mitry ?? 0) 次")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 6)
+                        }
                     }
                 } else if let e = live.error {
                     Text(e).foregroundStyle(Theme.down).padding()

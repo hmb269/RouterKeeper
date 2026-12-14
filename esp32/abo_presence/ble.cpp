@@ -311,6 +311,7 @@ void bleInit() {
   scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new ScanCB(), true);
   scan->setActiveScan(false);
+  scan->setDuplicateFilter(0);  // 同一个设备的广播每条都要：米家门窗每次开关只发几条，被过滤掉就收不到
   setScanParams();
   scan->setMaxResults(0);       // 不缓存结果，只走回调
   startScan();
