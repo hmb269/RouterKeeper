@@ -12,6 +12,30 @@ uint32_t miLastMs[256];     // 最后一次收到它的广播
 uint32_t miChangeMs[256];   // 最后一次开 / 关的时间
 bool     hkMiOpen[256];
 volatile uint32_t miFe95 = 0, miTry = 0;
+MiSeen miSeen[MI_SEEN_MAX];
+volatile uint8_t miSeenCnt = 0;
+
+// 记一下是谁发的小米广播（排查收不到 / 解不开用）
+static MiSeen* seenRec(const uint8_t a[6], const uint8_t* d, int rssi) {
+  MiSeen* s = nullptr;
+  for (uint8_t k = 0; k < miSeenCnt; k++) if (memcmp(miSeen[k].addr, a, 6) == 0) { s = &miSeen[k]; break; }
+  if (!s) {
+    if (miSeenCnt < MI_SEEN_MAX) s = &miSeen[miSeenCnt++];
+    else {                                   // 满了：顶掉最久没出现的
+      s = &miSeen[0];
+      for (uint8_t k = 1; k < MI_SEEN_MAX; k++) if (miSeen[k].lastMs < s->lastMs) s = &miSeen[k];
+    }
+    memset(s, 0, sizeof(MiSeen));
+    memcpy(s->addr, a, 6);
+  }
+  s->pid = d[2] | (d[3] << 8);
+  s->fcLo = d[0]; s->fcHi = d[1];
+  s->rssi = (int8_t)rssi;
+  s->n++;
+  if (d[0] & 0x08) s->enc++;
+  s->lastMs = millis() | 1;
+  return s;
+}
 
 struct MiEnt {
   uint8_t id;
@@ -91,10 +115,11 @@ static bool decrypt(const uint8_t key[16], const uint8_t nonce[12], const uint8_
 }
 
 // 扫描回调里调用：a 是广播地址（低位在前），d 是 0xFE95 的服务数据
-void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
+void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n, int rssi) {
   if (n < 5 || !miMtx || ents.empty()) return;
   miFe95 = miFe95 + 1;
   if (xSemaphoreTake(miMtx, pdMS_TO_TICKS(5)) != pdTRUE) return;
+  MiSeen* sr = seenRec(a, d, rssi);
   uint16_t fc = d[0] | (d[1] << 8);
   uint8_t ver = (fc >> 12) & 0x0F;
   bool enc = fc & 0x0008, hasMac = fc & 0x0010, hasCap = fc & 0x0020, hasObj = fc & 0x0040;
@@ -133,7 +158,7 @@ void miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n) {
         break;
       }
     }
-    if (!e) { xSemaphoreGive(miMtx); return; }
+    if (!e) { sr->fail++; xSemaphoreGive(miMtx); return; }
   }
   miLastMs[e->id] = now | 1;
   if (!done && (!hasObj || ver < 4 || (e->lastCnt == cnt))) { xSemaphoreGive(miMtx); return; }

@@ -133,6 +133,16 @@ static void hState() {
     o["chg"] = miChangeMs[m.id] ? (int32_t)((millis() - miChangeMs[m.id]) / 1000) : -1;
   }
   d["mife"] = miFe95; d["mitry"] = miTry;
+  JsonArray sa = d["miseen"].to<JsonArray>();
+  for (uint8_t k = 0; k < miSeenCnt; k++) {
+    const MiSeen& x = miSeen[k];
+    JsonObject o = sa.add<JsonObject>();
+    char b[18];
+    snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", x.addr[5], x.addr[4], x.addr[3], x.addr[2], x.addr[1], x.addr[0]);
+    o["a"] = b; o["pid"] = x.pid; o["fc"] = (x.fcHi << 8) | x.fcLo; o["rssi"] = x.rssi;
+    o["n"] = x.n; o["enc"] = x.enc; o["fail"] = x.fail;
+    o["ago"] = (int32_t)((millis() - x.lastMs) / 1000);
+  }
   JsonObject s = d["s"].to<JsonObject>();
   s["away"] = cfg.s.awaySec; s["hold"] = cfg.s.holdSec;
   s["door"] = cfg.s.doorVid; s["dw"] = cfg.s.doorWin; s["dm"] = cfg.s.doorMax;

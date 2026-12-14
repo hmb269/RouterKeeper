@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include <vector>
 
-#define FW_VERSION      "1.6.2"
+#define FW_VERSION      "1.6.3"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -249,7 +249,12 @@ uint8_t vTypeFromName(const String& s);
 void   miInit();
 void   miLoop();
 void   miRebuild();
-void   miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n);
+void   miOnAdv(const uint8_t a[6], const uint8_t* d, size_t n, int rssi);
+// 排查用：附近发小米蓝牙广播（0xFE95）的设备
+struct MiSeen { uint8_t addr[6]; uint16_t pid; uint8_t fcHi, fcLo; int8_t rssi; uint32_t n, enc, fail; uint32_t lastMs; };
+#define MI_SEEN_MAX 16
+extern MiSeen miSeen[MI_SEEN_MAX];
+extern volatile uint8_t miSeenCnt;
 MiDev* findMi(uint8_t id);
 bool   parseMac(const String& in, uint8_t out[6]);
 String macToStr(const uint8_t m[6]);

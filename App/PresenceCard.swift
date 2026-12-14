@@ -128,6 +128,17 @@ struct PresenceState: Decodable {
     var mi: [MiSensor]?
     var mife: Int?      // ESP32 收到的小米蓝牙广播条数
     var mitry: Int?     // 拿 bindkey 试着认地址的次数
+    var miseen: [MiSeen]?
+    struct MiSeen: Decodable, Hashable {
+        var a: String
+        var pid: Int
+        var fc: Int
+        var rssi: Int
+        var n: Int
+        var enc: Int
+        var fail: Int
+        var ago: Int
+    }
     var s: Conf?
     var host: String?
     var autoHost: Bool?

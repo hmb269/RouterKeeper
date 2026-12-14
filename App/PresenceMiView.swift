@@ -37,6 +37,9 @@ struct PresenceMiView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 6)
                         }
+                        if let seen = st.miseen, !seen.isEmpty {
+                            seenCard(seen)
+                        }
                     }
                 } else if let e = live.error {
                     Text(e).foregroundStyle(Theme.down).padding()
@@ -81,6 +84,27 @@ struct PresenceMiView: View {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, m in
                 if i > 0 { RowDivider() }
                 row(m)
+            }
+        }
+    }
+
+    private func seenCard(_ seen: [PresenceState.MiSeen]) -> some View {
+        let list = seen.sorted { ($0.pid == 0x098B ? 0 : 1, -$0.rssi) < ($1.pid == 0x098B ? 0 : 1, -$1.rssi) }
+        return CardSection(title: "附近的小米蓝牙设备（排查用）", footer: "型号码 0x098B 是米家门窗传感器 2。截图发给 Claude 就能看出是收不到还是解不开。") {
+            ForEach(Array(list.enumerated()), id: \.element.a) { i, x in
+                if i > 0 { RowDivider() }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(x.a).font(.caption.monospaced().weight(.semibold))
+                        Spacer()
+                        Text("\(x.rssi) dBm").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Text(String(format: "型号码 0x%04X%@ · fc 0x%04X · 收到 %d 条，加密 %d，解不开 %d · %@前",
+                                x.pid, x.pid == 0x098B ? "（门窗传感器2）" : "", x.fc, x.n, x.enc, x.fail,
+                                PresenceFmt.seconds(x.ago)))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
             }
         }
     }

@@ -112,7 +112,7 @@ class ScanCB : public NimBLEScanCallbacks {
     const uint8_t* a = addr.getVal();
     if (!cfg.mis.empty() && adv->haveServiceData()) {          // 米家门窗传感器的广播
       std::string sd = adv->getServiceData(NimBLEUUID((uint16_t)0xFE95));
-      if (sd.size() >= 5) miOnAdv(a, (const uint8_t*)sd.data(), sd.size());
+      if (sd.size() >= 5) miOnAdv(a, (const uint8_t*)sd.data(), sd.size(), adv->getRSSI());
     }
     // 普通情况：可解析私有地址（RPA），用 IRK 算
     // 特殊情况：蓝牙芯片已经替我们解析过（配对后会这样），上报的是身份地址（类型 2/3 或公有地址）
