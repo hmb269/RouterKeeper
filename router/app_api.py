@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.3"
+VERSION = "10.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1672,12 +1672,31 @@ def _mi_cloud(fn):
         async with ClientSession() as s:
             return await fn(MiIOService(sp._account(s)))
 
-    try:
-        return asyncio.run(run())
-    except ApiError:
-        raise
-    except Exception as e:
-        raise ApiError(f"小米云端查不了:{str(e)[:120]}(先确认 设置 → 小米账号 登录正常)")
+    last = None
+    for i in range(2):
+        try:
+            return asyncio.run(run())
+        except ApiError:
+            raise
+        except Exception as e:
+            last = e
+            log(f"[小米账号] 米家设备列表第 {i + 1} 次失败: {e}")
+            if i == 0:
+                # 米家设备(xiaomiio)的云端令牌可能早过期了(平时只用小爱那套):清掉旧令牌,用 passToken 重新换再试
+                try:
+                    bak = _read_json(_mi_token_path() + ".bak", {})
+                    cur = _read_json(_mi_token_path(), {})
+                    src = cur if cur.get("passToken") else bak
+                    if src.get("passToken"):
+                        _write_json(_mi_token_path(), {k: src[k] for k in ("deviceId", "userId", "passToken") if src.get(k)})
+                except Exception:
+                    pass
+                time.sleep(1)
+    msg = str(last)
+    if "Login failed" in msg or "401" in msg:
+        _mi_set_state(False, msg, "米家设备")
+        raise ApiError("小米账号登录失效了:先去 设置 → 小米账号,用「让路由器自己登录」重新登录一次,再回来添加")
+    raise ApiError(f"小米云端查不了:{msg[:120]}")
 
 
 def _mi_ble_list(io_devs):
