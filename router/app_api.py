@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.4"
+VERSION = "10.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1727,6 +1727,8 @@ def presence_mi_add(data):
         dev = next((x for x in devs if x["did"] == did), None)
         if not dev:
             raise ApiError("小米账号里找不到这个设备")
+        if dev["model"].startswith("lumi."):
+            raise ApiError("这是绿米 Zigbee 款,不发蓝牙广播,ESP32 收不到(它要走绿米网关)")
         r = await io.miio_request("/v2/device/blt_get_beaconkey", {"did": did, "pdid": 1})
         key = str((r or {}).get("beaconkey") or "") if isinstance(r, dict) else ""
         return dev, key

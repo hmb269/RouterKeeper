@@ -154,10 +154,18 @@ struct MiAddSheet: View {
     @State private var error: String?
     @State private var busy: String?
     @State private var asDoor = false
+    @State private var addErr: String?
 
     var body: some View {
         NavigationStack {
             List {
+                if let addErr {
+                    Section {
+                        Label(addErr, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.down)
+                            .font(.subheadline)
+                    } header: { Text("没添加成功") }
+                }
                 Section {
                     Toggle("当大门门磁用", isOn: $asDoor)
                 } footer: {
@@ -170,19 +178,21 @@ struct MiAddSheet: View {
                         }
                         ForEach(list) { d in
                             let added = existing.contains { $0.mac.uppercased() == d.mac.uppercased() }
+                            let zigbee = d.model.hasPrefix("lumi.")
                             Button {
                                 Task { await add(d) }
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(d.name).foregroundStyle(.primary)
-                                        Text(d.model).font(.caption).foregroundStyle(.secondary)
+                                        Text(zigbee ? "\(d.model) · 绿米 Zigbee 款，不发蓝牙，接不了（走绿米网关）" : d.model)
+                                            .font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if busy == d.did { ProgressView() } else if added { Text("已添加").font(.caption).foregroundStyle(.secondary) }
                                 }
                             }
-                            .disabled(busy != nil || added)
+                            .disabled(busy != nil || added || zigbee)
                         }
                     } else if let error {
                         Text(error).foregroundStyle(Theme.down)
@@ -212,11 +222,14 @@ struct MiAddSheet: View {
 
     private func add(_ d: MiCloudDev) async {
         busy = d.did
+        addErr = nil
         defer { busy = nil }
         do {
             _ = try await api.get("presence.mi_add", ["did": d.did, "name": d.name, "door": asDoor], as: PresenceResp.self, timeout: 30)
             done("已添加「\(d.name)」，去开关一下门试试")
             dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            addErr = "「\(d.name)」：" + error.localizedDescription
+        }
     }
 }
