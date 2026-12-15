@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.6"
+VERSION = "10.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3448,7 +3448,8 @@ def system_restart(data):
 
 BOARD_FILE = os.path.join(BASE_DIR, "board.json")
 _board_cache = {"weather": None, "weather_at": 0, "weather_err": "", "virt": None, "virt_at": 0,
-                "lunar_try": 0, "cooker": None, "cooker_at": 0}
+                "lunar_try": 0, "cooker": None, "cooker_at": 0,
+                "air": None, "air_at": 0, "air_busy": 0}
 _board_lock = threading.RLock()
 _board_sem = threading.BoundedSemaphore(3)
 PUSH_RECENT_FILE = os.path.join(BASE_DIR, "push_recent.json")
@@ -3491,6 +3492,7 @@ BOARD_DEFAULT = {
     "mode": "full",                     # iPad 平时显示:full 完整看板 / clock 大时钟 / clockw 大时钟+天气
     "mode_sched": [],                   # 按时间段切显示模式:[{"from":"22:00","to":"07:00","mode":"clock"}],最多 4 段
     "seconds": True,
+    "air_host": "192.168.31.217",       # 大金空气传感器(ESPHome 固件)的 IP;空 = 看板不显示空气
 }
 
 
@@ -3550,6 +3552,13 @@ def _board_save(data):
         c["custom"] = {k: _hex(data["custom"].get(k), cur["custom"].get(k, d[k])) for k in ("bg1", "bg2", "accent")}
     if "glow" in data:
         c["glow"] = bool(data["glow"])
+    if "air_host" in data:
+        h = re.sub(r"\s", "", str(data["air_host"] or ""))
+        h = re.sub(r"^https?://", "", h).split("/")[0]
+        if h and not re.fullmatch(r"[A-Za-z0-9.\-]{1,64}(:\d{1,5})?", h):
+            raise ApiError("空气传感器地址格式不对：填 IP，比如 192.168.31.217")
+        c["air_host"] = h
+        _board_cache["air"], _board_cache["air_at"] = None, 0
     if "seconds" in data:
         c["seconds"] = bool(data["seconds"])
     if "city" in data:
@@ -3990,6 +3999,282 @@ def _board_countdowns(c, now):
     return out
 
 
+# ---------- 空气(大金空气传感器,ESPHome 固件自带的网页接口)----------
+# 新版 ESPHome 按「实体名字」取值:GET http://IP/sensor/<名字>  → {"id":..,"value":1153,"state":"1153 ppm"}
+AIR_SENSORS = (("co2", "DAIKIN CO2 Sensor"), ("pm25", "DAIKIN PM2.5 Sensor"), ("temp", "DAIKIN Temperature Sensor"),
+               ("hum", "DAIKIN Humidity Sensor"), ("tvoc", "DAIKIN TVOC Sensor"))
+AIR_EVERY = 20          # 多少秒取一次
+
+
+def _air_fetch(host):
+    out, ok = {"at": int(time.time())}, 0
+    for k, name in AIR_SENSORS:
+        out[k] = None
+        try:
+            with _no_proxy.open(f"http://{host}/sensor/{quote(name)}", timeout=4) as r:
+                j = json.loads(r.read().decode("utf-8", "replace"))
+            v = j.get("value")
+            if isinstance(v, (int, float)) and v == v:
+                out[k] = round(float(v), 1)
+                ok += 1
+        except Exception as e:
+            out["error"] = str(e)[:80]
+            if not ok and k == "co2":           # 第一个就连不上,后面的不用试了
+                break
+    out["online"] = ok > 0
+    return out
+
+
+def _board_air(c):
+    """看板用:后台 _air_loop 每 20 秒取一次,这里只读缓存"""
+    if not (c.get("air_host") or "").strip():
+        return None
+    return _board_cache.get("air") or {"loading": True}
+
+
+# ---------- 空气:后台轮询 + 24 小时历史 + 虚拟传感器(给苹果家庭做自动化)----------
+# 规则存在 air.json:某一项读数满足条件(高于 / 低于 / 在区间内 / 在区间外)持续够久 → 打开 ESP32 上对应的虚拟设备,
+# 不满足持续够久 → 关掉。虚拟设备在家庭 App 里就是一个传感器,可以拿来做自动化;路由管家自己的规则也能用它触发。
+
+AIR_FILE = os.path.join(BASE_DIR, "air.json")
+AIR_HIST_FILE = os.path.join(BASE_DIR, "air_hist.json")
+AIR_KEYS = ("co2", "pm25", "temp", "hum", "tvoc")
+AIR_CN = {"co2": "CO2", "pm25": "PM2.5", "temp": "温度", "hum": "湿度", "tvoc": "TVOC"}
+AIR_MODES = ("above", "below", "between", "outside")
+AIR_DEV_TYPES = ("occupancy", "motion", "contact", "switch")
+AIR_HIST_STEP = 300                 # 每 5 分钟记一个平均值
+AIR_HIST_KEEP = 300                 # 留 25 小时左右
+_air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}}
+_air_lock = threading.RLock()
+
+
+def _air_cfg():
+    c = _read_json(AIR_FILE, {})
+    if not isinstance(c.get("rules"), list):
+        c["rules"] = []
+    return c
+
+
+def _air_hist():
+    if _air["hist"] is None:
+        h = _read_json(AIR_HIST_FILE, [])
+        _air["hist"] = [x for x in h if isinstance(x, list) and len(x) == 1 + len(AIR_KEYS)] if isinstance(h, list) else []
+    return _air["hist"]
+
+
+def _air_hist_add(d):
+    now = int(time.time())
+    with _air_lock:
+        acc = _air["acc"]
+        if not _air["acc_t0"]:
+            _air["acc_t0"] = now
+        for k in AIR_KEYS:
+            if d.get(k) is not None:
+                acc.setdefault(k, []).append(float(d[k]))
+        if now - _air["acc_t0"] < AIR_HIST_STEP:
+            return
+        row = [now] + [round(sum(acc[k]) / len(acc[k]), 1) if acc.get(k) else None for k in AIR_KEYS]
+        h = _air_hist()
+        h.append(row)
+        cut = now - 86400 - 900
+        h[:] = [x for x in h if x[0] >= cut][-AIR_HIST_KEEP:]
+        _air["acc"], _air["acc_t0"] = {}, now
+        try:
+            _write_json(AIR_HIST_FILE, h)
+        except Exception as e:
+            log(f"[空气] 存历史失败: {e}")
+
+
+def _air_cond(r, v):
+    lo, hi, m = float(r.get("lo") or 0), r.get("hi"), r.get("mode")
+    hi = float(hi) if hi is not None else lo
+    if m == "above":
+        return v >= lo
+    if m == "below":
+        return v <= lo
+    if m == "between":
+        return lo <= v <= hi
+    if m == "outside":
+        return v < lo or v > hi
+    return False
+
+
+def _air_vstate(vid):
+    for v in (_board_virtual(force=True) or []):
+        if int(v.get("id") or 0) == int(vid):
+            return bool(v.get("on"))
+    return None
+
+
+def _air_rules_eval(d):
+    now = time.time()
+    st = _air["state"]
+    for r in _air_cfg()["rules"]:
+        rid, vid = r.get("id"), int(r.get("vid") or 0)
+        if not rid or not vid or r.get("on") is False:
+            continue
+        v = d.get(r.get("metric"))
+        if v is None:
+            continue
+        s = st.setdefault(rid, {"active": None, "since": None, "cond": None})
+        if s["active"] is None:
+            s["active"] = bool(_air_vstate(vid))
+        c = _air_cond(r, float(v))
+        s["cond"] = c
+        if c == s["active"]:
+            s["since"] = None
+            continue
+        if s["since"] is None:
+            s["since"] = now
+        need = int(r.get("hold") or 0) if c else int(r.get("clear") or 0)
+        if now - s["since"] < need:
+            continue
+        try:
+            presence_virtual_set({"id": vid, "on": c})
+            s["active"], s["since"], s["changed"] = c, None, int(now)
+            _board_cache["virt_at"] = 0
+            log(f"[空气] {r.get('name')}:{AIR_CN.get(r.get('metric'), '')} {v:g} → {'触发' if c else '恢复'}")
+        except Exception as e:
+            log(f"[空气] {r.get('name')} 改虚拟设备失败: {e}")
+
+
+def _air_loop():
+    time.sleep(12)
+    while True:
+        try:
+            host = (_board_cfg().get("air_host") or "").strip()
+            if host:
+                d = _air_fetch(host)
+                old = _board_cache.get("air") or {}
+                if not d["online"] and old.get("online") and time.time() - (old.get("at") or 0) < 90:
+                    d = dict(old, stale=True)    # 偶尔一次没取到,先显示上一次的
+                _board_cache["air"], _board_cache["air_at"] = d, time.time()
+                if d.get("online") and not d.get("stale"):
+                    _air_hist_add(d)
+                    _air_rules_eval(d)
+        except Exception as e:
+            log(f"[空气] 出错: {e}")
+        time.sleep(AIR_EVERY)
+
+
+def _air_rule_out(r, virt):
+    s = _air["state"].get(r.get("id")) or {}
+    v = virt.get(int(r.get("vid") or 0))
+    return {"id": str(r.get("id") or ""), "name": str(r.get("name") or ""), "on": r.get("on") is not False,
+            "metric": r.get("metric") or "co2", "mode": r.get("mode") or "above",
+            "lo": float(r.get("lo") or 0), "hi": (float(r["hi"]) if r.get("hi") is not None else None),
+            "hold": int(r.get("hold") or 0), "clear": int(r.get("clear") or 0), "vid": int(r.get("vid") or 0),
+            "active": bool(v.get("on")) if v else bool(s.get("active")),
+            "cond": s.get("cond"), "pending": int(time.time() - s["since"]) if s.get("since") else 0,
+            "dev_name": (v.get("name") or "") if v else "", "dev_type": (v.get("type") or "") if v else "",
+            "dev_ok": v is not None}
+
+
+def air_status(data):
+    c = _board_cfg()
+    virt_list = []
+    try:
+        virt_list = _board_virtual() or []
+    except Exception:
+        pass
+    virt = {int(v.get("id") or 0): v for v in virt_list}
+    out = {"host": c.get("air_host") or "", "now": _board_cache.get("air"),
+           "rules": [_air_rule_out(r, virt) for r in _air_cfg()["rules"]]}
+    n = int(data.get("hist") or 0)
+    if n > 0:
+        cut = time.time() - 86400
+        rows = [x for x in _air_hist() if x[0] >= cut]
+        if len(rows) > n:
+            step = len(rows) / n
+            rows = [rows[int(i * step)] for i in range(n - 1)] + [rows[-1]]
+        out["hist"] = rows
+    if data.get("virtual"):
+        out["virtual"] = [{"id": int(v.get("id") or 0), "name": v.get("name") or "", "type": v.get("type") or "",
+                           "on": bool(v.get("on"))} for v in virt_list if v.get("type") != "button"]
+    return out
+
+
+def air_save(data):
+    if "host" in data:
+        board_save({"air_host": data.get("host") or ""})
+    r = data.get("rule")
+    if isinstance(r, dict):
+        name = str(r.get("name") or "").strip()[:16]
+        if not name:
+            raise ApiError("起个名字")
+        metric, mode = str(r.get("metric") or ""), str(r.get("mode") or "")
+        if metric not in AIR_KEYS:
+            raise ApiError("读数选得不对")
+        if mode not in AIR_MODES:
+            raise ApiError("条件选得不对")
+        try:
+            lo = float(r.get("lo"))
+            hi = float(r["hi"]) if mode in ("between", "outside") else None
+        except Exception:
+            raise ApiError("数值要填数字")
+        if hi is not None and hi <= lo:
+            raise ApiError("区间的上限要比下限大")
+        rule = {"id": str(r.get("id") or "") or uuid.uuid4().hex[:8], "name": name, "on": r.get("on") is not False,
+                "metric": metric, "mode": mode, "lo": lo, "hi": hi,
+                "hold": max(0, min(7200, int(r.get("hold") or 0))), "clear": max(0, min(7200, int(r.get("clear") or 0))),
+                "vid": int(r.get("vid") or 0)}
+        nt = str(r.get("new_type") or "")
+        if not rule["vid"]:
+            if nt not in AIR_DEV_TYPES:
+                raise ApiError("选一个虚拟设备,或者新建一个")
+            dev_name = str(r.get("dev_name") or name).strip()[:16]
+            before = {int(v.get("id") or 0) for v in (_board_virtual(force=True) or [])}
+            presence_virtual({"id": 0, "name": dev_name, "type": nt, "auto_off": 0, "persist": True})
+            time.sleep(0.5)
+            after = _board_virtual(force=True) or []
+            new = [v for v in after if int(v.get("id") or 0) not in before]
+            hit = next((v for v in new if (v.get("name") or "") == dev_name), new[0] if new else None)
+            if not hit:
+                raise ApiError("虚拟设备建好了但没找到它的编号,刷新一下再选")
+            rule["vid"] = int(hit["id"])
+        with _air_lock:
+            c = _air_cfg()
+            rules = [x for x in c["rules"] if x.get("id") != rule["id"]]
+            idx = next((i for i, x in enumerate(c["rules"]) if x.get("id") == rule["id"]), len(rules))
+            rules.insert(min(idx, len(rules)), rule)
+            c["rules"] = rules[:16]
+            _write_json(AIR_FILE, c)
+            _air["state"].pop(rule["id"], None)
+        cur = _board_cache.get("air") or {}
+        if cur.get("online"):
+            _air_rules_eval(cur)
+    if isinstance(data.get("toggle"), dict):
+        t = data["toggle"]
+        with _air_lock:
+            c = _air_cfg()
+            for x in c["rules"]:
+                if x.get("id") == t.get("id"):
+                    x["on"] = bool(t.get("on"))
+            _write_json(AIR_FILE, c)
+            _air["state"].pop(t.get("id"), None)
+    return air_status({"virtual": True})
+
+
+def air_rule_del(data):
+    rid = str(data.get("id") or "")
+    with _air_lock:
+        c = _air_cfg()
+        r = next((x for x in c["rules"] if x.get("id") == rid), None)
+        if not r:
+            raise ApiError("这条已经没了")
+        c["rules"] = [x for x in c["rules"] if x.get("id") != rid]
+        _write_json(AIR_FILE, c)
+        _air["state"].pop(rid, None)
+    if data.get("del_dev") and r.get("vid"):
+        vid = int(r["vid"])
+        if not any(int(x.get("vid") or 0) == vid for x in c["rules"]):
+            try:
+                presence_virtual_del({"id": vid})
+            except Exception as e:
+                log(f"[空气] 删虚拟设备失败: {e}")
+    return air_status({"virtual": True})
+
+
 def _board_data():
     c = _board_cfg()
     now = datetime.now()
@@ -4030,6 +4315,10 @@ def _board_data():
     out["countdowns"] = _board_countdowns(c, now)
     out["lunar"] = _board_lunar(now)
     out["weather"] = _board_rain(c, _board_weather(c))
+    try:
+        out["air"] = _board_air(c)
+    except Exception as e:
+        out["air"] = {"online": False, "error": str(e)[:80]}
     try:
         if not _board_cache["cooker"] or time.time() - _board_cache["cooker_at"] > 4:
             _board_cache["cooker"] = cooker_status({})
@@ -4790,6 +5079,20 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .si.first .st{margin-left:0;margin-top:1px;font-size:17px;line-height:1.35;color:var(--fg);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
 .tile.run{background:var(--acc12);border-color:var(--acc22)}
 .tile .stop{margin-top:auto;display:block;margin-left:0;margin-right:0}
+.air{display:-webkit-flex;display:flex;margin:6px 0 14px;padding-top:16px;border-top:1px solid var(--line)}
+.aq{-webkit-flex:1;flex:1;min-width:0}
+.aq+.aq{margin-left:16px;padding-left:16px;border-left:1px solid var(--line)}
+.aq .al{font-size:13px;color:var(--fg2);letter-spacing:.1em;white-space:nowrap;overflow:hidden}
+.aq .al i{font-style:normal;color:var(--fg3);letter-spacing:0;margin-left:6px;font-size:12px}
+.aq .av{font-size:40px;font-weight:200;line-height:1.1;margin-top:4px;white-space:nowrap;letter-spacing:-.01em}
+.aq .av small{font-size:14px;font-weight:400;color:var(--fg3);margin-left:4px;letter-spacing:0}
+.aq .as{font-size:13px;color:var(--fg3);margin-top:2px;white-space:nowrap}
+.aq.good .as{color:var(--ok)}
+.aq.warn .av,.aq.warn .as{color:var(--warn)}
+.aq.bad .av,.aq.bad .as{color:#ff8a7a}
+.aq.bad .as{-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
+.airx{font-size:15px;color:var(--fg3);letter-spacing:.04em}
+.airx .dot{vertical-align:1px}
 /* 大时钟模式:整屏只显示时间(可带日期 / 天气) */
 #big{position:fixed;left:0;top:0;right:0;bottom:0;display:none;-webkit-flex-direction:column;flex-direction:column;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;transition:transform 2s ease}
 #big.show{display:-webkit-flex;display:flex}
@@ -4844,6 +5147,7 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
     <div class="ca">
       <div class="date"><span id="date"></span><span id="lunar"></span></div>
       <div class="clock" id="clockBox"><div class="cw"><div class="hm" id="hm">--<span class="colon">:</span>--</div><div class="sec" id="sec"></div></div></div>
+      <div class="air" id="air" style="display:none"></div>
       <div class="note" id="note"></div>
     </div>
     <div class="side">
@@ -4964,7 +5268,31 @@ function render(){
     var h="";for(var i=0;i<W.days.length;i++){var d=W.days[i];h+='<div class="day"><div class="dn">'+d.name+'</div>'+icon(d.icon,"var(--fg2)")+'<div class="dx'+(d.rain>=30?' r">降雨 '+d.rain+'%':'">'+esc(d.text))+'</div><div class="dt">'+d.hi+'°<span> / '+d.lo+'°</span></div></div>'}
     $("days").innerHTML=h;$("days").className="days"+(W.rain_bar&&W.rain_bar.length?" tight":"");
   }else{$("weather").innerHTML='<div class="wtext" style="margin-top:34px">天气获取中…</div>';$("days").innerHTML=""}
-  renderNBA();renderActs();buildTicker();
+  renderAir();renderNBA();renderActs();buildTicker();
+}
+// ---- 空气(大金空气传感器):挂在大时钟下面 ----
+var airKey="";
+function aqLv(k,v){
+  if(v==null)return["",""];
+  if(k==="co2")return v<=800?["good","清新"]:v<=1000?["","正常"]:v<=1500?["warn","该通风了"]:["bad","很闷，快开窗"];
+  if(k==="pm25")return v<=35?["good","优"]:v<=75?["","良"]:v<=115?["warn","轻度污染"]:["bad","污染"];
+  if(k==="tvoc")return v<=300?["good","优"]:v<=600?["","良"]:v<=1000?["warn","偏高"]:["bad","超标"];
+  if(k==="hum")return v<35?["warn","偏干"]:v<=70?["","舒适"]:["warn","潮湿"];
+  if(k==="temp")return v<16?["","偏冷"]:v<=28?["","舒适"]:["warn","偏热"];
+  return["",""]}
+function renderAir(){
+  var A=D&&D.air,el=$("air"),h="",show=!!A;
+  if(A&&A.loading)h='<div class="airx">空气数据获取中…</div>';
+  else if(A&&A.online===false)h='<div class="airx"><i class="dot off"></i>空气传感器连不上，看看大金有没有通电</div>';
+  else if(A){
+    var L=[["co2","CO₂","ppm","",0],["pm25","PM2.5","µg/m³","",0],["temp","温度","","°",1],["hum","湿度","","%",0],["tvoc","TVOC","µg/m³","",0]],i,k,v,lv,t;
+    for(i=0;i<L.length;i++){k=L[i][0];v=A[k];lv=aqLv(k,v);
+      t=v==null?"--":(L[i][4]?(Math.round(v*10)/10).toFixed(1):Math.round(v));
+      h+='<div class="aq '+lv[0]+'"><div class="al">'+L[i][1]+(L[i][2]?'<i>'+L[i][2]+'</i>':'')+'</div><div class="av">'+t+(L[i][3]&&v!=null?'<small>'+L[i][3]+'</small>':'')+'</div><div class="as">'+(lv[1]||"&nbsp;")+'</div></div>'}
+  }
+  var key=show+"|"+(A&&(A.loading?"l":A.online===false?"o":"y"));
+  el.innerHTML=h;el.style.display=show?"":"none";
+  if(key!==airKey){airKey=key;clockFitted=false;fitClock()}
 }
 function renderCooker(){
   var C=D.cooker||{},st="idle",big="空闲",sub="",anyMiss=false;
@@ -8715,6 +9043,9 @@ ACTIONS = {
     "mi.local_test": mi_local_test,
     "board.save": board_save,
     "board.timer": board_timer,
+    "air.status": air_status,
+    "air.save": air_save,
+    "air.rule_del": air_rule_del,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
     "presence.device_del": presence_device_del,
@@ -8920,6 +9251,7 @@ def start(g):
     threading.Thread(target=_presence_watch_loop, daemon=True).start()
     threading.Thread(target=_rule_event_loop, daemon=True).start()
     threading.Thread(target=_board_loop, daemon=True).start()
+    threading.Thread(target=_air_loop, daemon=True).start()
     threading.Thread(target=_mi_loop, daemon=True).start()
     threading.Thread(target=_camh_loop, daemon=True).start()
     try:

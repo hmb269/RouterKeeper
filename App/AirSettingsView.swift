@@ -1,0 +1,441 @@
+import SwiftUI
+
+// MARK: - 空气传感器：实时读数、地址、虚拟传感器规则（给苹果家庭做自动化）
+
+struct AirEntryCard: View {
+    var body: some View {
+        CardSection(title: "空气传感器",
+                    footer: "大金空气传感器（刷了 ESPHome）的读数：看板、小组件都用它。还能按数值自动开关虚拟传感器，拿去家庭 App 里做自动化。") {
+            NavigationLink {
+                AirSettingsView()
+            } label: {
+                HStack(spacing: 12) {
+                    GradientIcon(symbol: "aqi.medium", colors: AirMetric.co2.colors, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("空气与虚拟传感器").foregroundStyle(.primary)
+                        Text("CO₂、PM2.5、温湿度、TVOC，按数值触发").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+struct AirSettingsView: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var st: AirStatus?
+    @State private var host = ""
+    @State private var hostLoaded = false
+    @State private var toast: String?
+    @State private var busy = false
+    @State private var edit: AirRuleDraft?
+
+    var body: some View {
+        Form {
+            Section {
+                if let n = st?.now, n.online == true {
+                    ForEach(AirMetric.allCases) { m in
+                        let v = n.value(m)
+                        let lv = m.level(v)
+                        HStack(spacing: 12) {
+                            GradientIcon(symbol: m.symbol, colors: m.colors, size: 28)
+                            Text(m.title)
+                            Spacer()
+                            Text(v.map { m.format($0) + m.unitShort } ?? "--").font(.body.monospacedDigit().weight(.semibold))
+                            Text(lv.0).font(.caption.weight(.semibold)).foregroundStyle(lv.1.color)
+                                .frame(width: 58, alignment: .trailing)
+                        }
+                    }
+                } else if st?.now?.loading == true || (st != nil && st?.now == nil && !(st?.host.isEmpty ?? true)) {
+                    Label("正在读取…（路由器每 20 秒取一次）", systemImage: "hourglass").foregroundStyle(.secondary)
+                } else if st != nil {
+                    Label(st?.host.isEmpty == true ? "还没填传感器地址" : "连不上空气传感器，看看大金有没有通电",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else {
+                    ProgressView()
+                }
+            } header: {
+                Text("现在")
+            } footer: {
+                if let t = st?.now?.updated {
+                    Text("更新于 \(t.formatted(date: .omitted, time: .standard))" + (st?.now?.stale == true ? "（这次没取到，显示的是上一次）" : ""))
+                }
+            }
+
+            Section {
+                HStack {
+                    TextField("192.168.31.217", text: $host)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if hostLoaded && host != (st?.host ?? "") {
+                        Button("保存") { Task { await save(["host": host.trimmingCharacters(in: .whitespaces)], ok: "地址已保存") } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(busy)
+                    }
+                }
+            } header: {
+                Text("传感器地址")
+            } footer: {
+                Text("大金的 IP。记得在路由器里给它绑定静态 IP，不然哪天变了就取不到。清空 = 不用空气功能。")
+            }
+
+            Section {
+                if let rules = st?.rules, !rules.isEmpty {
+                    ForEach(rules) { r in ruleRow(r) }
+                } else if st != nil {
+                    Text("还没有。用下面的快捷方式加一个，或者自己新建。").foregroundStyle(.secondary).font(.callout)
+                }
+                Button {
+                    edit = AirRuleDraft(metric: .co2)
+                } label: {
+                    Label("新建虚拟传感器", systemImage: "plus.circle.fill")
+                }
+            } header: {
+                Text("虚拟传感器")
+            } footer: {
+                Text("满足条件持续够久就自动打开对应的虚拟设备，不满足了再自动关掉。它会出现在家庭 App 里（由 ESP32「阿波在家」提供），可以在家庭 App 里拿它做自动化，路由管家的规则也能用它触发。")
+            }
+
+            Section {
+                presetButton("CO₂ 偏高（该开窗了）", .co2, .above, 1000, hold: 120, clear: 300)
+                presetButton("油烟来了（PM2.5 偏高）", .pm25, .above, 75, hold: 60, clear: 600)
+                presetButton("异味（TVOC 偏高）", .tvoc, .above, 600, hold: 120, clear: 600)
+                presetButton("太潮湿", .hum, .above, 75, hold: 600, clear: 600)
+                presetButton("太干燥", .hum, .below, 35, hold: 600, clear: 600)
+            } header: {
+                Text("快捷新建")
+            } footer: {
+                Text("点一下会带好条件，确认名字和设备类型后保存。数值随时能改。")
+            }
+        }
+        .navigationTitle("空气传感器")
+        .navigationBarTitleDisplayMode(.inline)
+        .toast($toast)
+        .refreshable { await load() }
+        .task {
+            await load()
+            // 页面开着时每 20 秒刷新一次读数
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { break }
+                await load(quiet: true)
+            }
+        }
+        .sheet(item: $edit) { d in
+            AirRuleEditor(draft: d, virtual: st?.virtual ?? []) { newStatus in
+                apply(newStatus)
+            }
+            .environmentObject(api)
+        }
+    }
+
+    private func ruleRow(_ r: AirRule) -> some View {
+        HStack(spacing: 12) {
+            Button { edit = AirRuleDraft(r) } label: { ruleInfo(r) }
+                .buttonStyle(.plain)
+            Toggle("", isOn: Binding(get: { r.on }, set: { v in
+                Task { await save(["toggle": ["id": r.id, "on": v] as [String: Any]], ok: v ? "已启用" : "已停用") }
+            }))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func ruleInfo(_ r: AirRule) -> some View {
+        HStack(spacing: 12) {
+            GradientIcon(symbol: r.metricKind.symbol, colors: r.on ? r.metricKind.colors : (Color.gray, Color.gray.opacity(0.6)), size: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.name).font(.body.weight(.semibold))
+                Text(r.summary).font(.caption).foregroundStyle(.secondary)
+                if r.devOk == false {
+                    Text("虚拟设备找不到了（ESP32 上被删了？）").font(.caption2).foregroundStyle(.orange)
+                } else if let dn = r.devName, !dn.isEmpty, dn != r.name {
+                    Text("家庭 App 里叫「\(dn)」").font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                if !r.on {
+                    Pill(text: "已停用")
+                } else if r.active == true {
+                    Pill(text: "触发中", color: AirTone.warn.color)
+                } else {
+                    Pill(text: "未触发", color: AirTone.good.color)
+                }
+                if r.on, let p = r.pending, p > 0 {
+                    Text(r.active == true ? "恢复中 \(p) 秒" : "条件成立 \(p) 秒").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func presetButton(_ title: String, _ m: AirMetric, _ mode: AirMode, _ lo: Double, hold: Int, clear: Int) -> some View {
+        Button {
+            var d = AirRuleDraft(metric: m)
+            d.name = title.components(separatedBy: "（").first ?? title
+            d.mode = mode
+            d.lo = m.format(lo)
+            d.holdMin = hold / 60
+            d.clearMin = clear / 60
+            edit = d
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: m.symbol).foregroundStyle(m.colors.0).frame(width: 22)
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "plus").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func apply(_ s: AirStatus) {
+        st = s
+        if !hostLoaded {
+            host = s.host
+            hostLoaded = true
+        }
+    }
+
+    private func load(quiet: Bool = false) async {
+        do {
+            apply(try await api.get("air.status", ["virtual": true], as: AirStatus.self))
+        } catch {
+            if !quiet { toast = error.localizedDescription }
+        }
+    }
+
+    private func save(_ data: [String: Any], ok: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let s = try await api.get("air.save", data, as: AirStatus.self)
+            if data["host"] != nil { hostLoaded = false }
+            apply(s)
+            toast = ok
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 规则编辑
+
+struct AirRuleDraft: Identifiable {
+    var id = UUID().uuidString
+    var ruleID = ""
+    var name = ""
+    var on = true
+    var metric: AirMetric = .co2
+    var mode: AirMode = .above
+    var lo = ""
+    var hi = ""
+    var holdMin = 2
+    var clearMin = 5
+    var vid = 0              // 0 = 新建
+    var newType: AirDevType = .occupancy
+
+    init(metric: AirMetric) {
+        self.metric = metric
+        lo = metric.format(metric.defaultLo)
+    }
+
+    init(_ r: AirRule) {
+        ruleID = r.id
+        name = r.name
+        on = r.on
+        metric = r.metricKind
+        mode = r.modeKind
+        lo = r.metricKind.format(r.lo)
+        hi = r.hi.map { r.metricKind.format($0) } ?? ""
+        holdMin = r.hold / 60
+        clearMin = r.clear / 60
+        vid = r.vid
+    }
+
+    var isNew: Bool { ruleID.isEmpty }
+}
+
+struct AirRuleEditor: View {
+    @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: AirRuleDraft
+    let virtual: [AirVDev]
+    let onSaved: (AirStatus) -> Void
+    @State private var busy = false
+    @State private var err: String?
+    @State private var askDelete = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("名字，比如：卧室CO2偏高", text: $draft.name)
+                    Toggle("启用", isOn: $draft.on)
+                } footer: {
+                    Text("新建的虚拟设备在家庭 App 里也叫这个名字（最多 16 个字）。")
+                }
+
+                Section {
+                    Picker("看哪项", selection: $draft.metric) {
+                        ForEach(AirMetric.allCases) { m in Text(m.title).tag(m) }
+                    }
+                    Picker("条件", selection: $draft.mode) {
+                        ForEach(AirMode.allCases) { m in Text(m.title).tag(m) }
+                    }
+                    HStack {
+                        Text(draft.mode.ranged ? "下限" : "数值")
+                        Spacer()
+                        TextField("数值", text: $draft.lo).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 110)
+                        Text(draft.metric.unit).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                    }
+                    if draft.mode.ranged {
+                        HStack {
+                            Text("上限")
+                            Spacer()
+                            TextField("数值", text: $draft.hi).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 110)
+                            Text(draft.metric.unit).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                        }
+                    }
+                } header: {
+                    Text("条件")
+                } footer: {
+                    Text(conditionHint)
+                }
+
+                Section {
+                    Stepper(value: $draft.holdMin, in: 0...60) {
+                        HStack { Text("持续多久才触发"); Spacer(); Text(minText(draft.holdMin)).foregroundStyle(.secondary) }
+                    }
+                    Stepper(value: $draft.clearMin, in: 0...120) {
+                        HStack { Text("恢复后多久才关"); Spacer(); Text(minText(draft.clearMin)).foregroundStyle(.secondary) }
+                    }
+                } header: {
+                    Text("防抖")
+                } footer: {
+                    Text("读数在阈值附近上下跳时，不会让虚拟设备一会开一会关。读数每 20 秒取一次。")
+                }
+
+                Section {
+                    Picker("虚拟设备", selection: $draft.vid) {
+                        Text("新建一个").tag(0)
+                        ForEach(virtual) { v in Text("\(v.name)（\(typeName(v.type))）").tag(v.id) }
+                    }
+                    if draft.vid == 0 {
+                        Picker("类型", selection: $draft.newType) {
+                            ForEach(AirDevType.allCases) { t in Text(t.title).tag(t) }
+                        }
+                    }
+                } header: {
+                    Text("对应的虚拟设备")
+                } footer: {
+                    Text(draft.vid == 0 ? draft.newType.note + "。建好后要在家庭 App 里把它分到房间。" : "这条规则会接管它的开关状态。")
+                }
+
+                if let err {
+                    Section { Text(err).foregroundStyle(.red) }
+                }
+
+                if !draft.isNew {
+                    Section {
+                        Button("删除这条", role: .destructive) { askDelete = true }
+                    }
+                }
+            }
+            .navigationTitle(draft.isNew ? "新建虚拟传感器" : "编辑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() } else { Button("保存") { Task { await save() } }.bold() }
+                }
+            }
+            .confirmationDialog("删除「\(draft.name)」", isPresented: $askDelete, titleVisibility: .visible) {
+                Button("只删规则，保留虚拟设备", role: .destructive) { Task { await delete(dev: false) } }
+                Button("规则和虚拟设备一起删", role: .destructive) { Task { await delete(dev: true) } }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("虚拟设备删了以后，家庭 App 里用到它的自动化也会失效。")
+            }
+            .onChange(of: draft.metric) { _, m in
+                if draft.isNew { draft.lo = m.format(m.defaultLo); draft.hi = "" }
+            }
+        }
+    }
+
+    private var conditionHint: String {
+        let m = draft.metric
+        switch m {
+        case .co2: return "参考：800 以下清新，1000 以上该通风，1500 以上很闷。"
+        case .pm25: return "参考：35 以下优，75 以下良；楼下油烟飘上来时会突然升高。"
+        case .tvoc: return "参考：300 以下优，600 以上偏高。这个传感器看相对变化更准。"
+        case .hum: return "参考：40%～70% 比较舒适。"
+        case .temp: return "温度已经按固件里的偏移校正过。"
+        }
+    }
+
+    private func minText(_ m: Int) -> String { m == 0 ? "立即" : "\(m) 分钟" }
+
+    private func typeName(_ t: String) -> String {
+        switch t {
+        case "occupancy": return "人体存在"
+        case "motion": return "运动"
+        case "contact": return "门窗"
+        case "outlet": return "插座"
+        case "light": return "灯"
+        default: return "开关"
+        }
+    }
+
+    private func num(_ s: String) -> Double? {
+        Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
+    }
+
+    private func save() async {
+        err = nil
+        let name = draft.name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { err = "起个名字"; return }
+        guard let lo = num(draft.lo) else { err = "数值要填数字"; return }
+        var rule: [String: Any] = [
+            "id": draft.ruleID, "name": name, "on": draft.on, "metric": draft.metric.rawValue,
+            "mode": draft.mode.rawValue, "lo": lo, "hold": draft.holdMin * 60, "clear": draft.clearMin * 60,
+            "vid": draft.vid,
+        ]
+        if draft.mode.ranged {
+            guard let hi = num(draft.hi) else { err = "上限要填数字"; return }
+            guard hi > lo else { err = "上限要比下限大"; return }
+            rule["hi"] = hi
+        }
+        if draft.vid == 0 {
+            rule["new_type"] = draft.newType.rawValue
+            rule["dev_name"] = name
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let s = try await api.get("air.save", ["rule": rule], as: AirStatus.self, timeout: 25)
+            onSaved(s)
+            dismiss()
+        } catch {
+            err = error.localizedDescription
+        }
+    }
+
+    private func delete(dev: Bool) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let s = try await api.get("air.rule_del", ["id": draft.ruleID, "del_dev": dev], as: AirStatus.self, timeout: 20)
+            onSaved(s)
+            dismiss()
+        } catch {
+            err = error.localizedDescription
+        }
+    }
+}
