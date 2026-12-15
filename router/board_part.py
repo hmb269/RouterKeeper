@@ -1119,38 +1119,74 @@ def _air_peak(rows, k):
     return mx[0], datetime.fromtimestamp(mx[1]).strftime("%H:%M"), avg
 
 
+AIR_DOT = {"good": "🟢", "normal": "🟡", "warn": "🟠", "bad": "🔴", "cold": "🔵"}
+
+
+def _air_tone(k, v):
+    """和 App 里的颜色一致:绿好、黄还行、橙要注意、红差、蓝偏冷"""
+    if v is None:
+        return "normal"
+    if k == "co2":
+        return "good" if v <= 800 else "normal" if v <= 1000 else "warn" if v <= 1500 else "bad"
+    if k == "pm25":
+        return "good" if v <= 35 else "normal" if v <= 75 else "warn" if v <= 115 else "bad"
+    if k == "tvoc":
+        return "good" if v <= 300 else "normal" if v <= 600 else "warn" if v <= 1000 else "bad"
+    if k == "hum":
+        return "warn" if v < 35 or v > 70 else "good"
+    if k == "temp":
+        return "cold" if v < 16 else "good" if v <= 28 else "warn"
+    return "normal"
+
+
+def _air_issue(k, v):
+    """标题里要提的问题(温度偏冷偏热不算,冬天天天提很烦)"""
+    if v is None or _air_tone(k, v) not in ("warn", "bad"):
+        return ""
+    if k == "hum":
+        return "太干燥" if v < 35 else "湿度偏高"
+    return {"co2": "CO₂ 偏高", "pm25": "PM2.5 偏高", "tvoc": "TVOC 偏高"}.get(k, "")
+
+
+def _air_line(k, v):
+    return f"{AIR_DOT[_air_tone(k, v)]} {AIR_NAME[k]} {_air_v(k, v)} · {_air_lv(k, v)}"
+
+
 def air_report_text():
+    """返回 (标题, 正文)。微信里也能正常显示的纯文字 + emoji"""
     d = _board_cache.get("air") or {}
-    lines = []
     online = bool(d.get("online")) and time.time() - float(d.get("at") or 0) < 120
+    body = [""]
     if not online:
-        last = _air["last_ok"]
-        lines.append(f"⚠️ 大金现在连不上(最后一次读到是 {datetime.fromtimestamp(last):%H:%M}),下面是那时的读数")
+        title = "⚠️ 空气 · 大金连不上"
+        body = ["", f"最后一次读到是 {datetime.fromtimestamp(_air['last_ok']):%H:%M}，下面是那时的读数", ""]
+    else:
+        issues = [x for x in (_air_issue(k, d.get(k)) for k in ("co2", "pm25", "tvoc", "hum")) if x]
+        title = "🌬 空气 · " + ("、".join(issues) if issues else "一切正常")
     for k in AIR_KEYS:
-        v = d.get(k)
-        lines.append(f"{AIR_NAME[k]} {_air_v(k, v)}({_air_lv(k, v)})")
+        body.append(_air_line(k, d.get(k)))
     rows = _air_rows(time.time() - 3600, time.time())
     peaks = []
     for k in ("co2", "pm25", "tvoc"):
         mx, at, _ = _air_peak(rows, k)
         if mx is not None:
-            peaks.append(f"{AIR_NAME[k]} {_air_v(k, mx)}({at})")
+            peaks.append(f"{AIR_NAME[k]} {_air_v(k, mx)}（{at}）")
     if peaks:
-        lines.append("最近 1 小时最高:" + "、".join(peaks))
+        body += ["", "📈 近 1 小时最高"] + peaks
     on = [r.get("name") for r in _air_cfg()["rules"]
           if r.get("on") is not False and (_air["state"].get(r.get("id")) or {}).get("active")]
     if on:
-        lines.append("正在触发:" + "、".join(on))
-    return "\n".join(lines)
+        body += ["", "⚡ 正在触发：" + "、".join(on)]
+    return title, "\n".join(body)
 
 
 def air_report(data):
     """App / 快捷指令:返回现在的空气情况,push=True 时同时推送"""
-    text = air_report_text()
+    title, body = air_report_text()
     res = []
     if data.get("push"):
-        res = _air_send("🌬 空气", text, force=True)
-    return {"text": text, "results": res}
+        res = _air_send(title, body, force=True)
+    return {"text": title + "\n" + body, "title": title, "body": body, "results": res}
 
 
 def _air_alert(r, on, v):
@@ -1167,25 +1203,27 @@ def _air_alert(r, on, v):
             _air["pushed"][rid] = last
             return
         _air["pushed"][rid] = {"on": now}
-        mode = r.get("mode") or "above"
-        cond = {"above": f"高于 {r.get('lo'):g}", "below": f"低于 {r.get('lo'):g}",
-                "between": f"在 {r.get('lo'):g}~{(r.get('hi') or 0):g} 之间",
-                "outside": f"超出 {r.get('lo'):g}~{(r.get('hi') or 0):g}"}.get(mode, "")
+        lo, hi = r.get("lo") or 0, r.get("hi") or 0
+        u = AIR_UNIT.get(k, "")
+        cond = {"above": f"高于 {lo:g}{u}", "below": f"低于 {lo:g}{u}",
+                "between": f"在 {lo:g}~{hi:g}{u} 之间", "outside": f"超出 {lo:g}~{hi:g}{u}"}.get(r.get("mode") or "above", "")
         held = int(r.get("hold") or 0)
-        tip = {"co2": "开窗通通风吧", "pm25": "关窗、开净化器", "tvoc": "开窗散散味",
-               "hum": "", "temp": ""}.get(k, "")
-        text = f"{AIR_NAME.get(k, k)} {_air_v(k, v)}({_air_lv(k, v)}),{cond}" + \
-               (f"已持续 {held // 60} 分钟" if held >= 60 else "") + (f"\n{tip}" if tip else "")
-        _air_send(f"⚠️ {r.get('name')}", text)
+        tip = {"co2": "开窗通通风吧", "pm25": "关窗，开净化器", "tvoc": "开窗散散味",
+               "hum": "开除湿机，或者空调开除湿" if (r.get("mode") or "above") == "above" else "开加湿器"}.get(k, "")
+        lines = ["", _air_line(k, v), cond + (f"，已持续 {held // 60} 分钟" if held >= 60 else "")]
+        if tip:
+            lines.append(f"👉 {tip}")
+        _air_send(f"⚠️ {r.get('name')}", "\n".join(lines))
     else:
         if not p["recover"] or not last.get("on") or last.get("skipped") or last.get("off"):
             return
         last["off"] = now
         mins = int((now - last["on"]) / 60)
-        _air_send(f"✅ {r.get('name')} 恢复了", f"{AIR_NAME.get(k, k)} {_air_v(k, v)}({_air_lv(k, v)}),持续了约 {max(1, mins)} 分钟")
+        _air_send(f"✅ {r.get('name')} · 恢复了", "\n".join(["", _air_line(k, v), f"超标持续了约 {_dur_cn(max(1, mins))}"]))
 
 
 def _air_daily_text(now=None):
+    """返回 (标题, 正文);这段时间没数据返回 None"""
     now = now or datetime.now()
     p = _air_push_cfg()
     h, m = map(int, p["night_from"].split(":"))
@@ -1196,53 +1234,58 @@ def _air_daily_text(now=None):
     if not rows:
         return None
     step = AIR_HIST_STEP / 60
-    lines = [f"{start:%H:%M} – {now:%H:%M}"]
-    tips = []
-    for k, line_lim, tip in (("co2", 1000, "CO₂ 夜里偏高,睡觉可以留条窗缝或者别关死门"),
-                             ("pm25", 75, "PM2.5 有段时间偏高,看看是不是楼下油烟或者外面雾霾"),
-                             ("tvoc", 600, "TVOC 有段时间偏高,看看床头附近有没有散味的东西")):
+    body = [f"{start:%H:%M} – {now:%H:%M}", ""]
+    tips, issues = [], []
+    for k, lim, issue, tip in (("co2", 1000, "CO₂ 偏高", "CO₂ 夜里偏高，睡觉可以留条窗缝，或者别把门关死"),
+                               ("pm25", 75, "PM2.5 偏高", "PM2.5 有段时间偏高，看看是不是楼下油烟或者外面雾霾"),
+                               ("tvoc", 600, "TVOC 偏高", "TVOC 有段时间偏高，看看附近有没有散味的东西")):
         mx, at, avg = _air_peak(rows, k)
         if mx is None:
             continue
         j = 1 + AIR_KEYS.index(k)
-        over = sum(1 for r in rows if r[j] is not None and r[j] > line_lim) * step
-        s = f"{AIR_NAME[k]}:平均 {_air_v(k, avg)},最高 {_air_v(k, mx)}({at})"
+        over = sum(1 for r in rows if r[j] is not None and r[j] > lim) * step
+        body.append(f"{AIR_DOT[_air_tone(k, mx)]} {AIR_NAME[k]} 最高 {_air_v(k, mx)}（{at}）")
+        extra = f"平均 {avg:.0f}"
         if over >= 1:
-            s += f",超过 {line_lim} 共 {_dur_cn(over)}"
+            extra += f"，超 {lim} 共 {_dur_cn(over)}"
             if over >= 30:
                 tips.append(tip)
-        lines.append(s)
+                issues.append(issue)
+        body.append("　 " + extra)
     ti, hi_ = 1 + AIR_KEYS.index("temp"), 1 + AIR_KEYS.index("hum")
     ts = [r[ti] for r in rows if r[ti] is not None]
     hs = [r[hi_] for r in rows if r[hi_] is not None]
     if ts:
-        lines.append(f"温度 {min(ts):.1f}~{max(ts):.1f}°" + (f",湿度平均 {sum(hs) / len(hs):.0f}%" if hs else ""))
+        body.append(f"🌡 温度 {min(ts):.1f}~{max(ts):.1f}°" + (f"，湿度平均 {sum(hs) / len(hs):.0f}%" if hs else ""))
     ev = {}
     for t, name in _air["events"]:
         if start.timestamp() <= t <= now.timestamp():
             ev[name] = ev.get(name, 0) + 1
+    body.append("")
     if ev:
-        lines.append("夜里触发:" + "、".join(f"{n} {c} 次" for n, c in ev.items()))
-    lines += tips or ["一晚上空气都还不错 👍"]
-    return "\n".join(lines)
+        body.append("⚡ 夜里触发：" + "、".join(f"{n} {c} 次" for n, c in ev.items()))
+    body += [f"💡 {t}" for t in tips] or ["👍 一晚上空气都还不错"]
+    title = "🌙 昨晚的空气 · " + ("、".join(issues) if issues else "一切正常")
+    return title, "\n".join(body)
 
 
 def _air_tick():
     p = _air_push_cfg()
     host = (_board_cfg().get("air_host") or "").strip()
     now = time.time()
-    # 断线提醒:连续 10 分钟取不到数
     if not host:
         _air["last_ok"] = now
+    # 断线提醒:连续 10 分钟取不到数
     if host and p["offline"]:
         gone = now - _air["last_ok"]
         if gone >= AIR_OFFLINE_AFTER and not _air["offline_sent"]:
-            _air["offline_sent"] = True
+            _air["offline_sent"] = _air["last_ok"]
             _air_send("⚠️ 大金空气传感器断线了",
-                      f"已经 {int(gone // 60)} 分钟取不到数据\n灯常亮说明卡在启动,拔电再插上;灯全黑就等 1 分钟看看")
+                      f"\n已经 {int(gone // 60)} 分钟取不到数据\n👉 灯常亮：卡在启动了，拔电再插上\n👉 灯全黑：等 1 分钟再看看")
         elif gone < 60 and _air["offline_sent"]:
+            mins = int((now - _air["offline_sent"]) / 60)
             _air["offline_sent"] = False
-            _air_send("✅ 大金空气传感器连上了", "数据恢复正常")
+            _air_send("✅ 大金空气传感器连上了", f"\n断了大约 {_dur_cn(max(1, mins))}，数据已经恢复")
     elif now - _air["last_ok"] < 60:
         _air["offline_sent"] = False
     # 每日报告
@@ -1258,9 +1301,9 @@ def _air_tick():
                     c = _air_cfg()
                     c["daily_last"] = today
                     _write_json(AIR_FILE, c)
-                text = _air_daily_text(dt)
-                if text:
-                    _air_send("🌙 昨晚的空气", text)
+                r = _air_daily_text(dt)
+                if r:
+                    _air_send(*r)
 
 
 def _board_data():
