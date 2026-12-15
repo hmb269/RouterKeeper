@@ -77,6 +77,7 @@ struct AirStatus: Codable {
     /// [时间戳, co2, pm25, temp, hum, tvoc]，每分钟一个（取 24 小时时按时间分桶平均）
     var hist: [[Double?]]?
     var virtual: [AirVDev]?
+    var link: AirLink?
 
     /// 某一项的历史曲线（时间, 值）
     func series(_ k: AirMetric) -> [(Date, Double)] {
@@ -298,4 +299,12 @@ extension AirMetric {
         case .temp: return nil
         }
     }
+}
+
+/// 路由器和大金之间的连接情况
+struct AirLink: Codable {
+    var mode: String?       // live = 订阅实时推送，poll = 退回轮询
+    var uptime: Int?        // 大金开机多少秒
+    var reboots: Int?       // 路由器发现它重启过几次
+    var err: String?
 }

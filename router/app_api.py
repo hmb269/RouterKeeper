@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.8"
+VERSION = "10.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4003,7 +4003,82 @@ def _board_countdowns(c, now):
 # 新版 ESPHome 按「实体名字」取值:GET http://IP/sensor/<名字>  → {"id":..,"value":1153,"state":"1153 ppm"}
 AIR_SENSORS = (("co2", "DAIKIN CO2 Sensor"), ("pm25", "DAIKIN PM2.5 Sensor"), ("temp", "DAIKIN Temperature Sensor"),
                ("hum", "DAIKIN Humidity Sensor"), ("tvoc", "DAIKIN TVOC Sensor"))
-AIR_EVERY = 5           # 多少秒取一次(大金的 PM2.5 每秒更新,CO2 每 10 秒,TVOC/温湿度每 15 秒)
+AIR_EVERY = 5           # 多少秒整理一次读数(大金的 PM2.5 每秒更新,CO2 每 10 秒,TVOC/温湿度每 15 秒)
+AIR_POLL = 30           # 订阅连不上时,退回按网址轮询的间隔(别问太勤,ESP32 的网页服务扛不住)
+
+# 主路:订阅大金的 /events(SSE)。只占一条长连接,大金有新读数会自己推过来,比反复轮询轻得多也更及时
+_air_live = {"vals": {}, "seen": 0, "host": "", "up": None, "err": "", "since": 0, "reboots": 0}
+
+
+def _air_sse_once(host):
+    by_id = {}
+    for k, name in AIR_SENSORS:
+        by_id["sensor/" + name] = k
+        by_id[name] = k
+    with _no_proxy.open(f"http://{host}/events", timeout=35) as resp:   # 大金每 10 秒发一次 ping,35 秒没动静就算断了
+        _air_live.update(vals={}, host=host, err="", since=int(time.time()))
+        log(f"[空气] 已订阅 {host} 的实时数据")
+        ev, data = "", []
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line:
+                if line.startswith("event:"):
+                    ev = line[6:].strip()
+                elif line.startswith("data:"):
+                    data.append(line[5:].lstrip())
+                continue
+            if data and ev in ("state", "ping"):
+                try:
+                    j = json.loads("\n".join(data))
+                except Exception:
+                    j = None
+                if isinstance(j, dict):
+                    _air_live["seen"] = time.time()
+                    if ev == "state":
+                        k = by_id.get(str(j.get("id") or "")) or by_id.get(str(j.get("name") or ""))
+                        v = j.get("value")
+                        if k and isinstance(v, (int, float)) and v == v:
+                            _air_live["vals"][k] = round(float(v), 1)
+                    elif isinstance(j.get("uptime"), (int, float)):
+                        up, old = int(j["uptime"]), _air_live["up"]
+                        if old is not None and up + 30 < old:
+                            _air_live["reboots"] += 1
+                            log(f"[空气] 大金重启过(之前运行了 {old // 60} 分钟)")
+                        _air_live["up"] = up
+            ev, data = "", []
+            if (_board_cfg().get("air_host") or "").strip() != host:
+                return                                  # 地址改了,重连新的
+
+
+def _air_sse_loop():
+    time.sleep(8)
+    wait = 5
+    while True:
+        host = (_board_cfg().get("air_host") or "").strip()
+        if not host:
+            time.sleep(10)
+            continue
+        t0 = time.time()
+        try:
+            _air_sse_once(host)
+        except Exception as e:
+            msg = str(e)[:80]
+            if msg != _air_live["err"]:
+                log(f"[空气] 实时数据断开: {msg}")
+            _air_live["err"] = msg
+        wait = 5 if time.time() - t0 > 120 else min(60, wait * 2)
+        time.sleep(wait)
+
+
+def _air_from_live(host):
+    """订阅正常(最近 40 秒有消息、读数齐)就直接用推过来的读数"""
+    L = _air_live
+    if L["host"] != host or time.time() - L["seen"] > 40 or not L["vals"]:
+        return None
+    out = {"at": int(time.time()), "online": True}
+    for k, _ in AIR_SENSORS:
+        out[k] = L["vals"].get(k)
+    return out
 
 
 def _air_fetch(host):
@@ -4026,7 +4101,7 @@ def _air_fetch(host):
 
 
 def _board_air(c):
-    """看板用:后台 _air_loop 每 20 秒取一次,这里只读缓存"""
+    """看板用:后台 _air_loop 整理好的读数,这里只读缓存"""
     if not (c.get("air_host") or "").strip():
         return None
     return _board_cache.get("air") or {"loading": True}
@@ -4187,7 +4262,13 @@ def _air_loop():
         try:
             host = (_board_cfg().get("air_host") or "").strip()
             if host:
-                d = _air_fetch(host)
+                d = _air_from_live(host)
+                if d is None:
+                    if time.time() - _air.get("polled", 0) < AIR_POLL:
+                        time.sleep(AIR_EVERY)
+                        continue
+                    _air["polled"] = time.time()
+                    d = _air_fetch(host)
                 old = _board_cache.get("air") or {}
                 if not d["online"] and old.get("online") and time.time() - (old.get("at") or 0) < 90:
                     d = dict(old, stale=True)    # 偶尔一次没取到,先显示上一次的
@@ -4221,7 +4302,10 @@ def air_status(data):
     except Exception:
         pass
     virt = {int(v.get("id") or 0): v for v in virt_list}
+    L = _air_live
+    live = L["host"] == (c.get("air_host") or "").strip() and time.time() - L["seen"] < 40
     out = {"host": c.get("air_host") or "", "now": _board_cache.get("air"),
+           "link": {"mode": "live" if live else "poll", "uptime": L["up"], "reboots": L["reboots"], "err": L["err"]},
            "rules": [_air_rule_out(r, virt) for r in _air_cfg()["rules"]]}
     n = int(data.get("hist") or 0)
     if n > 0:
@@ -9312,6 +9396,7 @@ def start(g):
     threading.Thread(target=_rule_event_loop, daemon=True).start()
     threading.Thread(target=_board_loop, daemon=True).start()
     threading.Thread(target=_air_loop, daemon=True).start()
+    threading.Thread(target=_air_sse_loop, daemon=True).start()
     threading.Thread(target=_mi_loop, daemon=True).start()
     threading.Thread(target=_camh_loop, daemon=True).start()
     try:

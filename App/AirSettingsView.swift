@@ -56,7 +56,7 @@ struct AirSettingsView: View {
                         }
                     }
                 } else if st?.now?.loading == true || (st != nil && st?.now == nil && !(st?.host.isEmpty ?? true)) {
-                    Label("正在读取…（路由器每 5 秒取一次）", systemImage: "hourglass").foregroundStyle(.secondary)
+                    Label("正在读取…（路由器订阅了大金的实时推送）", systemImage: "hourglass").foregroundStyle(.secondary)
                 } else if st != nil {
                     Label(st?.host.isEmpty == true ? "还没填传感器地址" : "连不上空气传感器，看看大金有没有通电",
                           systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -72,7 +72,7 @@ struct AirSettingsView: View {
                 Text("现在")
             } footer: {
                 let t = st?.now?.updated.map { "更新于 \($0.formatted(date: .omitted, time: .standard))" + (st?.now?.stale == true ? "（这次没取到，显示的是上一次）" : "") + "。" } ?? ""
-                Text(t + "点某一项可以看它的历史曲线。颜色：绿 = 好，黄 = 还行，橙 = 要注意，红 = 差，蓝 = 偏冷。")
+                Text(t + linkText + "点某一项可以看它的历史曲线。颜色：绿 = 好，黄 = 还行，橙 = 要注意，红 = 差，蓝 = 偏冷。")
             }
 
             Section {
@@ -201,6 +201,16 @@ struct AirSettingsView: View {
                 Image(systemName: "plus").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var linkText: String {
+        guard let l = st?.link else { return "" }
+        var t = l.mode == "live" ? "实时推送中" : "实时推送没连上，30 秒取一次"
+        if let up = l.uptime {
+            t += up >= 3600 ? "，大金已运行 \(up / 3600) 小时" : "，大金已运行 \(up / 60) 分钟"
+        }
+        if let r = l.reboots, r > 0 { t += "，期间重启过 \(r) 次" }
+        return t + "。"
     }
 
     private func apply(_ s: AirStatus) {
