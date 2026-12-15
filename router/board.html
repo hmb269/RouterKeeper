@@ -146,6 +146,8 @@ body{font-family:-apple-system,"SF Pro Display","PingFang SC","Helvetica Neue",s
 .aq .av small{font-size:14px;font-weight:400;color:var(--fg3);margin-left:4px;letter-spacing:0}
 .aq .as{font-size:13px;color:var(--fg3);margin-top:2px;white-space:nowrap}
 .aq.good .as{color:var(--ok)}
+.aq.ok .as{color:#f2d16b}
+.aq.cold .as{color:#94c4ff}
 .aq.warn .av,.aq.warn .as{color:var(--warn)}
 .aq.bad .av,.aq.bad .as{color:#ff8a7a}
 .aq.bad .as{-webkit-animation:pulse 2.4s ease-in-out infinite;animation:pulse 2.4s ease-in-out infinite}
@@ -332,11 +334,11 @@ function render(){
 var airKey="";
 function aqLv(k,v){
   if(v==null)return["",""];
-  if(k==="co2")return v<=800?["good","清新"]:v<=1000?["","正常"]:v<=1500?["warn","该通风了"]:["bad","很闷，快开窗"];
-  if(k==="pm25")return v<=35?["good","优"]:v<=75?["","良"]:v<=115?["warn","轻度污染"]:["bad","污染"];
-  if(k==="tvoc")return v<=300?["good","优"]:v<=600?["","良"]:v<=1000?["warn","偏高"]:["bad","超标"];
-  if(k==="hum")return v<35?["warn","偏干"]:v<=70?["","舒适"]:["warn","潮湿"];
-  if(k==="temp")return v<16?["","偏冷"]:v<=28?["","舒适"]:["warn","偏热"];
+  if(k==="co2")return v<=800?["good","清新"]:v<=1000?["ok","正常"]:v<=1500?["warn","该通风了"]:["bad","很闷，快开窗"];
+  if(k==="pm25")return v<=35?["good","优"]:v<=75?["ok","良"]:v<=115?["warn","轻度污染"]:["bad","污染"];
+  if(k==="tvoc")return v<=300?["good","优"]:v<=600?["ok","良"]:v<=1000?["warn","偏高"]:["bad","超标"];
+  if(k==="hum")return v<35?["warn","偏干"]:v<=70?["good","舒适"]:["warn","潮湿"];
+  if(k==="temp")return v<16?["cold","偏冷"]:v<=28?["good","舒适"]:["warn","偏热"];
   return["",""]}
 function renderAir(){
   var A=D&&D.air,el=$("air"),h="",show=!!A;

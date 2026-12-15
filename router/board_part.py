@@ -562,7 +562,7 @@ def _board_countdowns(c, now):
 # 新版 ESPHome 按「实体名字」取值:GET http://IP/sensor/<名字>  → {"id":..,"value":1153,"state":"1153 ppm"}
 AIR_SENSORS = (("co2", "DAIKIN CO2 Sensor"), ("pm25", "DAIKIN PM2.5 Sensor"), ("temp", "DAIKIN Temperature Sensor"),
                ("hum", "DAIKIN Humidity Sensor"), ("tvoc", "DAIKIN TVOC Sensor"))
-AIR_EVERY = 20          # 多少秒取一次
+AIR_EVERY = 5           # 多少秒取一次(大金的 PM2.5 每秒更新,CO2 每 10 秒,TVOC/温湿度每 15 秒)
 
 
 def _air_fetch(host):
@@ -601,9 +601,11 @@ AIR_KEYS = ("co2", "pm25", "temp", "hum", "tvoc")
 AIR_CN = {"co2": "CO2", "pm25": "PM2.5", "temp": "温度", "hum": "湿度", "tvoc": "TVOC"}
 AIR_MODES = ("above", "below", "between", "outside")
 AIR_DEV_TYPES = ("occupancy", "motion", "contact", "switch")
-AIR_HIST_STEP = 300                 # 每 5 分钟记一个平均值
-AIR_HIST_KEEP = 300                 # 留 25 小时左右
-_air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}}
+AIR_HIST_STEP = 60                  # 每分钟记一个平均值
+AIR_HIST_DAYS = 3                   # 留 3 天(能查今天、昨天、前天)
+AIR_HIST_KEEP = AIR_HIST_DAYS * 1440 + 60
+AIR_HIST_SAVE = 600                 # 每 10 分钟写一次盘(少写 U 盘);重启最多丢 10 分钟
+_air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}, "saved": 0}
 _air_lock = threading.RLock()
 
 
@@ -635,13 +637,54 @@ def _air_hist_add(d):
         row = [now] + [round(sum(acc[k]) / len(acc[k]), 1) if acc.get(k) else None for k in AIR_KEYS]
         h = _air_hist()
         h.append(row)
-        cut = now - 86400 - 900
-        h[:] = [x for x in h if x[0] >= cut][-AIR_HIST_KEEP:]
+        cut = now - AIR_HIST_DAYS * 86400 - 3600
+        if h[0][0] < cut or len(h) > AIR_HIST_KEEP:
+            h[:] = [x for x in h if x[0] >= cut][-AIR_HIST_KEEP:]
         _air["acc"], _air["acc_t0"] = {}, now
+        if now - _air["saved"] >= AIR_HIST_SAVE:
+            _air_hist_save()
+
+
+def _air_hist_save():
+    with _air_lock:
+        h = _air["hist"]
+        if h is None:
+            return
+        _air["saved"] = int(time.time())
         try:
-            _write_json(AIR_HIST_FILE, h)
+            tmp = AIR_HIST_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(h, f, separators=(",", ":"))
+            os.replace(tmp, AIR_HIST_FILE)
         except Exception as e:
             log(f"[空气] 存历史失败: {e}")
+
+
+def _air_bucket(rows, n):
+    """行数太多时按时间分桶求平均,保留最高值所在的形状"""
+    if n <= 0 or len(rows) <= n:
+        return rows
+    t0, t1 = rows[0][0], rows[-1][0]
+    span = max(1.0, (t1 - t0) / n)
+    out, cur, idx = [], [], None
+    for r in rows:
+        i = min(n - 1, int((r[0] - t0) / span))
+        if idx is not None and i != idx:
+            out.append(_air_avg(cur))
+            cur = []
+        idx = i
+        cur.append(r)
+    if cur:
+        out.append(_air_avg(cur))
+    return out
+
+
+def _air_avg(rows):
+    res = [int(sum(r[0] for r in rows) / len(rows))]
+    for j in range(1, 1 + len(AIR_KEYS)):
+        vs = [r[j] for r in rows if r[j] is not None]
+        res.append(round(sum(vs) / len(vs), 1) if vs else None)
+    return res
 
 
 def _air_cond(r, v):
@@ -742,15 +785,29 @@ def air_status(data):
     n = int(data.get("hist") or 0)
     if n > 0:
         cut = time.time() - 86400
-        rows = [x for x in _air_hist() if x[0] >= cut]
-        if len(rows) > n:
-            step = len(rows) / n
-            rows = [rows[int(i * step)] for i in range(n - 1)] + [rows[-1]]
-        out["hist"] = rows
+        with _air_lock:
+            rows = [x for x in _air_hist() if x[0] >= cut]
+        out["hist"] = _air_bucket(rows, n)
     if data.get("virtual"):
         out["virtual"] = [{"id": int(v.get("id") or 0), "name": v.get("name") or "", "type": v.get("type") or "",
                            "on": bool(v.get("on"))} for v in virt_list if v.get("type") != "button"]
     return out
+
+
+def air_hist(data):
+    """查一段时间的历史:from / to 是时间戳(秒),max = 最多返回多少个点(多了就分桶平均)"""
+    now = time.time()
+    t1 = float(data.get("to") or now)
+    t0 = float(data.get("from") or (t1 - 3600))
+    if t1 <= t0:
+        raise ValueError("结束时间要比开始时间晚")
+    n = max(10, min(2000, int(data.get("max") or 600)))
+    with _air_lock:
+        h = _air_hist()
+        rows = [x for x in h if t0 <= x[0] <= t1]
+        first = h[0][0] if h else None
+    return {"from": int(t0), "to": int(t1), "step": AIR_HIST_STEP, "first": first,
+            "raw": len(rows), "rows": _air_bucket(rows, n)}
 
 
 def air_save(data):

@@ -74,7 +74,7 @@ struct AirStatus: Codable {
     var host: String
     var now: AirNow?
     var rules: [AirRule]
-    /// [时间戳, co2, pm25, temp, hum, tvoc]，每 5 分钟一个
+    /// [时间戳, co2, pm25, temp, hum, tvoc]，每分钟一个（取 24 小时时按时间分桶平均）
     var hist: [[Double?]]?
     var virtual: [AirVDev]?
 
@@ -102,6 +102,8 @@ enum AirMode: String, CaseIterable, Identifiable {
     var ranged: Bool { self == .between || self == .outside }
 }
 
+/// 颜色：绿 = 好（优 / 清新 / 舒适），黄 = 还行（良 / 正常），橙 = 要注意（该通风了 / 轻度污染 / 偏高 / 偏干 / 潮湿 / 偏热），
+/// 红 = 差（很闷 / 污染 / 超标），蓝 = 偏冷
 enum AirTone { case good, normal, cold, warn, bad }
 
 enum AirMetric: String, CaseIterable, Identifiable {
@@ -176,9 +178,9 @@ enum AirMetric: String, CaseIterable, Identifiable {
         case .tvoc:
             return v <= 300 ? ("优", .good) : v <= 600 ? ("良", .normal) : v <= 1000 ? ("偏高", .warn) : ("超标", .bad)
         case .hum:
-            return v < 35 ? ("偏干", .warn) : v <= 70 ? ("舒适", .normal) : ("潮湿", .warn)
+            return v < 35 ? ("偏干", .warn) : v <= 70 ? ("舒适", .good) : ("潮湿", .warn)
         case .temp:
-            return v < 16 ? ("偏冷", .cold) : v <= 28 ? ("舒适", .normal) : ("偏热", .warn)
+            return v < 16 ? ("偏冷", .cold) : v <= 28 ? ("舒适", .good) : ("偏热", .warn)
         }
     }
 
@@ -209,9 +211,9 @@ extension AirTone {
     var color: Color {
         switch self {
         case .good: return Color(red: 0.43, green: 0.90, blue: 0.63)
-        case .normal: return Color(red: 0.78, green: 0.80, blue: 0.86)
+        case .normal: return Color(red: 0.96, green: 0.82, blue: 0.40)
         case .cold: return Color(red: 0.58, green: 0.77, blue: 1.0)
-        case .warn: return Color(red: 1.0, green: 0.71, blue: 0.37)
+        case .warn: return Color(red: 1.0, green: 0.58, blue: 0.28)
         case .bad: return Color(red: 1.0, green: 0.48, blue: 0.45)
         }
     }
@@ -220,9 +222,9 @@ extension AirTone {
     var onLight: Color {
         switch self {
         case .good: return Color(red: 0.10, green: 0.58, blue: 0.32)
-        case .normal: return Color(white: 0.42)
+        case .normal: return Color(red: 0.70, green: 0.53, blue: 0.0)
         case .cold: return Color(red: 0.18, green: 0.42, blue: 0.85)
-        case .warn: return Color(red: 0.80, green: 0.45, blue: 0.0)
+        case .warn: return Color(red: 0.86, green: 0.36, blue: 0.0)
         case .bad: return Color(red: 0.82, green: 0.20, blue: 0.20)
         }
     }
@@ -258,6 +260,42 @@ enum AirDevType: String, CaseIterable, Identifiable {
         case .motion: return "显示「检测到运动」，会弹通知（可在家庭 App 里关）"
         case .contact: return "显示「打开 / 关闭」"
         case .switch: return "显示成开关，自己也能手动拨"
+        }
+    }
+}
+
+/// 一段时间的历史（air.hist）
+struct AirHist: Codable {
+    var from: Double
+    var to: Double
+    var step: Int?
+    var first: Double?
+    var raw: Int?
+    var rows: [[Double?]]
+
+    func series(_ k: AirMetric) -> [AirPoint] {
+        rows.compactMap { row in
+            guard row.count > k.index + 1, let t = row[0], let v = row[k.index + 1] else { return nil }
+            return AirPoint(t: Date(timeIntervalSince1970: t), v: v)
+        }
+    }
+}
+
+struct AirPoint: Identifiable, Hashable {
+    let t: Date
+    let v: Double
+    var id: Date { t }
+}
+
+extension AirMetric {
+    /// 开始「要注意」的那条线（历史图上画虚线）
+    var warnLine: Double? {
+        switch self {
+        case .co2: return 1000
+        case .pm25: return 75
+        case .tvoc: return 600
+        case .hum: return 70
+        case .temp: return nil
         }
     }
 }

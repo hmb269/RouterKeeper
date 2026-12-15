@@ -42,29 +42,37 @@ struct AirSettingsView: View {
                     ForEach(AirMetric.allCases) { m in
                         let v = n.value(m)
                         let lv = m.level(v)
-                        HStack(spacing: 12) {
-                            GradientIcon(symbol: m.symbol, colors: m.colors, size: 28)
-                            Text(m.title)
-                            Spacer()
-                            Text(v.map { m.format($0) + m.unitShort } ?? "--").font(.body.monospacedDigit().weight(.semibold))
-                            Text(lv.0).font(.caption.weight(.semibold)).foregroundStyle(lv.1.color)
-                                .frame(width: 58, alignment: .trailing)
+                        NavigationLink {
+                            AirHistoryView(metric: m)
+                        } label: {
+                            HStack(spacing: 12) {
+                                GradientIcon(symbol: m.symbol, colors: m.colors, size: 28)
+                                Text(m.title)
+                                Spacer()
+                                Text(v.map { m.format($0) + m.unitShort } ?? "--").font(.body.monospacedDigit().weight(.semibold))
+                                Text(lv.0).font(.caption.weight(.semibold)).foregroundStyle(lv.1.color)
+                                    .frame(width: 58, alignment: .trailing)
+                            }
                         }
                     }
                 } else if st?.now?.loading == true || (st != nil && st?.now == nil && !(st?.host.isEmpty ?? true)) {
-                    Label("正在读取…（路由器每 20 秒取一次）", systemImage: "hourglass").foregroundStyle(.secondary)
+                    Label("正在读取…（路由器每 5 秒取一次）", systemImage: "hourglass").foregroundStyle(.secondary)
                 } else if st != nil {
                     Label(st?.host.isEmpty == true ? "还没填传感器地址" : "连不上空气传感器，看看大金有没有通电",
                           systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 } else {
                     ProgressView()
                 }
+                NavigationLink {
+                    AirHistoryView(metric: .pm25)
+                } label: {
+                    Label("历史数据（最近 3 天）", systemImage: "chart.xyaxis.line")
+                }
             } header: {
                 Text("现在")
             } footer: {
-                if let t = st?.now?.updated {
-                    Text("更新于 \(t.formatted(date: .omitted, time: .standard))" + (st?.now?.stale == true ? "（这次没取到，显示的是上一次）" : ""))
-                }
+                let t = st?.now?.updated.map { "更新于 \($0.formatted(date: .omitted, time: .standard))" + (st?.now?.stale == true ? "（这次没取到，显示的是上一次）" : "") + "。" } ?? ""
+                Text(t + "点某一项可以看它的历史曲线。颜色：绿 = 好，黄 = 还行，橙 = 要注意，红 = 差，蓝 = 偏冷。")
             }
 
             Section {
