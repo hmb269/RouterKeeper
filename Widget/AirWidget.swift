@@ -164,6 +164,20 @@ private struct AirSkin {
     }
 }
 
+extension View {
+    /// 和其它小组件一样：内容自己先画一层底色，再交给系统当容器底色。
+    /// 只设 containerBackground 的话，iOS 会把深色底提亮成灰色，跟上面几个小组件的纯黑对不上
+    @ViewBuilder fileprivate func airBackground(_ skin: AirSkin, accessory: Bool) -> some View {
+        if accessory {
+            self.containerBackground(for: .widget) { Color.clear }
+        } else {
+            self.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(skin.background)
+                .containerBackground(for: .widget) { skin.background }
+        }
+    }
+}
+
 private func fmt(_ m: AirMetric, _ v: Double?) -> String { v.map { m.format($0) } ?? "--" }
 
 private func timeText(_ d: Date?) -> String {
@@ -256,9 +270,7 @@ struct AirWidgetView: View {
             }
         }
         .foregroundStyle(skin.fg)
-        .containerBackground(for: .widget) {
-            if family == .accessoryRectangular || family == .accessoryInline { Color.clear } else { skin.background }
-        }
+        .airBackground(skin, accessory: family == .accessoryRectangular || family == .accessoryInline)
     }
 
     private var rect: some View {
@@ -483,7 +495,7 @@ struct AirListWidgetView: View {
         }
         .padding(14)
         .foregroundStyle(skin.fg)
-        .containerBackground(for: .widget) { skin.background }
+        .airBackground(skin, accessory: false)
     }
 
     private func content(_ skin: AirSkin) -> some View {
