@@ -2,6 +2,7 @@ import SwiftUI
 import Charts
 
 /// 空气历史：路由器每分钟记一个平均值，留 3 天
+/// 图：左右拖动看前后、双指缩放（最细 10 分钟一屏）、长按看某个时间点
 struct AirHistoryView: View {
     @EnvironmentObject var api: RouterAPI
     @State var metric: AirMetric
@@ -18,6 +19,15 @@ struct AirHistoryView: View {
             case .custom: return 0
             }
         }
+        /// 刚打开时一屏显示多长（剩下的左右拖）
+        var window: TimeInterval {
+            switch self {
+            case .h1, .custom: return 0          // 0 = 整段
+            case .h6: return 2 * 3600
+            case .h24: return 3 * 3600
+            case .d2: return 6 * 3600
+            }
+        }
     }
 
     @State private var span: Span = .h6
@@ -29,6 +39,13 @@ struct AirHistoryView: View {
     @State private var err: String?
     @State private var sel: Date?
     @State private var showAll = false
+
+    // 缩放和拖动
+    @State private var visible: TimeInterval = 3600        // 一屏显示多少秒
+    @State private var pinchBase: TimeInterval?
+    @State private var scrollX = Date()                    // 一屏最左边的时间
+
+    private static let minWindow: TimeInterval = 600       // 最多放大到一屏 10 分钟
 
     private static func clock(_ h: Int, _ m: Int) -> Date {
         Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: Date()) ?? Date()
@@ -52,6 +69,10 @@ struct AirHistoryView: View {
     }
 
     private var points: [AirPoint] { data?.series(metric) ?? [] }
+
+    private var rangeStart: Date { Date(timeIntervalSince1970: data?.from ?? Date().timeIntervalSince1970 - 3600) }
+    private var rangeEnd: Date { Date(timeIntervalSince1970: data?.to ?? Date().timeIntervalSince1970) }
+    private var fullLength: TimeInterval { max(Self.minWindow, rangeEnd.timeIntervalSince(rangeStart)) }
 
     var body: some View {
         Form {
@@ -80,11 +101,15 @@ struct AirHistoryView: View {
             }
 
             Section {
+                readout
                 chart
                     .frame(height: 230)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
+                zoomBar
             } header: {
                 Text(rangeTitle)
+            } footer: {
+                Text("左右拖动看前后，双指捏合放大缩小，长按图上某一处看那一分钟的数值。")
             }
 
             if !points.isEmpty {
@@ -102,6 +127,33 @@ struct AirHistoryView: View {
         .onChange(of: metric) { _, _ in sel = nil }
     }
 
+    // MARK: 图上方的读数条（固定在图外面，不会挡住曲线）
+
+    private var readout: some View {
+        let p = picked ?? (sel == nil ? visibleLast : nil)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let p {
+                let lv = metric.level(p.v)
+                Text(metric.format(p.v) + metric.unitShort)
+                    .font(.title2.weight(.bold).monospacedDigit())
+                Text(lv.0).font(.subheadline.weight(.semibold)).foregroundStyle(lv.1.color)
+                Spacer()
+                Text((picked == nil ? "最新 " : "") + tf(p.t, day: longSpan))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Text("--").font(.title2.weight(.bold))
+                Spacer()
+            }
+        }
+        .frame(height: 30)
+    }
+
+    /// 当前这一屏最右边的点（没在长按时显示它）
+    private var visibleLast: AirPoint? {
+        let end = scrollX.addingTimeInterval(visible)
+        return points.last(where: { $0.t <= end }) ?? points.last
+    }
+
     // MARK: 图
 
     @ViewBuilder private var chart: some View {
@@ -115,7 +167,7 @@ struct AirHistoryView: View {
                 Image(systemName: "chart.xyaxis.line").font(.title2).foregroundStyle(.secondary)
                 Text("这段时间没有数据").foregroundStyle(.secondary)
                 if let f = data?.first {
-                    Text("最早的记录：\(Date(timeIntervalSince1970: f).formatted(date: .abbreviated, time: .shortened))")
+                    Text("最早的记录：\(tf(Date(timeIntervalSince1970: f), day: true))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -124,59 +176,87 @@ struct AirHistoryView: View {
             let dom = yDomain
             let lo = dom.0, hi = dom.1
             let c = metric.colors
+            let smooth = points.count <= 600
             Chart {
                 ForEach(points) { p in
                     AreaMark(x: .value("时间", p.t), yStart: .value("底", lo), yEnd: .value(metric.title, p.v))
                         .foregroundStyle(LinearGradient(colors: [c.0.opacity(0.35), c.1.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(smooth ? .monotone : .linear)
                     LineMark(x: .value("时间", p.t), y: .value(metric.title, p.v))
                         .foregroundStyle(c.0)
                         .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(smooth ? .monotone : .linear)
                 }
                 if let w = metric.warnLine, w <= hi {
                     RuleMark(y: .value("注意", w))
                         .foregroundStyle(AirTone.warn.color.opacity(0.8))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                        .annotation(position: .top, alignment: .trailing) {
-                            Text(metric.format(w)).font(.caption2.weight(.semibold)).foregroundStyle(AirTone.warn.color)
-                        }
                 }
                 if let p = picked {
                     RuleMark(x: .value("选中", p.t))
                         .foregroundStyle(Color.secondary.opacity(0.6))
-                        .annotation(position: .top, spacing: 2, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                            bubble(p)
-                        }
                     PointMark(x: .value("选中", p.t), y: .value(metric.title, p.v))
                         .foregroundStyle(metric.level(p.v).1.color)
-                        .symbolSize(60)
+                        .symbolSize(70)
                 }
             }
+            .chartXScale(domain: rangeStart...rangeEnd)
             .chartYScale(domain: lo...hi)
+            .chartScrollableAxes(.horizontal)
+            .chartXVisibleDomain(length: visible)
+            .chartScrollPosition(x: $scrollX)
             .chartXSelection(value: $sel)
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisMarks(values: .automatic(desiredCount: 4)) { v in
                     AxisGridLine()
-                    AxisValueLabel(format: longSpan ? Date.FormatStyle.dateTime.day().hour() : Date.FormatStyle.dateTime.hour().minute())
+                    AxisValueLabel {
+                        if let d = v.as(Date.self) {
+                            Text(axisText(d))
+                        }
+                    }
                 }
             }
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { g in
+                        if pinchBase == nil { pinchBase = visible }
+                        zoom(to: (pinchBase ?? visible) / max(0.2, g.magnification))
+                    }
+                    .onEnded { _ in pinchBase = nil }
+            )
             .opacity(loading ? 0.5 : 1)
         }
     }
 
-    private func bubble(_ p: AirPoint) -> some View {
-        let lv = metric.level(p.v)
-        return VStack(spacing: 1) {
-            Text(p.t.formatted(date: longSpan ? .abbreviated : .omitted, time: .shortened))
-                .font(.caption2).foregroundStyle(.secondary)
-            HStack(spacing: 4) {
-                Text(metric.format(p.v) + metric.unitShort).font(.callout.weight(.bold).monospacedDigit())
-                Text(lv.0).font(.caption2.weight(.semibold)).foregroundStyle(lv.1.color)
+    // MARK: 缩放按钮
+
+    private var zoomBar: some View {
+        HStack(spacing: 14) {
+            Button { zoom(to: visible * 2) } label: { Image(systemName: "minus.magnifyingglass") }
+                .disabled(visible >= fullLength)
+            Button { zoom(to: visible / 2) } label: { Image(systemName: "plus.magnifyingglass") }
+                .disabled(visible <= Self.minWindow)
+            Text("一屏 " + durShort(visible)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer()
+            if visible < fullLength {
+                Button("看全部") { zoom(to: fullLength) }.font(.caption.weight(.semibold))
             }
+            Button("最新") { scrollX = rangeEnd.addingTimeInterval(-visible) }.font(.caption.weight(.semibold))
+                .disabled(visible >= fullLength)
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.regularMaterial))
+        .buttonStyle(.borderless)
+        .font(.title3)
+    }
+
+    /// 以当前一屏的中间为中心缩放
+    private func zoom(to newLength: TimeInterval) {
+        let len = min(fullLength, max(Self.minWindow, newLength))
+        let center = scrollX.addingTimeInterval(visible / 2)
+        visible = len
+        var x = center.addingTimeInterval(-len / 2)
+        if x < rangeStart { x = rangeStart }
+        if x.addingTimeInterval(len) > rangeEnd { x = rangeEnd.addingTimeInterval(-len) }
+        scrollX = x
     }
 
     /// 手指按住的位置最近的点
@@ -185,10 +265,7 @@ struct AirHistoryView: View {
         return points.min { abs($0.t.timeIntervalSince(sel)) < abs($1.t.timeIntervalSince(sel)) }
     }
 
-    private var longSpan: Bool {
-        guard let d = data else { return false }
-        return d.to - d.from > 86400
-    }
+    private var longSpan: Bool { fullLength > 86400 || !Calendar.current.isDate(rangeStart, inSameDayAs: rangeEnd) }
 
     private var yDomain: (Double, Double) {
         let vs = points.map(\.v)
@@ -203,13 +280,39 @@ struct AirHistoryView: View {
     }
 
     private var rangeTitle: String {
-        guard let d = data else { return " " }
-        let a = Date(timeIntervalSince1970: d.from), b = Date(timeIntervalSince1970: d.to)
-        let f = Date.FormatStyle().month().day().hour().minute()
-        let sameDay = Calendar.current.isDate(a, inSameDayAs: b)
-        return sameDay
-            ? "\(a.formatted(f)) – \(b.formatted(date: .omitted, time: .shortened))"
-            : "\(a.formatted(f)) – \(b.formatted(f))"
+        guard data != nil else { return " " }
+        let sameDay = Calendar.current.isDate(rangeStart, inSameDayAs: rangeEnd)
+        return "\(tf(rangeStart, day: true)) – \(tf(rangeEnd, day: !sameDay))"
+    }
+
+    // MARK: 时间格式（固定中文，不跟系统语言走）
+
+    private static let fmtDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
+    private static let fmtTime: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private static let fmtAxisDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "d日 HH:mm"
+        return f
+    }()
+
+    private func tf(_ d: Date, day: Bool) -> String {
+        (day ? Self.fmtDay : Self.fmtTime).string(from: d)
+    }
+
+    /// 坐标轴：跨天且一屏超过 12 小时才带日期
+    private func axisText(_ d: Date) -> String {
+        (longSpan && visible > 12 * 3600 ? Self.fmtAxisDay : Self.fmtTime).string(from: d)
     }
 
     // MARK: 统计和明细
@@ -222,7 +325,7 @@ struct AirHistoryView: View {
         let step = Double(data?.step ?? 60)
         let bucket = points.count > 1 ? max(step, points[1].t.timeIntervalSince(points[0].t)) : step
         let over = metric.warnLine.map { w in points.filter { $0.v >= w }.count } ?? 0
-        return Section("统计") {
+        return Section("统计（整段时间）") {
             statRow("平均", avg, nil)
             statRow("最高", mx.v, mx.t)
             statRow("最低", mn.v, mn.t)
@@ -243,8 +346,7 @@ struct AirHistoryView: View {
         return HStack {
             Text(title)
             if let t {
-                Text(t.formatted(date: longSpan ? .abbreviated : .omitted, time: .shortened))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(tf(t, day: longSpan)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Text(metric.format(v) + metric.unitShort).font(.body.monospacedDigit().weight(.semibold))
@@ -260,8 +362,7 @@ struct AirHistoryView: View {
             ForEach(rows.prefix(limit)) { p in
                 let lv = metric.level(p.v)
                 HStack {
-                    Text(p.t.formatted(date: longSpan ? .abbreviated : .omitted, time: .shortened))
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(tf(p.t, day: longSpan)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     Spacer()
                     Text(metric.format(p.v) + metric.unitShort).font(.callout.monospacedDigit().weight(.semibold))
                     Text(lv.0).font(.caption.weight(.semibold)).foregroundStyle(lv.1.color)
@@ -275,7 +376,7 @@ struct AirHistoryView: View {
             Text("明细（新的在上）")
         } footer: {
             if let d = data, let raw = d.raw, raw > points.count {
-                Text("这段时间比较长，每个点是几分钟的平均值。想看逐分钟的，把时间范围缩短到 8 小时以内。")
+                Text("这段时间比较长，每个点是 \(max(2, raw / max(1, points.count))) 分钟左右的平均值。想看逐分钟的，选 24 小时以内的范围。")
             }
         }
     }
@@ -283,6 +384,13 @@ struct AirHistoryView: View {
     private func dur(_ s: Double) -> String {
         let m = Int((s / 60).rounded())
         return m >= 60 ? "\(m / 60) 小时 \(m % 60) 分钟" : "\(max(1, m)) 分钟"
+    }
+
+    private func durShort(_ s: TimeInterval) -> String {
+        let m = Int((s / 60).rounded())
+        if m < 60 { return "\(m) 分钟" }
+        if m % 60 == 0 { return "\(m / 60) 小时" }
+        return String(format: "%.1f 小时", Double(m) / 60)
     }
 
     // MARK: 取数据
@@ -295,9 +403,14 @@ struct AirHistoryView: View {
         showAll = false
         sel = nil
         do {
-            data = try await api.get("air.hist", ["from": Int(a.timeIntervalSince1970), "to": Int(b.timeIntervalSince1970), "max": 500],
-                                     as: AirHist.self, timeout: 20)
+            // 最多 2000 个点：24 小时以内都是逐分钟的原始数据
+            let d = try await api.get("air.hist", ["from": Int(a.timeIntervalSince1970), "to": Int(b.timeIntervalSince1970), "max": 2000],
+                                      as: AirHist.self, timeout: 25)
+            data = d
             err = nil
+            let full = max(Self.minWindow, d.to - d.from)
+            visible = span.window > 0 ? min(full, span.window) : full
+            scrollX = Date(timeIntervalSince1970: d.to - visible)
         } catch {
             err = error.localizedDescription
         }
