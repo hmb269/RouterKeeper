@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "10.9"
+VERSION = "11.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4121,7 +4121,8 @@ AIR_HIST_STEP = 60                  # 每分钟记一个平均值
 AIR_HIST_DAYS = 3                   # 留 3 天(能查今天、昨天、前天)
 AIR_HIST_KEEP = AIR_HIST_DAYS * 1440 + 60
 AIR_HIST_SAVE = 600                 # 每 10 分钟写一次盘(少写 U 盘);重启最多丢 10 分钟
-_air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}, "saved": 0}
+_air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}, "saved": 0,
+        "last_ok": time.time(), "offline_sent": False, "events": [], "pushed": {}}
 _air_lock = threading.RLock()
 
 
@@ -4252,6 +4253,9 @@ def _air_rules_eval(d):
             s["active"], s["since"], s["changed"] = c, None, int(now)
             _board_cache["virt_at"] = 0
             log(f"[空气] {r.get('name')}:{AIR_CN.get(r.get('metric'), '')} {v:g} → {'触发' if c else '恢复'}")
+            if c:
+                _air["events"] = ([e for e in _air["events"] if now - e[0] < 2 * 86400] + [(int(now), r.get("name") or "")])[-200:]
+            _air_alert(r, c, float(v))
         except Exception as e:
             log(f"[空气] {r.get('name')} 改虚拟设备失败: {e}")
 
@@ -4259,6 +4263,10 @@ def _air_rules_eval(d):
 def _air_loop():
     time.sleep(12)
     while True:
+        try:
+            _air_tick()
+        except Exception as e:
+            log(f"[空气] 推送检查出错: {e}")
         try:
             host = (_board_cfg().get("air_host") or "").strip()
             if host:
@@ -4274,6 +4282,7 @@ def _air_loop():
                     d = dict(old, stale=True)    # 偶尔一次没取到,先显示上一次的
                 _board_cache["air"], _board_cache["air_at"] = d, time.time()
                 if d.get("online") and not d.get("stale"):
+                    _air["last_ok"] = time.time()
                     _air_hist_add(d)
                     _air_rules_eval(d)
         except Exception as e:
@@ -4307,6 +4316,8 @@ def air_status(data):
     out = {"host": c.get("air_host") or "", "now": _board_cache.get("air"),
            "link": {"mode": "live" if live else "poll", "uptime": L["up"], "reboots": L["reboots"], "err": L["err"]},
            "rules": [_air_rule_out(r, virt) for r in _air_cfg()["rules"]]}
+    if data.get("virtual"):
+        out["push"] = _air_push_out()
     n = int(data.get("hist") or 0)
     if n > 0:
         cut = time.time() - 86400
@@ -4384,6 +4395,8 @@ def air_save(data):
         cur = _board_cache.get("air") or {}
         if cur.get("online"):
             _air_rules_eval(cur)
+    if isinstance(data.get("push"), dict):
+        _air_push_save(data["push"])
     if isinstance(data.get("toggle"), dict):
         t = data["toggle"]
         with _air_lock:
@@ -4414,6 +4427,281 @@ def air_rule_del(data):
             except Exception as e:
                 log(f"[空气] 删虚拟设备失败: {e}")
     return air_status({"virtual": True})
+
+
+# ---------- 空气:企业微信推送(查询 / 超标提醒 / 断线提醒 / 每日报告)----------
+# 全部在路由器上跑,不靠 App:App 签名过期了照样能收到。
+
+AIR_PUSH_DEFAULT = {"channels": None, "alert": True, "recover": True, "offline": True,
+                    "daily": True, "daily_at": "07:30", "night_from": "22:00"}
+AIR_OFFLINE_AFTER = 600          # 连不上多少秒算断线
+AIR_ALERT_GAP = 900              # 同一条规则两次「触发」推送至少隔多久(秒),防止来回跳刷屏
+AIR_UNIT = {"co2": " ppm", "pm25": "", "temp": "°", "hum": "%", "tvoc": ""}
+
+
+def _air_push_cfg():
+    p = dict(AIR_PUSH_DEFAULT)
+    got = _air_cfg().get("push")
+    if isinstance(got, dict):
+        p.update({k: got[k] for k in AIR_PUSH_DEFAULT if k in got})
+    return p
+
+
+def _air_channels(p=None):
+    """没设置过 → 默认发到企业微信「我的」(没有就第一个企业微信);设成空列表 = 不推送"""
+    p = p or _air_push_cfg()
+    if isinstance(p.get("channels"), list):
+        return [str(x) for x in p["channels"]]
+    try:
+        chans = [c["id"] for c in channels_list()["channels"] if str(c.get("id", "")).startswith("wecom:")]
+    except Exception:
+        chans = []
+    mine = [c for c in chans if "我的" in c]
+    return (mine or chans)[:1]
+
+
+def _air_push_out():
+    p = _air_push_cfg()
+    try:
+        chans = [{"id": c["id"], "name": c.get("name") or c["id"]} for c in channels_list()["channels"]]
+    except Exception:
+        chans = []
+    c = _board_cfg()
+    return dict(p, channels=_air_channels(p), all_channels=chans, key=str(c.get("key") or ""),
+                port=LAN_PORT, path=f"/board/air?k={c.get('key') or ''}", topic=TOPIC_AIR)
+
+
+def _hhmm_ok(s):
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(s or "").strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def _air_push_save(d):
+    with _air_lock:
+        c = _air_cfg()
+        p = dict(AIR_PUSH_DEFAULT)
+        if isinstance(c.get("push"), dict):
+            p.update(c["push"])
+        if "channels" in d:
+            p["channels"] = [str(x) for x in (d.get("channels") or [])][:8]
+        for k in ("alert", "recover", "offline", "daily"):
+            if k in d:
+                p[k] = bool(d[k])
+        for k in ("daily_at", "night_from"):
+            if k in d:
+                t = _hhmm_ok(d[k])
+                if not t:
+                    raise ApiError("时间要写成 07:30 这样")
+                p[k] = t
+        c["push"] = p
+        _write_json(AIR_FILE, c)
+
+
+def _air_send(title, text, force=False):
+    ids = _air_channels()
+    if not ids:
+        if force:
+            raise ApiError("还没选推送渠道")
+        return []
+
+    def go():
+        try:
+            res = send_to(ids, title, text)
+            bad = [r for r in res if not r.get("ok")]
+            if bad:
+                log(f"[空气] 推送失败: {bad[0].get('msg')}")
+        except Exception as e:
+            log(f"[空气] 推送出错: {e}")
+    if force:
+        return send_to(ids, title, text)
+    threading.Thread(target=go, daemon=True).start()
+    return []
+
+
+def _air_lv(k, v):
+    if v is None:
+        return "--"
+    if k == "co2":
+        return "清新" if v <= 800 else "正常" if v <= 1000 else "该通风了" if v <= 1500 else "很闷"
+    if k == "pm25":
+        return "优" if v <= 35 else "良" if v <= 75 else "轻度污染" if v <= 115 else "污染"
+    if k == "tvoc":
+        return "优" if v <= 300 else "良" if v <= 600 else "偏高" if v <= 1000 else "超标"
+    if k == "hum":
+        return "偏干" if v < 35 else "舒适" if v <= 70 else "潮湿"
+    if k == "temp":
+        return "偏冷" if v < 16 else "舒适" if v <= 28 else "偏热"
+    return ""
+
+
+def _air_v(k, v):
+    if v is None:
+        return "--"
+    return (f"{v:.1f}" if k == "temp" else f"{v:.0f}") + AIR_UNIT.get(k, "")
+
+
+AIR_NAME = {"co2": "CO₂", "pm25": "PM2.5", "temp": "温度", "hum": "湿度", "tvoc": "TVOC"}
+
+
+def _air_rows(t0, t1):
+    with _air_lock:
+        return [x for x in _air_hist() if t0 <= x[0] <= t1]
+
+
+def _air_peak(rows, k):
+    j = 1 + AIR_KEYS.index(k)
+    pts = [(r[j], r[0]) for r in rows if r[j] is not None]
+    if not pts:
+        return None, None, None
+    mx = max(pts)
+    avg = sum(p[0] for p in pts) / len(pts)
+    return mx[0], datetime.fromtimestamp(mx[1]).strftime("%H:%M"), avg
+
+
+def air_report_text():
+    d = _board_cache.get("air") or {}
+    lines = []
+    online = bool(d.get("online")) and time.time() - float(d.get("at") or 0) < 120
+    if not online:
+        last = _air["last_ok"]
+        lines.append(f"⚠️ 大金现在连不上(最后一次读到是 {datetime.fromtimestamp(last):%H:%M}),下面是那时的读数")
+    for k in AIR_KEYS:
+        v = d.get(k)
+        lines.append(f"{AIR_NAME[k]} {_air_v(k, v)}({_air_lv(k, v)})")
+    rows = _air_rows(time.time() - 3600, time.time())
+    peaks = []
+    for k in ("co2", "pm25", "tvoc"):
+        mx, at, _ = _air_peak(rows, k)
+        if mx is not None:
+            peaks.append(f"{AIR_NAME[k]} {_air_v(k, mx)}({at})")
+    if peaks:
+        lines.append("最近 1 小时最高:" + "、".join(peaks))
+    on = [r.get("name") for r in _air_cfg()["rules"]
+          if r.get("on") is not False and (_air["state"].get(r.get("id")) or {}).get("active")]
+    if on:
+        lines.append("正在触发:" + "、".join(on))
+    return "\n".join(lines)
+
+
+def air_report(data):
+    """App / 快捷指令:返回现在的空气情况,push=True 时同时推送"""
+    text = air_report_text()
+    res = []
+    if data.get("push"):
+        res = _air_send("🌬 空气", text, force=True)
+    return {"text": text, "results": res}
+
+
+def _air_alert(r, on, v):
+    p = _air_push_cfg()
+    if not p["alert"] or r.get("push") is False:
+        return
+    k = r.get("metric") or "co2"
+    rid = r.get("id")
+    now = time.time()
+    last = _air["pushed"].get(rid) or {}
+    if on:
+        if now - (last.get("on") or 0) < AIR_ALERT_GAP:
+            last["skipped"] = True                     # 刚推过,这次不推;恢复时也就不推
+            _air["pushed"][rid] = last
+            return
+        _air["pushed"][rid] = {"on": now}
+        mode = r.get("mode") or "above"
+        cond = {"above": f"高于 {r.get('lo'):g}", "below": f"低于 {r.get('lo'):g}",
+                "between": f"在 {r.get('lo'):g}~{(r.get('hi') or 0):g} 之间",
+                "outside": f"超出 {r.get('lo'):g}~{(r.get('hi') or 0):g}"}.get(mode, "")
+        held = int(r.get("hold") or 0)
+        tip = {"co2": "开窗通通风吧", "pm25": "关窗、开净化器", "tvoc": "开窗散散味",
+               "hum": "", "temp": ""}.get(k, "")
+        text = f"{AIR_NAME.get(k, k)} {_air_v(k, v)}({_air_lv(k, v)}),{cond}" + \
+               (f"已持续 {held // 60} 分钟" if held >= 60 else "") + (f"\n{tip}" if tip else "")
+        _air_send(f"⚠️ {r.get('name')}", text)
+    else:
+        if not p["recover"] or not last.get("on") or last.get("skipped") or last.get("off"):
+            return
+        last["off"] = now
+        mins = int((now - last["on"]) / 60)
+        _air_send(f"✅ {r.get('name')} 恢复了", f"{AIR_NAME.get(k, k)} {_air_v(k, v)}({_air_lv(k, v)}),持续了约 {max(1, mins)} 分钟")
+
+
+def _air_daily_text(now=None):
+    now = now or datetime.now()
+    p = _air_push_cfg()
+    h, m = map(int, p["night_from"].split(":"))
+    start = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if start >= now:
+        start -= timedelta(days=1)
+    rows = _air_rows(start.timestamp(), now.timestamp())
+    if not rows:
+        return None
+    step = AIR_HIST_STEP / 60
+    lines = [f"{start:%H:%M} – {now:%H:%M}"]
+    tips = []
+    for k, line_lim, tip in (("co2", 1000, "CO₂ 夜里偏高,睡觉可以留条窗缝或者别关死门"),
+                             ("pm25", 75, "PM2.5 有段时间偏高,看看是不是楼下油烟或者外面雾霾"),
+                             ("tvoc", 600, "TVOC 有段时间偏高,看看床头附近有没有散味的东西")):
+        mx, at, avg = _air_peak(rows, k)
+        if mx is None:
+            continue
+        j = 1 + AIR_KEYS.index(k)
+        over = sum(1 for r in rows if r[j] is not None and r[j] > line_lim) * step
+        s = f"{AIR_NAME[k]}:平均 {_air_v(k, avg)},最高 {_air_v(k, mx)}({at})"
+        if over >= 1:
+            s += f",超过 {line_lim} 共 {_dur_cn(over)}"
+            if over >= 30:
+                tips.append(tip)
+        lines.append(s)
+    ti, hi_ = 1 + AIR_KEYS.index("temp"), 1 + AIR_KEYS.index("hum")
+    ts = [r[ti] for r in rows if r[ti] is not None]
+    hs = [r[hi_] for r in rows if r[hi_] is not None]
+    if ts:
+        lines.append(f"温度 {min(ts):.1f}~{max(ts):.1f}°" + (f",湿度平均 {sum(hs) / len(hs):.0f}%" if hs else ""))
+    ev = {}
+    for t, name in _air["events"]:
+        if start.timestamp() <= t <= now.timestamp():
+            ev[name] = ev.get(name, 0) + 1
+    if ev:
+        lines.append("夜里触发:" + "、".join(f"{n} {c} 次" for n, c in ev.items()))
+    lines += tips or ["一晚上空气都还不错 👍"]
+    return "\n".join(lines)
+
+
+def _air_tick():
+    p = _air_push_cfg()
+    host = (_board_cfg().get("air_host") or "").strip()
+    now = time.time()
+    # 断线提醒:连续 10 分钟取不到数
+    if not host:
+        _air["last_ok"] = now
+    if host and p["offline"]:
+        gone = now - _air["last_ok"]
+        if gone >= AIR_OFFLINE_AFTER and not _air["offline_sent"]:
+            _air["offline_sent"] = True
+            _air_send("⚠️ 大金空气传感器断线了",
+                      f"已经 {int(gone // 60)} 分钟取不到数据\n灯常亮说明卡在启动,拔电再插上;灯全黑就等 1 分钟看看")
+        elif gone < 60 and _air["offline_sent"]:
+            _air["offline_sent"] = False
+            _air_send("✅ 大金空气传感器连上了", "数据恢复正常")
+    elif now - _air["last_ok"] < 60:
+        _air["offline_sent"] = False
+    # 每日报告
+    if p["daily"]:
+        dt = datetime.now()
+        h, m = map(int, p["daily_at"].split(":"))
+        due = dt.replace(hour=h, minute=m, second=0, microsecond=0)
+        if due <= dt < due + timedelta(hours=2):          # 到点了就发;路由器那一分钟正忙也不会漏
+            c = _air_cfg()
+            today = f"{dt:%Y-%m-%d}"
+            if c.get("daily_last") != today:
+                with _air_lock:
+                    c = _air_cfg()
+                    c["daily_last"] = today
+                    _write_json(AIR_FILE, c)
+                text = _air_daily_text(dt)
+                if text:
+                    _air_send("🌙 昨晚的空气", text)
 
 
 def _board_data():
@@ -4699,6 +4987,17 @@ def _board_http(handler, method):
                     raise ApiError("要给 until=几点 或 min=分钟 或 stop=1")
                 js(200, dict({"ok": True}, **r))
             except (ApiError, ValueError) as e:
+                js(200, {"ok": False, "msg": str(e)})
+        elif u.path == "/board/air" and method in ("GET", "POST"):
+            # 给快捷指令用:/board/air?k=口令 → 返回现在的空气(纯文字);加 &push=1 同时推送企业微信
+            g = lambda n: (q.get(n) or [""])[0].strip()
+            try:
+                r = air_report({"push": g("push") in ("1", "true", "yes")})
+                if g("fmt") == "json":
+                    js(200, dict({"ok": True}, **r))
+                else:
+                    send(200, r["text"].encode("utf-8"), "text/plain; charset=utf-8")
+            except ApiError as e:
                 js(200, {"ok": False, "msg": str(e)})
         elif u.path == "/board/act" and method == "POST":
             n = int(handler.headers.get("Content-Length") or 0)
@@ -9188,6 +9487,7 @@ ACTIONS = {
     "board.timer": board_timer,
     "air.status": air_status,
     "air.hist": air_hist,
+    "air.report": air_report,
     "air.save": air_save,
     "air.rule_del": air_rule_del,
     "presence.person_del": presence_person_del,
@@ -9306,6 +9606,26 @@ def _on_req(client, userdata, msg):
 
 
 TOPIC_BOARD = "home/board/timer"
+TOPIC_AIR = "home/air/report"
+
+
+def _on_air_report(client, userdata, msg):
+    """快捷指令经 EMQX HTTP 接口发来:{"k":"看板口令"} → 把现在的空气推送到企业微信。
+    只认看板口令,只能触发这一条推送。"""
+    try:
+        d = json.loads(msg.payload.decode("utf-8", errors="replace") or "{}")
+        want = str(_board_cfg().get("key") or "")
+        if not isinstance(d, dict) or not want or not hmac.compare_digest(str(d.get("k") or "").encode(), want.encode()):
+            log("[空气] MQTT 查询口令不对,已忽略")
+            return
+        now = time.time()
+        if now - _air.get("mqtt_at", 0) < 10:                # 防连点
+            return
+        _air["mqtt_at"] = now
+        air_report({"push": True})
+        log("[空气] 快捷指令查询,已推送")
+    except Exception as e:
+        log(f"[空气] MQTT 查询出错: {e}")
 
 
 def _on_board_timer(client, userdata, msg):
@@ -9341,6 +9661,7 @@ def _attach_loop():
     # 只给这个 topic 单独注册回调,task_trigger 原来的 on_message 不会收到它
     client.message_callback_add(TOPIC_REQ, _on_req)
     client.message_callback_add(TOPIC_BOARD, _on_board_timer)
+    client.message_callback_add(TOPIC_AIR, _on_air_report)
 
     orig = client.on_connect
 
@@ -9350,6 +9671,7 @@ def _attach_loop():
         try:
             client.subscribe(TOPIC_REQ, qos=1)
             client.subscribe(TOPIC_BOARD, qos=1)
+            client.subscribe(TOPIC_AIR, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
         except Exception as e:
             log(f"订阅 {TOPIC_REQ} 失败: {e}")
@@ -9359,6 +9681,7 @@ def _attach_loop():
         if client.is_connected():
             client.subscribe(TOPIC_REQ, qos=1)
             client.subscribe(TOPIC_BOARD, qos=1)
+            client.subscribe(TOPIC_AIR, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
     except Exception:
         pass

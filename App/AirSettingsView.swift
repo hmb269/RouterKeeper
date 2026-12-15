@@ -76,6 +76,20 @@ struct AirSettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    AirPushView()
+                } label: {
+                    HStack {
+                        Label("企业微信推送", systemImage: "bell.badge")
+                        Spacer()
+                        Text(pushSummary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("超标提醒、断线提醒、每天早上的报告，还有快捷指令随时查询。都在路由器上跑，App 签名过期也照样能收到。")
+            }
+
+            Section {
                 HStack {
                     TextField("192.168.31.217", text: $host)
                         .keyboardType(.numbersAndPunctuation)
@@ -201,6 +215,16 @@ struct AirSettingsView: View {
                 Image(systemName: "plus").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var pushSummary: String {
+        guard let p = st?.push else { return "" }
+        if p.channels.isEmpty { return "没开" }
+        var on: [String] = []
+        if p.alert { on.append("超标") }
+        if p.offline { on.append("断线") }
+        if p.daily { on.append("日报 \(p.dailyAt)") }
+        return on.isEmpty ? "只查询" : on.joined(separator: " · ")
     }
 
     private var linkText: String {

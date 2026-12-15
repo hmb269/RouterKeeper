@@ -78,6 +78,7 @@ struct AirStatus: Codable {
     var hist: [[Double?]]?
     var virtual: [AirVDev]?
     var link: AirLink?
+    var push: AirPush?
 
     /// 某一项的历史曲线（时间, 值）
     func series(_ k: AirMetric) -> [(Date, Double)] {
@@ -307,4 +308,21 @@ struct AirLink: Codable {
     var uptime: Int?        // 大金开机多少秒
     var reboots: Int?       // 路由器发现它重启过几次
     var err: String?
+}
+
+/// 企业微信推送设置（air.status 带 virtual 时返回）
+struct AirPush: Codable {
+    struct Chan: Codable, Hashable, Identifiable { var id: String; var name: String }
+    var channels: [String]
+    var alert: Bool
+    var recover: Bool
+    var offline: Bool
+    var daily: Bool
+    var dailyAt: String
+    var nightFrom: String
+    var allChannels: [Chan]?
+    var key: String?
+    var port: Int?
+    var path: String?
+    var topic: String?
 }
