@@ -126,6 +126,7 @@ fun TasksScreen() {
             info?.let { i -> item { RouterHero(i) } }
             item { PresenceCardSmall() }
             item { SpeakerCard() }
+            item { CookerCard() }
             items(builtin.chunked(2)) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { t ->
@@ -267,6 +268,7 @@ fun TaskDetailScreen(task: TaskItem) {
                 BigButton(if (t.running) "运行中…" else "立即运行", enabled = !t.running) { confirm = true }
             }
         }
+        item { TaskSettingsSection(t.script) }
         item {
             Section("什么时候自动运行", footer = "在「自动化」里加一条「跑任务」的规则就能定时运行。") {
                 if (rules.isEmpty()) Text("没有自动化规则运行它", color = RK.dim, modifier = Modifier.padding(vertical = 12.dp))
@@ -313,14 +315,3 @@ fun LogScreen() {
     }
 }
 
-@Composable
-fun ScriptsScreen() {
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { PageHeader("脚本") }
-        item {
-            Section(footer = "安卓版分批做，脚本的新建、修改、运行在下一批加上。现在可以先在苹果版里改。") {
-                Text("下一批加上", modifier = Modifier.padding(vertical = 16.dp), color = RK.dim)
-            }
-        }
-    }
-}

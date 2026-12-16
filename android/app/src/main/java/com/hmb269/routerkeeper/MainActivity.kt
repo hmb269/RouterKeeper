@@ -68,6 +68,15 @@ sealed class Page {
     object PresenceNotify : Page()
     object PresenceLog : Page()
     object PresenceFirmware : Page()
+    data class ScriptDetail(val id: String) : Page()
+    data class ScriptEdit(val id: String?) : Page()
+    object CookerSettings : Page()
+    data class Files(val path: String) : Page()
+    data class FileView(val path: String) : Page()
+    object MiAccount : Page()
+    object Cloud : Page()
+    object Proxy : Page()
+    object Mem : Page()
 }
 
 class Nav(private val stack: MutableList<Page>) {
@@ -126,6 +135,15 @@ fun App() {
                     Page.PresenceNotify -> PresenceNotifyScreen()
                     Page.PresenceLog -> PresenceLogScreen()
                     Page.PresenceFirmware -> PresenceFirmwareScreen()
+                    is Page.ScriptDetail -> ScriptDetailScreen(p.id)
+                    is Page.ScriptEdit -> ScriptEditScreen(p.id)
+                    Page.CookerSettings -> CookerSettingsScreen()
+                    is Page.Files -> FilesScreen(p.path)
+                    is Page.FileView -> FileViewScreen(p.path)
+                    Page.MiAccount -> MiAccountScreen()
+                    Page.Cloud -> CloudScreen()
+                    Page.Proxy -> ProxyScreen()
+                    Page.Mem -> MemScreen()
                 }
             }
         }

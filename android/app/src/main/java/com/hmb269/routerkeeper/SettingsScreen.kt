@@ -96,13 +96,26 @@ fun SettingsScreen() {
             }
         }
 
+        val nav = LocalNav.current
+        Section("更多") {
+            NavRow("小米账号", "小爱、厨房传感器、米家门窗都要用") { nav.push(Page.MiAccount) }
+            RowDivider()
+            NavRow("云端兜底", "路由器掉线时由云端补发、提醒") { nav.push(Page.Cloud) }
+            RowDivider()
+            NavRow("代理", "mihomo 状态、测试能不能上网") { nav.push(Page.Proxy) }
+            RowDivider()
+            NavRow("内存与运行状态") { nav.push(Page.Mem) }
+            RowDivider()
+            NavRow("路由器文件", "浏览、修改路由器上的文件（要连家里 Wi-Fi）") { nav.push(Page.Files("/root")) }
+        }
+
         Section("关于") {
             val v = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
             LabelRow("路由管家 安卓版") { Text("v$v", color = RK.dim) }
             RowDivider()
             LabelRow("本机 ID", sub = Router.clientId)
         }
-        Text("安卓版分批做：已有任务、自动化、推送、设置、在家检测、门窗传感器、小爱音箱；电饭锅、文件、脚本、看板等陆续加上。", fontSize = 12.sp, color = RK.dim,
+        Text("安卓版分批做：看板、空气、摄像头、备份、桌面小组件等陆续加上。", fontSize = 12.sp, color = RK.dim,
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
         Gap(40)
     }
