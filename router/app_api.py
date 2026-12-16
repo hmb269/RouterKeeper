@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.2"
+VERSION = "11.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3363,6 +3363,14 @@ def _start_lan_server():
         def do_GET(self):
             if not _is_lan(self.client_address[0]):
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
+            if self.path.startswith("/rk-mem"):
+                body = _mem_report(detail="full" in self.path).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if _board_http(self, "GET"):
                 return
             self._send(200, {"ok": True, "msg": "路由管家内网通道", "version": VERSION})
@@ -3404,9 +3412,131 @@ def _start_lan_server():
 
     threading.Thread(target=serve, daemon=True).start()
     threading.Thread(target=_lan_watchdog, daemon=True).start()
+    threading.Thread(target=_mem_guard, daemon=True).start()
 
 
 _lan_health = {"ok": None, "at": "", "fails": 0}
+
+# ---------- 内存保险 ----------
+# 2026-12 路由器一夜重启好几次:本进程内存涨到 190MB+,整机内存耗尽,硬件看门狗强制重启。
+# 这里每分钟看一次自己的内存:超过 MEM_LIMIT 就先把「谁占的」写进文件、推送,再只重启本服务,
+# 不让它拖垮整个路由器。手机 Safari 打开 http://路由器:8089/rk-mem 能看曲线和明细。
+MEM_LIMIT_MB = 150
+MEM_HIST = []                      # [(时间, MB)] 最近 12 小时,每 5 分钟一个
+_mem_state = {"start": time.time(), "last_dump": ""}
+
+
+def _rss_mb():
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 0
+
+
+def _mem_top_types(n=15):
+    import gc
+    cnt = {}
+    for o in gc.get_objects():
+        t = type(o).__name__
+        cnt[t] = cnt.get(t, 0) + 1
+    return sorted(cnt.items(), key=lambda x: -x[1])[:n]
+
+
+def _mem_big_containers(n=8):
+    """找最大的几个 list / dict / bytes(按元素数或长度)"""
+    import gc
+    big = []
+    for o in gc.get_objects():
+        try:
+            if isinstance(o, (list, dict, set)):
+                size = len(o)
+            elif isinstance(o, (bytes, bytearray, str)):
+                size = len(o) // 1024
+            else:
+                continue
+        except Exception:
+            continue
+        if size >= 2000:
+            desc = type(o).__name__
+            try:
+                if isinstance(o, dict):
+                    desc += " keys=" + ",".join(str(k)[:20] for k in list(o)[:4])
+                elif isinstance(o, list) and o:
+                    desc += " 首项=" + repr(o[0])[:60]
+                elif isinstance(o, (bytes, bytearray, str)):
+                    desc += "(KB) " + repr(o[:60])
+            except Exception:
+                pass
+            big.append((size, desc))
+    big.sort(key=lambda x: -x[0])
+    return big[:n]
+
+
+def _mem_report(detail=False):
+    now = time.time()
+    lines = [f"路由管家 {VERSION}  现在 {_rss_mb()} MB  已运行 {int((now - _mem_state['start']) // 60)} 分钟  "
+             f"线程 {threading.active_count()}  上限 {MEM_LIMIT_MB} MB", ""]
+    lines.append("最近内存(每 5 分钟):")
+    for t, mb in MEM_HIST[-36:]:
+        lines.append(f"  {datetime.fromtimestamp(t):%H:%M}  {mb:4d} MB  " + "▇" * max(1, mb // 5))
+    lines += ["", "线程:"] + ["  " + t.name for t in threading.enumerate()]
+    if detail:
+        lines += ["", "对象数量最多的类型:"] + [f"  {c:8d}  {t}" for t, c in _mem_top_types(20)]
+        lines += ["", "最大的容器:"] + [f"  {sz:8d}  {d}" for sz, d in _mem_big_containers(12)]
+    else:
+        lines += ["", "要看是什么占的内存,在地址后面加 ?full(要算几秒)"]
+    if _mem_state["last_dump"]:
+        lines += ["", "上一次超限自动重启前的记录:", _mem_state["last_dump"]]
+    return "\n".join(lines) + "\n"
+
+
+def _mem_guard():
+    time.sleep(60)
+    dump_file = os.path.join(BASE_DIR, "mem_dump.txt")
+    try:
+        with open(dump_file, encoding="utf-8") as f:
+            _mem_state["last_dump"] = f.read()[-3000:]
+    except Exception:
+        pass
+    last = 0
+    while True:
+        try:
+            mb = _rss_mb()
+            now = time.time()
+            if now - last >= 300:
+                last = now
+                MEM_HIST.append((now, mb))
+                del MEM_HIST[:-144]
+                log(f"[内存] 路由管家 {mb} MB,线程 {threading.active_count()}")
+            if mb >= MEM_LIMIT_MB and now - _mem_state["start"] > 1200:     # 刚启动 20 分钟内不动,免得反复重启
+                top = _mem_top_types(12)
+                big = _mem_big_containers(8)
+                txt = (f"{datetime.now():%Y-%m-%d %H:%M:%S} 内存 {mb} MB,运行了 {int((now - _mem_state['start']) // 60)} 分钟,"
+                       f"线程 {threading.active_count()}\n"
+                       + "\n".join(f"  {c}  {t}" for t, c in top) + "\n最大的容器:\n"
+                       + "\n".join(f"  {sz}  {d}" for sz, d in big) + "\n曲线:"
+                       + " ".join(f"{datetime.fromtimestamp(t):%H:%M}={m}" for t, m in MEM_HIST[-12:]))
+                try:
+                    with open(dump_file, "w", encoding="utf-8") as f:
+                        f.write(txt)
+                except Exception:
+                    pass
+                log("[内存] 超过上限,自动重启路由管家服务:\n" + txt)
+                try:
+                    send_to(_air_channels(), "⚠️ 路由管家内存太高,已自动重启",
+                            f"\n内存涨到 {mb} MB(上限 {MEM_LIMIT_MB} MB),为了不拖垮整个路由器,已经自动重启服务\n"
+                            f"👉 占用最多:" + "、".join(f"{t} {c}" for t, c in top[:5]))
+                except Exception:
+                    pass
+                time.sleep(3)
+                _restart_self()
+        except Exception as e:
+            log(f"[内存] 检查出错: {e}")
+        time.sleep(60)
 
 
 def _lan_watchdog():
