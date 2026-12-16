@@ -9,7 +9,7 @@ on:
       - ".github/workflows/android.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -74,3 +74,14 @@ jobs:
           name: RouterKeeper-android-1.0.${{ github.run_number }}
           path: RouterKeeper-android-*.apk
           retention-days: 30
+
+      # 装包也放到 android-apk 分支（只留最新一个），方便直接取
+      - name: 放到 android-apk 分支
+        run: |
+          mkdir apkout && cp RouterKeeper-android-*.apk apkout/
+          cd apkout
+          git init -q -b android-apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add . && git commit -qm "安卓版 1.0.${{ github.run_number }} [skip ci]"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-apk
