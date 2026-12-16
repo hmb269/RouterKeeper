@@ -73,6 +73,7 @@ struct Rule: Codable, Identifiable, Hashable {
     var time: String = "06:30"
     var times: [String] = ["06:30"]   // 一天可以有好几个时间点
     var days: [Int] = [1, 2, 3, 4, 5, 6, 7]
+    var dates: [String] = []         // 指定日期（yyyy-MM-dd），有就只在这几天执行，不看星期
     var action: String = "message"   // message / task
     var title: String = ""
     var content: String = ""
@@ -101,7 +102,7 @@ struct Rule: Codable, Identifiable, Hashable {
     var isEvent: Bool { trigger == "event" }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, time, times, days, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, speakLang, speakSensor
+        case id, name, enabled, time, times, days, dates, action, title, content, task, channels, notifyResult, cloud, cloudDelay, cookerTo, speakLang, speakSensor
         case vid, vop, trigger, event, conds, winFrom, winTo, delay, cooldown, then
         case lastRun, lastOk, lastMsg
     }
@@ -172,6 +173,7 @@ extension Rule {
         let ts = try c.decodeIfPresent([String].self, forKey: .times) ?? []
         times = ts.isEmpty ? (time.isEmpty ? [] : [time]) : ts
         days = try c.decodeIfPresent([Int].self, forKey: .days) ?? []
+        dates = try c.decodeIfPresent([String].self, forKey: .dates) ?? []
         action = try c.decodeIfPresent(String.self, forKey: .action) ?? "message"
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
@@ -196,6 +198,48 @@ extension Rule {
         lastRun = try c.decodeIfPresent(String.self, forKey: .lastRun)
         lastOk = try c.decodeIfPresent(Bool.self, forKey: .lastOk)
         lastMsg = try c.decodeIfPresent(String.self, forKey: .lastMsg)
+    }
+}
+
+extension Rule {
+    static let dayFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    /// 这一天会不会执行（指定日期优先，没有就看星期）
+    func runs(on day: Date) -> Bool {
+        if !dates.isEmpty { return dates.contains(Rule.dayFmt.string(from: day)) }
+        let wd = Calendar.current.component(.weekday, from: day)      // 1=周日
+        return days.contains(wd == 1 ? 7 : wd - 1)
+    }
+
+    /// 指定日期是不是全都过去了
+    var datesAllPast: Bool {
+        guard let last = dates.max() else { return false }
+        return last < Rule.dayFmt.string(from: Date())
+    }
+
+    /// 「12月25日、26日、27日」这种
+    var datesText: String {
+        var out: [String] = []
+        var lastYM = ""
+        let thisYear = Calendar.current.component(.year, from: Date())
+        for d in dates.sorted() {
+            let p = d.split(separator: "-").compactMap { Int($0) }
+            guard p.count == 3 else { continue }
+            let ym = "\(p[0])-\(p[1])"
+            if ym == lastYM {
+                out.append("\(p[2])日")
+            } else {
+                out.append((p[0] != thisYear ? "\(p[0])年" : "") + "\(p[1])月\(p[2])日")
+                lastYM = ym
+            }
+        }
+        return out.joined(separator: "、")
     }
 }
 

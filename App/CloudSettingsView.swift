@@ -120,7 +120,7 @@ struct CloudSettingsView: View {
                     if let st = status {
                         LabeledContent("Worker 版本", value: (st.version?.isEmpty == false ? st.version! : "1.0"))
                         if st.outdated {
-                            Text("云端 Worker 是旧版，最新是 \(st.latest ?? "")。路由器已经兼容旧版不会误报，但一天多个时间点的规则只有第一个时间有兜底。有空按 CLOUD.md 把 cloud/worker.js 重新粘贴部署一次。")
+                            Text("云端 Worker 是旧版，最新是 \(st.latest ?? "")。路由器已经兼容旧版不会误报，但一天多个时间点的规则只有第一个时间有兜底，「指定日期」的规则没有兜底。有空按 CLOUD.md 把 cloud/worker.js 重新粘贴部署一次。")
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }

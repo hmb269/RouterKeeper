@@ -22,7 +22,7 @@
 //   GET  /blobs                列表
 //   GET  /blob/<名字>/<序号>   下载一段
 
-const VERSION = "1.2";
+const VERSION = "1.3";
 const BLOB_KEEP = { "rk": 4, "set": 10 };     // 整机备份留 4 份，设置备份留 10 份
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
@@ -125,7 +125,7 @@ async function handle(request, env, ctx) {
       synced_at: fmt(Date.now()).full,
     };
     await env.RK.put("config", JSON.stringify(cfg));
-    return json({ ok: true, rules: cfg.rules.filter(r => r.cloud).length });
+    return json({ ok: true, rules: cfg.rules.filter(r => r.cloud).length, version: VERSION });
   }
 
   if (path === "/ack") {
@@ -174,6 +174,7 @@ async function check(env, now) {
     for (const back of [0, 1]) {                    // 今天和昨天（23:58 的规则可能到第二天才到检查时间）
       const day = local(now - back * 86400000);
       if (!(r.days || []).includes(day.weekday)) continue;
+      if (Array.isArray(r.dates) && r.dates.length && !r.dates.includes(day.date)) continue;   // 指定日期的规则
       const [hh, mm] = String(tm || "").split(":").map(Number);
       if (Number.isNaN(hh) || Number.isNaN(mm)) continue;
       const delay = Math.min(Math.max(Number(r.cloud_delay) || 5, 2), 60);
