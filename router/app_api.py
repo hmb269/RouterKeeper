@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.3"
+VERSION = "12.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -438,6 +438,8 @@ def _send_to(channel_ids, title, content):
 def _render_vars(s, now=None):
     now = now or datetime.now()
     return (s.replace("{日期}", f"{now:%Y-%m-%d}")
+             .replace("{月日}", f"{now.month}月{now.day}日")
+             .replace("{几号}", str(now.day))
              .replace("{时间}", f"{now:%H:%M}")
              .replace("{星期}", WEEKDAYS[now.weekday()]))
 
@@ -1416,7 +1418,7 @@ def cloud_test(data):
     return {"msg": f"连接正常(Worker v{p.get('version')}),{'规则已同步' if ok else '但同步失败:' + _cloud_state['last_error']}"}
 
 
-WORKER_LATEST = "1.3"      # 仓库里 cloud/worker.js 的版本
+WORKER_LATEST = "1.4"      # 仓库里 cloud/worker.js 的版本
 
 
 def _ver_ge(a, b):

@@ -22,7 +22,7 @@
 //   GET  /blobs                列表
 //   GET  /blob/<名字>/<序号>   下载一段
 
-const VERSION = "1.3";
+const VERSION = "1.4";
 const BLOB_KEEP = { "rk": 4, "set": 10 };     // 整机备份留 4 份，设置备份留 10 份
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
@@ -384,11 +384,13 @@ function tpl(s, mode, values) {
   return out;
 }
 
-// {日期} {时间} {星期} 按计划执行时间替换（t 已经是北京时间的 Date，用 UTC 方法读）
+// {日期} {月日} {几号} {时间} {星期} 按计划执行时间替换（t 已经是北京时间的 Date，用 UTC 方法读）
 function render(s, t) {
   const p = n => String(n).padStart(2, "0");
   const wd = WEEKDAYS[(t.getUTCDay() + 6) % 7];
   return s.split("{日期}").join(`${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`)
+    .split("{月日}").join(`${t.getUTCMonth() + 1}月${t.getUTCDate()}日`)
+    .split("{几号}").join(String(t.getUTCDate()))
     .split("{时间}").join(`${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`)
     .split("{星期}").join(wd);
 }

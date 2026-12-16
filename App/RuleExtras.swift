@@ -346,7 +346,7 @@ struct StepEditorSheet: View {
                     switch step.action {
                     case "message":
                         TextField("标题（可不填）", text: $step.title)
-                        TextField("消息内容，可以用 {日期} {时间} {星期}", text: $step.content, axis: .vertical)
+                        TextField("消息内容，可以用 {日期} {月日} {几号} {时间} {星期}", text: $step.content, axis: .vertical)
                     case "speak":
                         TextField("音箱要念的话", text: $step.content, axis: .vertical)
                         Picker("没人的时候", selection: $step.speakSensor) {

@@ -638,35 +638,9 @@ struct RuleEditor: View {
 
                     if rule.action == "message" {
                         TextField("标题（可不填）", text: $rule.title)
-                        ZStack(alignment: .topLeading) {
-                            if rule.content.isEmpty {
-                                Text("消息内容").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
-                            }
-                            TextEditor(text: $rule.content).frame(minHeight: 100)
-                        }
-                        HStack {
-                            Text("插入：").font(.caption).foregroundStyle(.secondary)
-                            ForEach(["{日期}", "{时间}", "{星期}"], id: \.self) { v in
-                                Button(v) { rule.content += v }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                            }
-                        }
+                        VarTextEditor(text: $rule.content, placeholder: "消息内容", minHeight: 100)
                     } else if rule.action == "speak" {
-                        ZStack(alignment: .topLeading) {
-                            if rule.content.isEmpty {
-                                Text("音箱要念的话").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
-                            }
-                            TextEditor(text: $rule.content).frame(minHeight: 80)
-                        }
-                        HStack {
-                            Text("插入：").font(.caption).foregroundStyle(.secondary)
-                            ForEach(["{日期}", "{时间}", "{星期}"], id: \.self) { v in
-                                Button(v) { rule.content += v }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                            }
-                        }
+                        VarTextEditor(text: $rule.content, placeholder: "音箱要念的话", minHeight: 80)
                         Picker("口音", selection: $rule.speakLang) {
                             Text("默认").tag("")
                             Text("普通话").tag("普通话")
@@ -933,6 +907,93 @@ struct RuleEditor: View {
             dismiss()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+
+// MARK: - 能在光标处插入 {日期} 这类变量的输入框
+
+/// 消息内容输入框 + 「插入」按钮：点按钮把变量插到光标那里（iOS 18 以上），老系统接在末尾
+struct VarTextEditor: View {
+    @Binding var text: String
+    let placeholder: String
+    var minHeight: CGFloat = 100
+
+    static let vars: [(String, String)] = [
+        ("{日期}", "2026-12-25"), ("{月日}", "12月25日"), ("{几号}", "25"), ("{时间}", "08:00"), ("{星期}", "星期五"),
+    ]
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            VarTextEditor18(text: $text, placeholder: placeholder, minHeight: minHeight)
+        } else {
+            Group {
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(placeholder).foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
+                    }
+                    TextEditor(text: $text).frame(minHeight: minHeight)
+                }
+                VarButtons { text += $0 }
+            }
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct VarTextEditor18: View {
+    @Binding var text: String
+    let placeholder: String
+    let minHeight: CGFloat
+    @State private var sel: TextSelection?
+
+    var body: some View {
+        Group {
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(placeholder).foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
+                }
+                TextEditor(text: $text, selection: $sel).frame(minHeight: minHeight)
+            }
+            VarButtons { insert($0) }
+        }
+    }
+
+    private func insert(_ v: String) {
+        guard let s = sel, case .selection(let r) = s.indices,
+              r.lowerBound >= text.startIndex, r.upperBound <= text.endIndex else {
+            text += v
+            return
+        }
+        // 换成字符偏移再插，免得旧的 String.Index 落在字符中间
+        let lo = text.distance(from: text.startIndex, to: r.lowerBound)
+        let hi = text.distance(from: text.startIndex, to: r.upperBound)
+        let a = text.index(text.startIndex, offsetBy: lo)
+        let b = text.index(text.startIndex, offsetBy: hi)
+        text.replaceSubrange(a..<b, with: v)
+        let pos = text.index(text.startIndex, offsetBy: lo + v.count)
+        sel = TextSelection(insertionPoint: pos)
+    }
+}
+
+private struct VarButtons: View {
+    let onTap: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    Text("插入：").font(.caption).foregroundStyle(.secondary)
+                    ForEach(VarTextEditor.vars, id: \.0) { v in
+                        Button(v.0) { onTap(v.0) }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                    }
+                }
+            }
+            Text("先点一下要插的位置，再点按钮。发出去时会换成真的：{日期}=2026-12-25，{月日}=12月25日，{几号}=25，{时间}=08:00，{星期}=星期五")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }
