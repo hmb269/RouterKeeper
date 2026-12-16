@@ -16,7 +16,7 @@ android {
         versionName = System.getenv("RK_VERSION_NAME") ?: "0.1"
     }
 
-    // 签名：GitHub 上用固定的 keystore（每次一样，升级能直接覆盖安装）
+    // 签名：GitHub 上用仓库 Secrets 里固定的 keystore（每次一样，升级能直接覆盖安装）
     val ks = System.getenv("RK_KEYSTORE")
     signingConfigs {
         create("release") {
