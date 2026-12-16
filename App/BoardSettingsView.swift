@@ -365,8 +365,11 @@ struct BoardSettingsView: View {
         Section {
             Text(url(info)).font(.body.monospaced()).textSelection(.enabled)
             Button { UIPasteboard.general.string = url(info); toast = "地址已复制" } label: { Label("复制地址", systemImage: "doc.on.doc") }
-            Button { preview = WebSite(name: "家庭看板", sub: url(info), url: url(info), symbol: "rectangle.on.rectangle.angled") } label: {
-                Label("在手机上预览", systemImage: "eye")
+            Button { preview = WebSite(name: "手机看板", sub: url(info), url: url(info) + "&v=phone", symbol: "iphone") } label: {
+                Label("预览手机版", systemImage: "iphone")
+            }
+            Button { preview = WebSite(name: "家庭看板", sub: url(info), url: url(info) + "&v=pad", symbol: "ipad.landscape") } label: {
+                Label("预览 iPad 版", systemImage: "ipad.landscape")
             }
             Button(role: .destructive) { Task { await save(extra: ["new_key": true]) } } label: { Label("换一个口令", systemImage: "key") }
             VStack(alignment: .leading, spacing: 4) {
@@ -379,13 +382,16 @@ struct BoardSettingsView: View {
             Button { UIPasteboard.general.string = info.cfg.key; toast = "看板口令已复制" } label: {
                 Label("复制看板口令（MQTT 用）", systemImage: "key.horizontal")
             }
-        } header: { Text("iPad 上打开这个地址") } footer: {
+        } header: { Text("iPad 和手机都打开这个地址") } footer: {
             Text("""
             iPad 设置：
             1. Safari 打开上面的地址 → 分享 →「添加到主屏幕」，以后从桌面打开就是全屏的。
             2. 设置 → 显示与亮度 → 自动锁定 →「永不」。
             3. 设置 → 通用 → 辅助功能 →「引导式访问」打开，在看板上连按三下电源键锁定在这个页面。
-            只在家里 Wi-Fi 下能打开。口令防止家里别的设备乱点，换了口令要在 iPad 上重新打开新地址。
+            换了口令要在 iPad 和手机上重新打开新地址。
+
+            手机：同一个地址，用手机 Safari 打开就是手机版（天气、空气、NBA，一屏放完），也可以「添加到主屏幕」。在外面要先连上 Tailscale（比如打开 Loon）。
+            地址里带着口令，别发给别人。
 
             手机闹钟同步到看板倒计时（快捷指令）：
             1.「查找闹钟」（已启用，按时间排序，获取 1 项）。

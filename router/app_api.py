@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.0"
+VERSION = "12.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3348,6 +3348,16 @@ def _is_lan(ip):
         return False
 
 
+def _is_tailnet(ip):
+    """从 Tailscale 回家的设备(100.64.0.0/10)。只有路由器上真的开着 Tailscale 才认,而且只给看板用,
+    改脚本这些内网专用的操作照旧只认家里的地址。"""
+    import ipaddress
+    try:
+        return os.path.isdir("/sys/class/net/tailscale0") and ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+    except Exception:
+        return False
+
+
 def _start_lan_server():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -3362,6 +3372,8 @@ def _start_lan_server():
 
         def do_GET(self):
             if not _is_lan(self.client_address[0]):
+                if _is_tailnet(self.client_address[0]) and _board_http(self, "GET"):
+                    return
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
             if self.path.startswith("/rk-mem"):
                 body = _mem_report(detail="full" in self.path).encode("utf-8")
@@ -3377,6 +3389,8 @@ def _start_lan_server():
 
         def do_POST(self):
             if not _is_lan(self.client_address[0]):
+                if _is_tailnet(self.client_address[0]) and _board_http(self, "POST"):
+                    return
                 log(f"拒绝了外网地址 {self.client_address[0]} 的内网请求")
                 return self._send(403, {"ok": False, "msg": "只接受内网访问"})
             if _board_http(self, "POST"):
@@ -3873,7 +3887,7 @@ def system_restart(data):
     return {"msg": "路由管家服务正在重启，大约 10 秒后恢复"}
 
 
-# >>> BOARD(由 embed_board.py 生成,改 board_part.py / board.html)
+# >>> BOARD(由 embed_board.py 生成,改 board_part.py / board.html / board_phone.html)
 # ============================================================
 # 家庭看板(给旧 iPad 用的网页,内网 http://路由器:8089/board?k=口令)
 # ============================================================
@@ -5249,6 +5263,45 @@ def _board_data():
     return out
 
 
+def _board_lite():
+    """手机版看板只要天气、空气、NBA:不查电饭锅、不查虚拟开关,给路由器省点事"""
+    c = _board_cfg()
+    theme = dict(BOARD_THEMES.get(c["theme"]) or c["custom"])
+    theme["glow"] = c.get("glow", True)
+    out = {"ok": True, "ts": int(time.time()), "version": VERSION, "theme": theme, "lunar": _board_lunar(datetime.now())}
+    try:
+        out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
+    except Exception as e:
+        out["nba"] = {"error": str(e)[:80], "games": [], "next": []}
+    try:
+        out["weather"] = _board_rain(c, _board_weather(c))
+    except Exception as e:
+        log(f"[手机看板] 天气出错: {e}")
+        out["weather"] = None
+    try:
+        out["air"] = _board_air(c)
+    except Exception as e:
+        out["air"] = {"online": False, "error": str(e)[:80]}
+    return out
+
+
+def _board_is_phone(ua, view):
+    """看板给手机版还是 iPad 版:地址里 v=phone / v=pad 说了算,没写就看是不是手机"""
+    if view in ("phone", "pad"):
+        return view == "phone"
+    return "iPhone" in ua or "iPod" in ua or ("Android" in ua and "Mobile" in ua)
+
+
+def _board_phone_page():
+    c = _board_cfg()
+    t = BOARD_THEMES.get(c["theme"]) or c["custom"]
+    ok = lambda v, d: v if re.match(r"^#[0-9a-fA-F]{6}$", str(v)) else d
+    bg1, bg2 = ok(t.get("bg1"), "#060a18"), ok(t.get("bg2"), "#152448")
+    lum = lambda h: (0.299 * int(h[1:3], 16) + 0.587 * int(h[3:5], 16) + 0.114 * int(h[5:7], 16)) / 255
+    bar = "default" if (lum(bg1) + lum(bg2)) / 2 > 0.6 else "black-translucent"   # 浅色背景要黑字的状态栏
+    return BOARD_PHONE_HTML.replace("__BAR__", bar).replace("__BG1__", bg1).replace("__BG2__", bg2)
+
+
 _vt_last = {}
 
 
@@ -5444,9 +5497,18 @@ def _board_http(handler, method):
         return True
     try:
         if u.path == "/board" and method == "GET":
-            send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            phone = _board_is_phone(handler.headers.get("User-Agent") or "", (q.get("v") or [""])[0])
+            send(200, (_board_phone_page() if phone else BOARD_HTML).encode("utf-8"), "text/html; charset=utf-8")
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
+        elif u.path == "/board/lite" and method == "GET":
+            if not _board_sem.acquire(blocking=False):
+                js(503, {"ok": False, "msg": "忙,稍后再取"})
+            else:
+                try:
+                    js(200, _board_lite())
+                finally:
+                    _board_sem.release()
         elif u.path == "/board/data" and method == "GET":
             # 同时最多 3 个在算,多的直接回「忙」,防止请求越堆越多把路由器内存吃光(6.5 以前就这么卡死过)
             if not _board_sem.acquire(blocking=False):
@@ -6414,6 +6476,208 @@ window.addEventListener("resize",fit);window.addEventListener("orientationchange
 setInterval(function(){clock();tmrTick()},1000);
 setInterval(load,10000);var pollN=0;setInterval(function(){pollN++;if(pollN%3===0)poll()},500);setInterval(conn,2000);
 clock();load();
+})();
+</script>
+</body>
+</html>
+'''
+
+
+BOARD_PHONE_HTML = r'''<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="__BAR__">
+<meta name="apple-mobile-web-app-title" content="家庭看板">
+<meta name="theme-color" content="__BG1__">
+<title>家庭看板</title>
+<style>
+/* 手机版:只有天气、空气、NBA,一屏放完。尺寸全用 rem,脚本按屏幕大小算 1rem 是多少(设计稿 420x912 时 1rem=10px) */
+:root{--bg1:__BG1__;--bg2:__BG2__;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.74);--fg3:rgba(243,245,250,.6);--card:rgba(255,255,255,.06);--line:rgba(255,255,255,.12);--acc22:rgba(143,180,255,.2);--ok:#7be0a6;--mid:#f2d16b;--cold:#94c4ff;--warn:#ffb45e;--bad:#ff8a7a}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html{font-size:10px;height:100%;background:var(--bg1);-webkit-text-size-adjust:100%}
+body{height:100%;overflow:hidden;font-family:-apple-system,"SF Pro Display","PingFang SC","Noto Sans CJK SC",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+#bg{position:fixed;left:0;top:0;right:0;bottom:0;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%)}
+#bg.glow:before{content:"";position:absolute;left:-10%;top:-4%;width:120%;height:60%;background:radial-gradient(closest-side,var(--acc22),rgba(0,0,0,0))}
+#app{position:fixed;left:0;top:0;right:0;bottom:0;padding:calc(env(safe-area-inset-top) + 1rem) calc(env(safe-area-inset-right) + 2.2rem) calc(env(safe-area-inset-bottom) + 1rem) calc(env(safe-area-inset-left) + 2.2rem);display:flex;flex-direction:column;justify-content:space-evenly}
+#rest{display:contents}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center}
+.date{font-size:1.6rem;line-height:2.2rem;color:var(--fg2);white-space:nowrap}
+.date span{margin-left:1em}
+.off{font-size:1.4rem;line-height:2rem;color:var(--warn);margin-top:.4rem}
+.wi{margin-top:1.6rem;height:10.4rem}
+.wi svg{width:10.4rem;height:10.4rem}
+.wt{position:relative;font-size:13.2rem;font-weight:200;line-height:1;letter-spacing:-.04em;margin-left:-.16em;white-space:nowrap}
+.wt i{position:absolute;left:100%;top:0;font-style:normal}
+.wx{font-size:2.1rem;line-height:1.4;margin-top:.8rem}
+.wx em{display:inline-block;font-style:normal;color:var(--fg2);margin:0 .5em}
+.wx em.soon{color:var(--acc)}
+.wait{font-size:1.8rem;color:var(--fg2);padding:6rem 0}
+.rain{width:100%;margin-top:1.2rem}
+.bar{display:flex;align-items:flex-end;height:2.6rem;border-bottom:1px solid var(--line)}
+.bar b{flex:1;margin-right:2px;background:var(--acc);border-radius:2px 2px 0 0;min-height:1px}
+.bar b.z{background:var(--line)}
+.rl{display:flex;justify-content:space-between;font-size:1.2rem;line-height:1.8rem;color:var(--fg3)}
+.days{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-gap:1rem;gap:1rem}
+.day{display:flex;flex-direction:column;align-items:center;padding:1.3rem .4rem;border-radius:2rem;background:var(--card);border:1px solid var(--line)}
+.day u{text-decoration:none;font-size:1.4rem;line-height:2rem;color:var(--fg2)}
+.day svg{width:3.2rem;height:3.2rem;margin:.6rem 0}
+.day p{font-size:1.8rem;line-height:2.4rem;white-space:nowrap}
+.day p s{text-decoration:none;color:var(--fg3)}
+.day q{quotes:none;font-size:1.3rem;line-height:2rem;margin-top:.3rem;color:var(--fg2);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.day q.r{color:var(--acc)}
+.air{display:flex;justify-content:space-between}
+.aq{flex:none}
+.aq u{display:block;text-decoration:none;font-size:1.3rem;line-height:2rem;color:var(--fg3)}
+.aq p{font-size:2.6rem;font-weight:300;line-height:3.6rem;white-space:nowrap}
+.aq p small{font-size:1.4rem;line-height:0;color:var(--fg2);margin-left:.1rem}
+.aq q{display:block;quotes:none;font-size:1.3rem;line-height:2rem;color:var(--fg2);white-space:nowrap}
+.aq.good q{color:var(--ok)}.aq.ok q{color:var(--mid)}.aq.cold q{color:var(--cold)}
+.aq.warn p,.aq.warn q{color:var(--warn)}.aq.bad p,.aq.bad q{color:var(--bad)}
+.msg{font-size:1.5rem;line-height:2.2rem;color:var(--fg2)}
+.nba{border-top:1px solid var(--line);padding-top:1.6rem}
+.nh{font-size:1.4rem;line-height:2rem;color:var(--fg3)}
+.g{display:flex;justify-content:space-between;align-items:baseline;margin-top:1rem;line-height:2.8rem;white-space:nowrap}
+.g .t{font-size:2rem;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.g .t b{font-weight:500;color:var(--acc)}
+.g .t i{font-style:normal;font-size:1.4rem;color:var(--fg3);margin:0 .8rem}
+.g .r{flex:none;font-size:1.5rem;color:var(--fg2);margin-left:1rem}
+.g .r b{font-weight:400;font-size:2rem;color:var(--fg);margin-left:.8rem}
+.g .r b em{font-style:normal;color:var(--acc)}
+.g .live{color:var(--bad)}
+/* 手机横着放:左边天气,右边其它 */
+@media (orientation:landscape){
+ #app{flex-direction:row;align-items:center;justify-content:space-between}
+ .hero{width:38%}
+ #rest{display:flex;flex-direction:column;width:57%;height:100%;justify-content:space-evenly}
+ .date{font-size:1.4rem}.wi,.wi svg{height:7.6rem}.wi{margin-top:.6rem}.wt{font-size:10rem}.wx{font-size:1.8rem}.wx em{display:block;margin:0;font-size:1.5rem}
+}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="app">
+  <section class="hero" id="hero"></section>
+  <div id="rest">
+    <section class="days" id="days"></section>
+    <section id="air"></section>
+    <section class="nba" id="nba"></section>
+  </div>
+</div>
+<script>
+(function(){
+var K=(location.search.match(/[?&]k=([^&]+)/)||[])[1]||"",D=null,ver="",lastOk=0,fails=0,busy=0,KEEP="rk_phone_board";
+var WK=["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+function $(i){return document.getElementById(i)}
+function pad(n){return(n<10?"0":"")+n}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function rgb(h){h=String(h).replace("#","");return[parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)]}
+function rgba(h,a){var c=rgb(h);return"rgba("+c[0]+","+c[1]+","+c[2]+","+a+")"}
+function lum(h){var c=rgb(h);return(0.299*c[0]+0.587*c[1]+0.114*c[2])/255}
+var C='<path d="M7 14.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 14.5z"/>';
+var I={
+ sun:'<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+ moon:'<path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/>',
+ cloud:'<path d="M7 18.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 18.5z"/>',
+ "sun-cloud":'<path d="M8.6 5.2V3.6M3.9 9.9H2.3M5.2 6.5 4.1 5.4M13 6.5l1.1-1.1"/><path d="M5.6 12.3a3.4 3.4 0 0 1 6.3-3.1"/><path d="M9 20h8.6a3.6 3.6 0 0 0 .4-7.2 5 5 0 0 0-9.7 1.3A3 3 0 0 0 9 20z"/>',
+ fog:'<path d="M7 13.5h10.2a4.3 4.3 0 0 0 .5-8.6 6 6 0 0 0-11.6 1.6A3.6 3.6 0 0 0 7 13.5z"/><path d="M4 17h16M6 20.5h12"/>',
+ drizzle:C+'<path d="M9 18v1.5M13 18v1.5M17 18v1.5"/>',
+ rain:C+'<path d="M8.5 17.5 7.5 21M12.5 17.5l-1 3.5M16.5 17.5l-1 3.5"/>',
+ snow:C+'<path d="M9 18.5h.01M12 20.5h.01M15 18.5h.01M10.5 22h.01M13.5 22h.01" stroke-width="2.4"/>',
+ storm:C+'<path d="m12.5 15.5-2 3.5h3l-2 3.5"/>'
+};
+function icon(n){return'<svg viewBox="0 0 24 24" fill="none" stroke="var(--acc)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(I[n]||I.cloud)+'</svg>'}
+var curTheme="";
+function applyTheme(t){
+  if(!t||!t.bg1)return;var key=t.bg1+t.bg2+t.accent+(t.glow===false?0:1);if(key===curTheme)return;curTheme=key;
+  var light=(lum(t.bg1)+lum(t.bg2))/2>0.6,fg=light?"#141821":"#f3f5fa",r=document.documentElement.style;
+  r.setProperty("--bg1",t.bg1);r.setProperty("--bg2",t.bg2);r.setProperty("--acc",t.accent);r.setProperty("--fg",fg);
+  r.setProperty("--fg2",rgba(fg,light?.78:.74));r.setProperty("--fg3",rgba(fg,light?.66:.6));
+  r.setProperty("--card",light?"rgba(255,255,255,.55)":"rgba(255,255,255,.06)");r.setProperty("--line",light?"rgba(20,24,33,.12)":"rgba(255,255,255,.12)");
+  r.setProperty("--acc22",rgba(t.accent,light?.14:.2));
+  r.setProperty("--ok",light?"#13733f":"#7be0a6");r.setProperty("--mid",light?"#7a5c00":"#f2d16b");r.setProperty("--cold",light?"#1f5fb0":"#94c4ff");r.setProperty("--warn",light?"#9c4f00":"#ffb45e");r.setProperty("--bad",light?"#b3261e":"#ff8a7a");
+  $("bg").className=t.glow===false?"":"glow";
+  document.querySelector("meta[name=theme-color]").setAttribute("content",t.bg1);
+}
+// 分级跟 iPad 看板一样,字短一点
+function aqLv(k,v){
+  if(v==null)return["",""];
+  if(k==="co2")return v<=800?["good","清新"]:v<=1000?["ok","正常"]:v<=1500?["warn","该通风"]:["bad","快开窗"];
+  if(k==="pm25")return v<=35?["good","优"]:v<=75?["ok","良"]:v<=115?["warn","轻度"]:["bad","污染"];
+  if(k==="tvoc")return v<=300?["good","优"]:v<=600?["ok","良"]:v<=1000?["warn","偏高"]:["bad","超标"];
+  if(k==="hum")return v<35?["warn","偏干"]:v<=70?["good","舒适"]:["warn","潮湿"];
+  return v<16?["cold","偏冷"]:v<=28?["good","舒适"]:["warn","偏热"]}
+function staleText(){
+  if(!fails)return"";
+  if(D&&D.at){var d=new Date(D.at*1000);return"连不上家里，这是 "+(Date.now()/1000-D.at>72000?(d.getMonth()+1)+"月"+d.getDate()+"日 ":"")+pad(d.getHours())+":"+pad(d.getMinutes())+" 的数据"}
+  return"连不上家里，看看 Wi-Fi 或 Loon 有没有开"}
+var last={};
+function put(id,h){if(last[id]===h)return false;last[id]=h;$(id).innerHTML=h;return true}
+function render(){
+  var n=new Date(),ch=false,W=D&&D.weather,A=D&&D.air,N=D&&D.nba||{},L=D&&D.lunar,i,h;
+  if(D)applyTheme(D.theme);
+  h='<div class="date">'+(n.getMonth()+1)+"月"+n.getDate()+"日 "+WK[n.getDay()]+(L&&L.text?'<span>'+esc(L.festival||L.jieqi||L.text)+'</span>':'')+'</div>';
+  var off=staleText();if(off)h+='<div class="off">'+off+'</div>';
+  if(W){var ic=W.icon;if(!W.day&&(ic==="sun"||ic==="sun-cloud"))ic=ic==="sun"?"moon":"cloud";
+    h+='<div class="wi">'+icon(ic)+'</div><div class="wt">'+esc(W.temp)+'<i>°</i></div><div class="wx">'+esc(W.text)+(W.rain_hint?'<em class="'+(W.rain_soon?'soon':'')+'">'+esc(W.rain_hint)+'</em>':'')+'</div>';
+    var R=W.rain_bar||[];if(R.length){h+='<div class="rain"><div class="bar">';for(i=0;i<R.length;i++){var rv=+R[i]||0;h+='<b'+(rv>0?'':' class="z"')+' style="height:'+(rv>0?Math.max(12,Math.min(100,Math.round(Math.sqrt(rv/1.5)*100))):4)+'%"></b>'}h+='</div><div class="rl"><span>现在</span><span>1 小时</span><span>2 小时</span></div></div>'}
+  }else h+='<div class="wait">'+(D?"天气获取中…":off?"":"正在连接家里…")+'</div>';
+  ch=put("hero",h)||ch;
+  h="";var Y=W&&W.days||[];
+  for(i=0;i<Y.length&&i<3;i++){var d=Y[i];h+='<div class="day"><u>'+esc(d.name)+'</u>'+icon(d.icon)+'<p>'+esc(d.hi)+'°<s> / '+esc(d.lo)+'°</s></p><q'+(d.rain>=30?' class="r">降雨 '+esc(d.rain)+'%':'>'+esc(d.text))+'</q></div>'}
+  ch=put("days",h)||ch;$("days").style.display=h?"":"none";
+  h="";
+  if(A&&A.loading)h='<div class="msg">空气数据获取中…</div>';
+  else if(A&&A.online===false)h='<div class="msg">空气传感器连不上，看看大金有没有通电</div>';
+  else if(A){var Q=[["co2","CO₂",""],["temp","室温","°"],["hum","湿度","%"],["pm25","PM2.5",""],["tvoc","TVOC",""]];h='<div class="air">';
+    for(i=0;i<Q.length;i++){var k=Q[i][0],v=A[k],lv=aqLv(k,v);h+='<div class="aq '+lv[0]+'"><u>'+Q[i][1]+'</u><p>'+(v==null?"--":(k==="temp"?(Math.round(v*10)/10).toFixed(1):Math.round(v))+(Q[i][2]?'<small>'+Q[i][2]+'</small>':''))+'</p><q>'+(lv[1]||"&nbsp;")+'</q></div>'}
+    h+='</div>'}
+  ch=put("air",h)||ch;$("air").style.display=h?"":"none";
+  var G=N.games||[],X=N.next||[],rows=[],live=0,title;
+  for(i=0;i<G.length&&rows.length<2;i++){var g=G[i],nm='<span class="t"><b>'+esc(g.team)+'</b><i>VS</i>'+esc(g.opp)+'</span>';
+    if(g.state==="pre")rows.push(nm+'<span class="r">今天<b>'+esc(g.time)+'</b></span>');
+    else{var win=+g.my>+g.op;if(g.state==="in")live=1;
+      rows.push(nm+'<span class="r"><span class="'+(g.state==="in"?"live":"")+'">'+(g.state==="in"?"● "+esc(g.detail||"进行中"):(win?"胜":"负"))+'</span><b>'+(win?'<em>'+esc(g.my)+'</em>':esc(g.my))+' : '+esc(g.op)+'</b></span>')}}
+  for(i=0;i<X.length&&rows.length<2;i++)rows.push('<span class="t"><b>'+esc(X[i].team)+'</b><i>VS</i>'+esc(X[i].opp)+'</span><span class="r">'+esc(X[i].day)+(/^\d/.test(X[i].day)?" "+esc(X[i].week):"")+'<b>'+esc(X[i].time)+'</b></span>');
+  title=live?'NBA 正在打':G.length?'NBA 今天':'NBA 下一场';
+  h=rows.length?'<div class="nh">'+title+'</div>':'';
+  for(i=0;i<rows.length;i++)h+='<div class="g">'+rows[i]+'</div>';
+  if(D&&!rows.length)h='<div class="nh">NBA</div><div class="g"><span class="t">'+(N.loading?"正在获取比赛…":N.error?"比赛暂时获取不到":"最近一周没有比赛")+'</span></div>';
+  ch=put("nba",h)||ch;$("nba").style.display=h?"":"none";
+  if(ch)fit();
+}
+// 一屏放完:先按 1rem=10px 量出内容要多高,再按屏幕能用的高度缩放
+function fit(){
+  var R=document.documentElement,a=$("app"),w=window.innerWidth,land=w>window.innerHeight,cs,i,f,need,avail;
+  R.style.fontSize="10px";cs=getComputedStyle(a);
+  avail=a.clientHeight-(parseFloat(cs.paddingTop)-10)-(parseFloat(cs.paddingBottom)-10);
+  function sum(list){var s=20,c=0;for(var j=0;j<list.length;j++){var e=$(list[j]);if(e.offsetHeight){s+=e.offsetHeight;c++}}return s+Math.max(0,c-1)*(land?12:20)}
+  need=land?Math.max(sum(["hero"]),sum(["days","air","nba"])):sum(["hero","days","air","nba"]);
+  f=Math.min(avail/need,land?w/860:w/420*1.02,1.25);f=Math.max(f,.5);
+  R.style.fontSize=(10*f).toFixed(3)+"px";
+  // 换算后字会重新折行,再核对一次,放不下就继续缩
+  for(i=0;i<6;i++){var box=a.getBoundingClientRect(),pb=parseFloat(getComputedStyle(a).paddingBottom),low=0,right=0,E=["hero","days","air","nba"],q;
+    for(q=0;q<E.length;q++){var b=$(E[q]).getBoundingClientRect();if(b.height){low=Math.max(low,b.bottom);right=Math.max(right,$(E[q]).scrollWidth-$(E[q]).clientWidth)}}
+    if(low<=box.bottom-pb+1&&right<=1)break;f*=.96;R.style.fontSize=(10*f).toFixed(3)+"px"}
+}
+function keep(){try{localStorage.setItem(KEEP,JSON.stringify(D))}catch(e){}}
+try{var s0=JSON.parse(localStorage.getItem(KEEP)||"null");if(s0&&s0.at&&Date.now()/1000-s0.at<86400*3)D=s0}catch(e){}
+function load(){
+  if(document.hidden)return;if(busy&&Date.now()-busy<20000)return;busy=Date.now();
+  var x=new XMLHttpRequest();x.open("GET","board/lite?k="+encodeURIComponent(K),true);x.timeout=15000;
+  x.onload=function(){busy=0;var j=null;try{j=JSON.parse(x.responseText)}catch(e){}
+    if(x.status===200&&j&&j.ok){if(ver&&j.version!==ver){location.reload();return}ver=j.version;j.at=Math.round(Date.now()/1000);D=j;fails=0;lastOk=Date.now();keep();render()}
+    else if(x.status!==503)bad()};
+  x.onerror=x.ontimeout=function(){busy=0;bad()};x.send()}
+// 连着两次取不到才提示,免得偶尔抖一下就变
+function bad(){fails++;if(fails===1&&D&&lastOk){fails=0;lastOk=0;setTimeout(load,3000);return}render()}
+window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});
+document.addEventListener("visibilitychange",function(){if(!document.hidden){busy=0;render();load()}});
+setInterval(load,30000);setInterval(render,20000);
+render();fit();setTimeout(fit,400);load();
 })();
 </script>
 </body>

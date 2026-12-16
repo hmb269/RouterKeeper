@@ -1373,6 +1373,45 @@ def _board_data():
     return out
 
 
+def _board_lite():
+    """手机版看板只要天气、空气、NBA:不查电饭锅、不查虚拟开关,给路由器省点事"""
+    c = _board_cfg()
+    theme = dict(BOARD_THEMES.get(c["theme"]) or c["custom"])
+    theme["glow"] = c.get("glow", True)
+    out = {"ok": True, "ts": int(time.time()), "version": VERSION, "theme": theme, "lunar": _board_lunar(datetime.now())}
+    try:
+        out["nba"] = _board_nba(c.get("nba_teams") or ["LAL", "PHI"])
+    except Exception as e:
+        out["nba"] = {"error": str(e)[:80], "games": [], "next": []}
+    try:
+        out["weather"] = _board_rain(c, _board_weather(c))
+    except Exception as e:
+        log(f"[手机看板] 天气出错: {e}")
+        out["weather"] = None
+    try:
+        out["air"] = _board_air(c)
+    except Exception as e:
+        out["air"] = {"online": False, "error": str(e)[:80]}
+    return out
+
+
+def _board_is_phone(ua, view):
+    """看板给手机版还是 iPad 版:地址里 v=phone / v=pad 说了算,没写就看是不是手机"""
+    if view in ("phone", "pad"):
+        return view == "phone"
+    return "iPhone" in ua or "iPod" in ua or ("Android" in ua and "Mobile" in ua)
+
+
+def _board_phone_page():
+    c = _board_cfg()
+    t = BOARD_THEMES.get(c["theme"]) or c["custom"]
+    ok = lambda v, d: v if re.match(r"^#[0-9a-fA-F]{6}$", str(v)) else d
+    bg1, bg2 = ok(t.get("bg1"), "#060a18"), ok(t.get("bg2"), "#152448")
+    lum = lambda h: (0.299 * int(h[1:3], 16) + 0.587 * int(h[3:5], 16) + 0.114 * int(h[5:7], 16)) / 255
+    bar = "default" if (lum(bg1) + lum(bg2)) / 2 > 0.6 else "black-translucent"   # 浅色背景要黑字的状态栏
+    return BOARD_PHONE_HTML.replace("__BAR__", bar).replace("__BG1__", bg1).replace("__BG2__", bg2)
+
+
 _vt_last = {}
 
 
@@ -1568,9 +1607,18 @@ def _board_http(handler, method):
         return True
     try:
         if u.path == "/board" and method == "GET":
-            send(200, BOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            phone = _board_is_phone(handler.headers.get("User-Agent") or "", (q.get("v") or [""])[0])
+            send(200, (_board_phone_page() if phone else BOARD_HTML).encode("utf-8"), "text/html; charset=utf-8")
         elif u.path == "/board/rev" and method == "GET":
             js(200, {"ok": True, "rev": c.get("rev") or 0})
+        elif u.path == "/board/lite" and method == "GET":
+            if not _board_sem.acquire(blocking=False):
+                js(503, {"ok": False, "msg": "忙,稍后再取"})
+            else:
+                try:
+                    js(200, _board_lite())
+                finally:
+                    _board_sem.release()
         elif u.path == "/board/data" and method == "GET":
             # 同时最多 3 个在算,多的直接回「忙」,防止请求越堆越多把路由器内存吃光(6.5 以前就这么卡死过)
             if not _board_sem.acquire(blocking=False):
