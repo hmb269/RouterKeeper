@@ -681,7 +681,9 @@ AIR_HIST_DAYS = 3                   # 留 3 天(能查今天、昨天、前天)
 AIR_HIST_KEEP = AIR_HIST_DAYS * 1440 + 60
 AIR_HIST_SAVE = 600                 # 每 10 分钟写一次盘(少写 U 盘);重启最多丢 10 分钟
 _air = {"hist": None, "acc": {}, "acc_t0": 0, "state": {}, "saved": 0,
-        "last_ok": time.time(), "offline_sent": False, "events": [], "pushed": {}}
+        "last_ok": time.time(), "last_ok_m": time.monotonic(), "offline_sent": False, "events": [], "pushed": {}}
+# 计时一律用 time.monotonic():路由器没有电池时钟,开机那几秒系统时间是旧的,
+# 等联网对上时间会一下子跳十几个小时,用墙上时间算「断了多久」就会误报
 _air_lock = threading.RLock()
 
 
@@ -712,6 +714,9 @@ def _air_hist_add(d):
             return
         row = [now] + [round(sum(acc[k]) / len(acc[k]), 1) if acc.get(k) else None for k in AIR_KEYS]
         h = _air_hist()
+        if h and now < h[-1][0] - 60:                  # 系统时间比上一条还早(开机还没对时),这一分钟不记
+            _air["acc"], _air["acc_t0"] = {}, now
+            return
         h.append(row)
         cut = now - AIR_HIST_DAYS * 86400 - 3600
         if h[0][0] < cut or len(h) > AIR_HIST_KEEP:
@@ -841,7 +846,7 @@ def _air_loop():
                     d = dict(old, stale=True)    # 偶尔一次没取到,先显示上一次的
                 _board_cache["air"], _board_cache["air_at"] = d, time.time()
                 if d.get("online") and not d.get("stale"):
-                    _air["last_ok"] = time.time()
+                    _air["last_ok"], _air["last_ok_m"] = time.time(), time.monotonic()
                     _air_hist_add(d)
                     _air_rules_eval(d)
         except Exception as e:
@@ -1195,7 +1200,7 @@ def _air_alert(r, on, v):
         return
     k = r.get("metric") or "co2"
     rid = r.get("id")
-    now = time.time()
+    now = time.monotonic()
     last = _air["pushed"].get(rid) or {}
     if on:
         if now - (last.get("on") or 0) < AIR_ALERT_GAP:
@@ -1272,21 +1277,21 @@ def _air_daily_text(now=None):
 def _air_tick():
     p = _air_push_cfg()
     host = (_board_cfg().get("air_host") or "").strip()
-    now = time.time()
+    mono = time.monotonic()
     if not host:
-        _air["last_ok"] = now
+        _air["last_ok_m"] = mono
     # 断线提醒:连续 10 分钟取不到数
+    gone = mono - _air["last_ok_m"]
     if host and p["offline"]:
-        gone = now - _air["last_ok"]
         if gone >= AIR_OFFLINE_AFTER and not _air["offline_sent"]:
-            _air["offline_sent"] = _air["last_ok"]
+            _air["offline_sent"] = _air["last_ok_m"]
             _air_send("⚠️ 大金空气传感器断线了",
-                      f"\n已经 {int(gone // 60)} 分钟取不到数据\n👉 灯常亮：卡在启动了，拔电再插上\n👉 灯全黑：等 1 分钟再看看")
+                      f"\n已经 {_dur_cn(int(gone // 60))}取不到数据\n👉 灯常亮：卡在启动了，拔电再插上\n👉 灯全黑：等 1 分钟再看看")
         elif gone < 60 and _air["offline_sent"]:
-            mins = int((now - _air["offline_sent"]) / 60)
+            mins = int((mono - _air["offline_sent"]) / 60)
             _air["offline_sent"] = False
             _air_send("✅ 大金空气传感器连上了", f"\n断了大约 {_dur_cn(max(1, mins))}，数据已经恢复")
-    elif now - _air["last_ok"] < 60:
+    elif gone < 60:
         _air["offline_sent"] = False
     # 每日报告
     if p["daily"]:
