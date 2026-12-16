@@ -26,6 +26,7 @@ struct RouterMemView: View {
         var traceSince: Int?
         var trace: [[Val]]?
         var traceTotal: Int?
+        var restarting: Bool?
     }
 
     /// 后端发来的 [名字, 数字] 这种混合数组
@@ -45,6 +46,8 @@ struct RouterMemView: View {
     @State private var err: String?
     @State private var analyzing = false
     @State private var showThreads = false
+    @State private var note: String?
+    @State private var m0: Mem?
 
     private var points: [Pt] { (m?.hist ?? []).compactMap { $0.count >= 2 ? Pt(t: Date(timeIntervalSince1970: Double($0[0])), mb: $0[1]) : nil } }
 
@@ -138,6 +141,22 @@ struct RouterMemView: View {
                         Label(m.tracing == true ? "停止追踪" : "开始追踪内存分配", systemImage: m.tracing == true ? "stop.circle" : "record.circle")
                             .foregroundStyle(m.tracing == true ? Theme.down : Theme.accent)
                     }
+                    if m.tracing != true {
+                        Button {
+                            Task {
+                                await load(detail: false, trace: "boot")
+                                note = "路由管家正在重启，从启动那一刻就开始追踪。过 15 分钟再来点「看追踪结果」。"
+                                m0 = nil
+                                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                                await load(detail: false)
+                            }
+                        } label: {
+                            Label("重启服务，从启动开始追踪", systemImage: "arrow.clockwise.circle")
+                        }
+                    }
+                    if let note {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
                     if m.tracing == true {
                         row("已追踪", dur(m.traceSince ?? 0) + (m.traceTotal.map { " · 共 \($0 / 1024) MB" } ?? ""))
                         Button {
@@ -158,7 +177,7 @@ struct RouterMemView: View {
                 } header: {
                     Text("追踪内存分配（找漏洞用）")
                 } footer: {
-                    Text("上面的「分析」只看得到部分对象，文字和图片这类数据它看不见。追踪能精确到是哪一行代码占的内存。点开始后让它跑一两个小时，再点「看追踪结果」截图发给 Claude。追踪时路由管家会稍微多占点内存、慢一点，找到问题后点停止。")
+                    Text("上面的「分析」只看得到部分对象，文字和图片这类数据它看不见。追踪能精确到是哪一行代码占的内存。内存是刚启动那几分钟冲上去的，就用「重启服务，从启动开始追踪」，15 分钟后点「看追踪结果」截图发给 Claude。追踪时路由管家会稍微多占点内存、慢一点，找到问题后点停止。")
                 }
 
                 if let d = m.lastDump, !d.isEmpty {

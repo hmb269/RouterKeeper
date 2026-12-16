@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.6"
+VERSION = "11.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3426,6 +3426,33 @@ MEM_HIST = []                      # [(时间, MB)] 最近 12 小时,每 5 分�
 _mem_state = {"start": time.time(), "last_dump": ""}
 
 
+TRACE_BOOT_FLAG = os.path.join(BASE_DIR, "trace_boot")
+
+
+def _boot_trace():
+    """App 点了「重启并从启动开始追踪」:这次启动一开始就追踪内存分配"""
+    if os.path.exists(TRACE_BOOT_FLAG):
+        try:
+            os.remove(TRACE_BOOT_FLAG)
+            import tracemalloc
+            tracemalloc.start(1)
+            _mem_state["trace_at"] = time.time()
+            log("[内存] 从启动开始追踪内存分配")
+        except Exception as e:
+            log(f"[内存] 启动追踪失败: {e}")
+
+
+def _share_ssl_ctx():
+    """所有 urllib 的 HTTPS 请求共用一份证书上下文。默认每个请求都新建一份、把系统证书全部重新载入一遍,
+    OpenSSL 3 每份要好几 MB,并发一多内存就一下子冲上去,而且还回去也不一定还给系统"""
+    try:
+        import ssl
+        ctx = ssl.create_default_context()
+        ssl._create_default_https_context = lambda *a, **k: ctx
+    except Exception as e:
+        log(f"[内存] 共用 HTTPS 证书没设成: {e}")
+
+
 def _self_rss_mb():
     try:
         with open("/proc/self/status") as f:
@@ -3561,6 +3588,12 @@ def system_mem(data):
         tracemalloc.start(1)
         _mem_state["trace_at"] = now
         log("[内存] 开始追踪内存分配")
+    elif t == "boot":
+        with open(TRACE_BOOT_FLAG, "w") as f:
+            f.write("1")
+        log("[内存] App 要求重启并从启动开始追踪")
+        threading.Thread(target=_restart_self, daemon=True).start()
+        return {"rss": _self_rss_mb(), "limit": MEM_LIMIT_MB, "run": 0, "threads": 0, "hist": [], "restarting": True}
     elif t == "stop" and tracemalloc.is_tracing():
         tracemalloc.stop()
         _mem_state["trace_at"] = 0
@@ -3580,7 +3613,7 @@ def system_mem(data):
 
 
 def _mem_guard():
-    time.sleep(20)
+    time.sleep(5)
     dump_file = os.path.join(BASE_DIR, "mem_dump.txt")
     try:
         with open(dump_file, encoding="utf-8") as f:
@@ -3592,10 +3625,10 @@ def _mem_guard():
         try:
             mb = _self_rss_mb()
             now = time.time()
-            if now - last >= 300:
+            if now - last >= (30 if now - _mem_state["start"] < 1200 else 300):    # 启动后 20 分钟内 30 秒记一次
                 last = now
                 MEM_HIST.append((now, mb))
-                del MEM_HIST[:-144]
+                del MEM_HIST[:-200]
                 log(f"[内存] 路由管家 {mb} MB,线程 {threading.active_count()}")
             if mb >= MEM_LIMIT_MB and now - _mem_state["start"] > 1200:     # 刚启动 20 分钟内不动,免得反复重启
                 top = _mem_top_types(12)
@@ -9977,6 +10010,8 @@ def start(g):
         return
     _started = True
     _g = g
+    _boot_trace()
+    _share_ssl_ctx()
     threading.Thread(target=_attach_loop, daemon=True).start()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_cloud_loop, daemon=True).start()
