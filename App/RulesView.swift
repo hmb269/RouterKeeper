@@ -218,12 +218,10 @@ struct NextRun {
           for t in r.times {
             let hm = t.split(separator: ":").compactMap { Int($0) }
             guard hm.count == 2 else { continue }
-            for offset in 0..<8 {
+            for offset in 0..<(r.dates.isEmpty ? 8 : 400) {
                 guard let day = cal.date(byAdding: .day, value: offset, to: now),
                       let at = cal.date(bySettingHour: hm[0], minute: hm[1], second: 0, of: day) else { continue }
-                let wd = cal.component(.weekday, from: at)          // 1=周日
-                let mine = wd == 1 ? 7 : wd - 1
-                if at > now && r.days.contains(mine) {
+                if at > now && r.runs(on: at) {
                     if best == nil || at < best!.date { best = NextRun(rule: r, date: at) }
                     break
                 }
@@ -243,6 +241,10 @@ struct NextRun {
         let cal = Calendar.current
         if cal.isDateInToday(date) { return "今天" }
         if cal.isDateInTomorrow(date) { return "明天" }
+        if !rule.dates.isEmpty || date.timeIntervalSinceNow > 6 * 86400 {
+            let c = cal.dateComponents([.month, .day], from: date)
+            return "\(c.month ?? 0)月\(c.day ?? 0)日"
+        }
         let wd = cal.component(.weekday, from: date)
         return "周" + Weekday.names[(wd == 1 ? 7 : wd - 1) - 1]
     }
@@ -377,7 +379,21 @@ struct RuleCard: View {
                         .lineLimit(2)
                         .minimumScaleFactor(0.6)
                         .foregroundStyle(rule.enabled ? Color.primary : Color.secondary)
-                    WeekDots(days: rule.days, on: rule.enabled)
+                    if rule.dates.isEmpty {
+                        WeekDots(days: rule.days, on: rule.enabled)
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "calendar")
+                            Text(rule.datesText).lineLimit(2)
+                            if rule.datesAllPast {
+                                Text("已过期").font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.gray.opacity(0.3), in: Capsule())
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(rule.enabled && !rule.datesAllPast ? Theme.accent : Color.secondary)
+                    }
                   }
                 }
                 Spacer()
@@ -524,6 +540,8 @@ struct RuleEditor: View {
     @State private var editingStepIndex: Int?
 
     @State private var times: [Date] = []
+    @State private var byDate = false
+    @State private var dateSel: Set<DateComponents> = []
     @State private var saving = false
     @State private var error: String?
 
@@ -575,18 +593,31 @@ struct RuleEditor: View {
                             Label("再加一个时间", systemImage: "plus.circle.fill")
                         }
                     }
-                    Picker("重复", selection: Binding(get: { preset }, set: { applyPreset($0) })) {
+                    Picker("重复", selection: Binding(get: { byDate ? "dates" : preset },
+                                                       set: { v in withAnimation { if v == "dates" { byDate = true } else { byDate = false; applyPreset(v) } } })) {
                         Text("每天").tag("all")
                         Text("工作日").tag("work")
                         Text("周末").tag("weekend")
                         Text("自定义").tag("custom")
+                        Text("指定日期").tag("dates")
                     }
                     .pickerStyle(.segmented)
-                    WeekdayChips(days: $rule.days)
+                    if byDate {
+                        MultiDatePicker("选日期", selection: $dateSel, in: Calendar.current.startOfDay(for: Date())...)
+                            .environment(\.locale, Locale(identifier: "zh_CN"))
+                        if !dateSel.isEmpty {
+                            Text("已选：" + pickedText)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        WeekdayChips(days: $rule.days)
+                    }
                 } header: {
                     Text("什么时候")
                 } footer: {
-                    if times.count > 1 {
+                    if byDate {
+                        Text("只在选中的那几天执行，每天按上面的时间点各执行一次。比如选 25、26、27 号，时间 08:00 和 16:00，一共发 6 次。日子都过了以后这条规则就不会再执行。")
+                    } else if times.count > 1 {
                         Text("每个时间点都会执行一次。")
                     }
                 }
@@ -775,7 +806,15 @@ struct RuleEditor: View {
                     }
                 }
             }
-            .onAppear { if times.isEmpty { times = (rule.times.isEmpty ? ["06:30"] : rule.times).map(dateFrom) } }
+            .onAppear {
+                if times.isEmpty { times = (rule.times.isEmpty ? ["06:30"] : rule.times).map(dateFrom) }
+                if !rule.dates.isEmpty && dateSel.isEmpty {
+                    byDate = true
+                    dateSel = Set(rule.dates.compactMap { Rule.dayFmt.date(from: $0) }.map {
+                        Calendar.current.dateComponents([.calendar, .era, .year, .month, .day], from: $0)
+                    })
+                }
+            }
             .task {
                 // 打开时渠道 / 任务还没读到（比如路由器刚重启），自己再读一次
                 if presence == nil { presence = try? await api.get("presence.state", as: PresenceState.self, timeout: 15) }
@@ -831,6 +870,17 @@ struct RuleEditor: View {
         channels.filter { $0.id.hasPrefix("wecom:") }.map { String($0.id.dropFirst(6)) }
     }
 
+    /// 选中的日期，排好序的 yyyy-MM-dd
+    private var pickedDates: [String] {
+        dateSel.compactMap { Calendar.current.date(from: $0) }.map { Rule.dayFmt.string(from: $0) }.sorted()
+    }
+
+    private var pickedText: String {
+        var r = Rule()
+        r.dates = pickedDates
+        return r.datesText
+    }
+
     private func applyPreset(_ p: String) {
         if let d = WeekdayChips.days(for: p) { rule.days = d }
     }
@@ -855,12 +905,24 @@ struct RuleEditor: View {
             }
             rule.times = Array(Set(hms)).sorted()
             rule.time = rule.times.first ?? "06:30"
+            if byDate {
+                rule.dates = pickedDates
+                if rule.dates.isEmpty { self.error = "选至少一个日期"; return }
+                rule.days = [1, 2, 3, 4, 5, 6, 7]
+            } else {
+                rule.dates = []
+            }
         }
         saving = true
         defer { saving = false }
         do {
             let saved = try await api.get("rules.save", ["rule": RouterAPI.object(rule)], as: RuleResp.self).rule
             onSaved(saved)
+            if !rule.dates.isEmpty && saved.dates.isEmpty {
+                rule = saved
+                self.error = "路由器端版本太旧，不认「指定日期」，现在会按星期每天执行！先连家里 Wi-Fi 打开 App 让路由器自动更新（或「设置 → 路由器端」点更新），再回来保存一次。"
+                return
+            }
             if saved.times.count < rule.times.count {
                 // 老版本路由器端只认一个时间
                 rule = saved

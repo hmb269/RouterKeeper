@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.2"
+VERSION = "12.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -500,6 +500,10 @@ def _clean_rule(r):
         raise ApiError("名字不能为空")
     trigger = "event" if r.get("trigger") == "event" else "time"
     days = sorted({int(d) for d in (r.get("days") or []) if str(d).isdigit() and 1 <= int(d) <= 7})
+    # 指定日期(比如 12-25、12-26、12-27 三天):只在这几天执行,星期不管
+    dates = sorted({str(d) for d in (r.get("dates") or []) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))})[:60]
+    if dates:
+        days = [1, 2, 3, 4, 5, 6, 7]
     if not days:
         raise ApiError("至少选一天")
     times = []
@@ -547,6 +551,7 @@ def _clean_rule(r):
         "time": times[0] if times else "",          # 老版本 App 只认这一个
         "times": times,
         "days": days,
+        "dates": dates if trigger == "time" else [],
         "event": event,
         "conds": conds,
         "win_from": win_from if win_from and win_to else "",
@@ -735,6 +740,8 @@ def _due_rules(now):
             continue
         if now.isoweekday() not in r.get("days", []):
             continue
+        if r.get("dates") and f"{now:%Y-%m-%d}" not in r["dates"]:
+            continue                      # 指定日期的规则:今天不是那几天
         if _fired.get(r.get("id")) == key or str(r.get("last_run", "")).startswith(key):
             continue                      # 这一分钟已经跑过(服务重启也不会重复)
         _fired[r["id"]] = key
@@ -1231,6 +1238,10 @@ def _cloud_payload(c):
         x = {k: r.get(k) for k in ("id", "name", "enabled", "time", "days", "action", "title",
                                    "content", "task", "channels", "cloud", "cloud_delay")}
         x["times"] = rule_times(r)
+        if r.get("dates"):
+            x["dates"] = r["dates"]
+            if not _ver_ge(_cloud_state.get("worker_ver") or "", "1.3"):
+                x["cloud"] = False        # 老 Worker 不认日期,会每天都发:先不让它兜底
         rules.append(x)
     return {
         "rules": rules,
@@ -1248,7 +1259,13 @@ def cloud_sync(c=None):
     if not _cloud_on(c):
         return False
     try:
-        _cloud_req("/sync", _cloud_payload(c), c)
+        j = _cloud_req("/sync", _cloud_payload(c), c)
+        wv = str(j.get("version") or "")
+        if wv and wv != _cloud_state.get("worker_ver"):
+            first = not _cloud_state.get("worker_ver")
+            _cloud_state["worker_ver"] = wv
+            if first and _ver_ge(wv, "1.3") and any(r.get("dates") for r in _rules()):
+                threading.Timer(3, cloud_sync).start()      # 知道 Worker 认日期了,带上日期规则再同步一次
         _cloud_state.update(dirty=False, last_sync=f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                             last_sync_ok=True, last_error="")
         return True
@@ -1399,7 +1416,14 @@ def cloud_test(data):
     return {"msg": f"连接正常(Worker v{p.get('version')}),{'规则已同步' if ok else '但同步失败:' + _cloud_state['last_error']}"}
 
 
-WORKER_LATEST = "1.1"      # 仓库里 cloud/worker.js 的版本
+WORKER_LATEST = "1.3"      # 仓库里 cloud/worker.js 的版本
+
+
+def _ver_ge(a, b):
+    try:
+        return tuple(int(x) for x in str(a).split(".")) >= tuple(int(x) for x in str(b).split("."))
+    except Exception:
+        return False
 
 
 def cloud_status(data):
