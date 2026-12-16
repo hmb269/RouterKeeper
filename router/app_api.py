@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.3"
+VERSION = "11.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3494,8 +3494,64 @@ def _mem_report(detail=False):
     return "\n".join(lines) + "\n"
 
 
+def _proc_mem():
+    """路由器整机内存 + 占内存最多的几个进程(真实占用 RSS)"""
+    info = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0]) // 1024
+    except Exception:
+        pass
+    procs = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                st = f.read()
+            name = re.search(r"^Name:\s*(.+)$", st, re.M).group(1)
+            m = re.search(r"^VmRSS:\s*(\d+)", st, re.M)
+            if not m:
+                continue
+            mb = int(m.group(1)) // 1024
+            if mb >= 2:
+                if name.startswith("python"):
+                    try:
+                        with open(f"/proc/{pid}/cmdline", "rb") as f:
+                            cmd = f.read().split(b"\0")
+                        name = os.path.basename((cmd[-2] if cmd[-1] == b"" else cmd[-1]).decode() or name)
+                    except Exception:
+                        pass
+                procs.append([name, mb])
+        except Exception:
+            continue
+    procs.sort(key=lambda x: -x[1])
+    up = 0
+    try:
+        with open("/proc/uptime") as f:
+            up = int(float(f.read().split()[0]))
+    except Exception:
+        pass
+    return {"total": info.get("MemTotal", 0), "avail": info.get("MemAvailable", 0), "procs": procs[:10], "uptime": up}
+
+
+def system_mem(data):
+    """App「内存与运行状态」页"""
+    now = time.time()
+    out = {"rss": _rss_mb(), "limit": MEM_LIMIT_MB, "run": int(now - _mem_state["start"]),
+           "threads": threading.active_count(), "thread_names": sorted(t.name for t in threading.enumerate()),
+           "hist": [[int(t), m] for t, m in MEM_HIST], "last_dump": _mem_state["last_dump"],
+           "router": _proc_mem()}
+    if data.get("detail"):
+        out["top"] = [[t, c] for t, c in _mem_top_types(20)]
+        out["big"] = [[sz, d] for sz, d in _mem_big_containers(12)]
+    return out
+
+
 def _mem_guard():
-    time.sleep(60)
+    time.sleep(20)
     dump_file = os.path.join(BASE_DIR, "mem_dump.txt")
     try:
         with open(dump_file, encoding="utf-8") as f:
@@ -9636,6 +9692,7 @@ ACTIONS = {
     "scripts.stop": scripts_stop,
     "system.update": system_update,
     "system.restart": system_restart,
+    "system.mem": system_mem,
     "proxy.status": proxy_status,
     "cooker.status": cooker_status,
     "speaker.status": speaker_status,

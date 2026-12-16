@@ -1,0 +1,240 @@
+import SwiftUI
+import Charts
+
+/// 路由器「内存与运行状态」：路由管家自己的内存曲线、整机内存、占内存最多的程序、超限自动重启的记录
+struct RouterMemView: View {
+    @EnvironmentObject var api: RouterAPI
+
+    struct Mem: Decodable {
+        struct Router: Decodable {
+            var total: Int
+            var avail: Int
+            var procs: [[Val]]
+            var uptime: Int
+        }
+        var rss: Int
+        var limit: Int
+        var run: Int
+        var threads: Int
+        var threadNames: [String]?
+        var hist: [[Int]]
+        var lastDump: String?
+        var router: Router?
+        var top: [[Val]]?
+        var big: [[Val]]?
+    }
+
+    /// 后端发来的 [名字, 数字] 这种混合数组
+    enum Val: Decodable {
+        case s(String), i(Int)
+        init(from d: Decoder) throws {
+            let c = try d.singleValueContainer()
+            if let i = try? c.decode(Int.self) { self = .i(i) } else { self = .s((try? c.decode(String.self)) ?? "") }
+        }
+        var str: String { if case .s(let v) = self { return v }; if case .i(let v) = self { return "\(v)" }; return "" }
+        var int: Int { if case .i(let v) = self { return v }; return 0 }
+    }
+
+    struct Pt: Identifiable { let t: Date; let mb: Int; var id: Date { t } }
+
+    @State private var m: Mem?
+    @State private var err: String?
+    @State private var analyzing = false
+    @State private var showThreads = false
+
+    private var points: [Pt] { (m?.hist ?? []).compactMap { $0.count >= 2 ? Pt(t: Date(timeIntervalSince1970: Double($0[0])), mb: $0[1]) : nil } }
+
+    var body: some View {
+        Form {
+            if let err {
+                Section { Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            }
+            if let m {
+                Section {
+                    gauge(title: "路由管家", used: m.rss, max: m.limit, unit: "MB", note: "上限 \(m.limit) MB")
+                    if let r = m.router, r.total > 0 {
+                        gauge(title: "整个路由器", used: r.total - r.avail, max: r.total, unit: "MB", note: "还剩 \(r.avail) MB")
+                    }
+                    row("路由管家已运行", dur(m.run))
+                    if let r = m.router { row("路由器已开机", dur(r.uptime)) }
+                    Button {
+                        showThreads.toggle()
+                    } label: {
+                        HStack {
+                            Text("线程").foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(m.threads) 个").foregroundStyle(.secondary).monospacedDigit()
+                            Image(systemName: showThreads ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if showThreads, let names = m.threadNames {
+                        Text(names.joined(separator: "\n")).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("现在")
+                } footer: {
+                    Text("路由管家超过上限时，会先记下是什么占的内存，再只重启它自己，不会拖垮整个路由器，同时推送提醒。")
+                }
+
+                Section {
+                    if points.count < 2 {
+                        Text("每 5 分钟记一个点，过一会儿再来看。").foregroundStyle(.secondary).font(.callout)
+                    } else {
+                        chart(m).frame(height: 200).padding(.vertical, 6)
+                    }
+                } header: {
+                    Text("路由管家内存（最近 12 小时）")
+                } footer: {
+                    Text("服务重启后曲线从头开始。一直往上走、不回落，就说明有东西在漏内存。")
+                }
+
+                if let procs = m.router?.procs, !procs.isEmpty {
+                    Section("占内存最多的程序") {
+                        ForEach(Array(procs.enumerated()), id: \.offset) { _, p in
+                            row(p.first?.str ?? "", "\(p.count > 1 ? p[1].int : 0) MB")
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await load(detail: true) }
+                    } label: {
+                        HStack {
+                            Label("分析路由管家里是什么占的内存", systemImage: "magnifyingglass")
+                            Spacer()
+                            if analyzing { ProgressView() }
+                        }
+                    }
+                    .disabled(analyzing)
+                    if let top = m.top {
+                        ForEach(Array(top.enumerated()), id: \.offset) { _, t in
+                            row(t.first?.str ?? "", "\(t.count > 1 ? t[1].int : 0)", mono: true)
+                        }
+                    }
+                    if let big = m.big, !big.isEmpty {
+                        Text("最大的容器").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(Array(big.enumerated()), id: \.offset) { _, b in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(b.first?.int ?? 0)").font(.callout.monospacedDigit().weight(.semibold))
+                                Text(b.count > 1 ? b[1].str : "").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("内存明细")
+                } footer: {
+                    Text("要算几秒。内存涨高了以后点一下，截图发给 Claude 就能看出是哪个功能在漏。")
+                }
+
+                if let d = m.lastDump, !d.isEmpty {
+                    Section("上一次超限自动重启前的记录") {
+                        Text(d).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+            } else if err == nil {
+                Section { HStack { Spacer(); ProgressView(); Spacer() } }
+            }
+        }
+        .navigationTitle("内存与运行状态")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await load(detail: false)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                await load(detail: false)
+            }
+        }
+        .refreshable { await load(detail: false) }
+    }
+
+    // MARK: 小部件
+
+    private func gauge(title: String, used: Int, max: Int, unit: String, note: String) -> some View {
+        let frac = max > 0 ? min(1, Double(used) / Double(max)) : 0
+        let color: Color = frac < 0.7 ? Theme.up : frac < 0.9 ? .orange : Theme.down
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                Spacer()
+                Text("\(used)").font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(color)
+                Text(unit).font(.caption).foregroundStyle(.secondary)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.15))
+                    Capsule().fill(color.gradient).frame(width: max > 0 ? g.size.width * frac : 0)
+                }
+            }
+            .frame(height: 8)
+            Text(note).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func row(_ k: String, _ v: String, mono: Bool = false) -> some View {
+        HStack {
+            Text(k).font(mono ? .callout.monospaced() : .body).lineLimit(1)
+            Spacer()
+            Text(v).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+
+    private func chart(_ m: Mem) -> some View {
+        let hi = Swift.max(m.limit + 20, (points.map(\.mb).max() ?? 0) + 10)
+        return Chart {
+            ForEach(points) { p in
+                AreaMark(x: .value("时间", p.t), y: .value("MB", p.mb))
+                    .foregroundStyle(LinearGradient(colors: [Theme.accent.opacity(0.35), Theme.accent.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("时间", p.t), y: .value("MB", p.mb))
+                    .foregroundStyle(Theme.accent)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+            }
+            RuleMark(y: .value("上限", m.limit))
+                .foregroundStyle(Theme.down.opacity(0.8))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .annotation(position: .top, alignment: .leading) {
+                    Text("上限 \(m.limit)").font(.caption2).foregroundStyle(Theme.down)
+                }
+        }
+        .chartYScale(domain: 0...hi)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { v in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let d = v.as(Date.self) { Text(Self.hm.string(from: d)) }
+                }
+            }
+        }
+    }
+
+    private static let hm: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private func dur(_ s: Int) -> String {
+        let m = s / 60
+        if m < 60 { return "\(m) 分钟" }
+        if m < 1440 { return "\(m / 60) 小时 \(m % 60) 分钟" }
+        return "\(m / 1440) 天 \(m % 1440 / 60) 小时"
+    }
+
+    private func load(detail: Bool) async {
+        if detail { analyzing = true }
+        defer { if detail { analyzing = false } }
+        do {
+            var r = try await api.get("system.mem", ["detail": detail], as: Mem.self, timeout: detail ? 40 : 15)
+            if !detail, let old = m {           // 自动刷新时保留之前算好的明细
+                r.top = r.top ?? old.top
+                r.big = r.big ?? old.big
+            }
+            m = r
+            err = nil
+        } catch {
+            if m == nil || detail { err = error.localizedDescription }
+        }
+    }
+}

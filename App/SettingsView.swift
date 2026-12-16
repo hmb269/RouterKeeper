@@ -401,6 +401,23 @@ struct RouterUpdateCard: View {
                     .padding(.vertical, 10)
             }
             RowDivider()
+            NavigationLink {
+                RouterMemView()
+            } label: {
+                HStack {
+                    Label("内存与运行状态", systemImage: "memorychip")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .disabled(!api.isConnected)
+            RowDivider()
             Button {
                 confirmRestart = true
             } label: {
