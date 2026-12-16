@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">路由管家</string>
+    <string name="widget_desc">谁在家、电饭锅、小爱音箱，点一下刷新</string>
 </resources>

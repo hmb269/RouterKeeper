@@ -148,6 +148,9 @@ object Router {
     lateinit var clientId: String
         private set
 
+    /** App 在前台（小组件后台刷新完要不要断开看这个） */
+    @Volatile var foreground = false
+
     @Volatile private var client: MqttAsyncClient? = null
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
 

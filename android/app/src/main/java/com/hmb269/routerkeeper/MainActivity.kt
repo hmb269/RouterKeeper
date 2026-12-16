@@ -45,11 +45,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Router.foreground = true
         if (Router.isConfigured) Router.connect()
     }
 
     override fun onStop() {
         super.onStop()
+        Router.foreground = false
         Router.disconnect()          // 退到后台就断开，省电
     }
 }
@@ -77,6 +79,10 @@ sealed class Page {
     object Cloud : Page()
     object Proxy : Page()
     object Mem : Page()
+    object Board : Page()
+    object Air : Page()
+    object CamHealth : Page()
+    object Backup : Page()
 }
 
 class Nav(private val stack: MutableList<Page>) {
@@ -144,6 +150,10 @@ fun App() {
                     Page.Cloud -> CloudScreen()
                     Page.Proxy -> ProxyScreen()
                     Page.Mem -> MemScreen()
+                    Page.Board -> BoardScreen()
+                    Page.Air -> AirScreen()
+                    Page.CamHealth -> CamHealthScreen()
+                    Page.Backup -> BackupScreen()
                 }
             }
         }

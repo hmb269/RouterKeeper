@@ -98,6 +98,14 @@ fun SettingsScreen() {
 
         val nav = LocalNav.current
         Section("更多") {
+            NavRow("家庭看板", "iPad / 手机看板的地址、主题、内容") { nav.push(Page.Board) }
+            RowDivider()
+            NavRow("空气", "读数、历史曲线、超标规则、推送") { nav.push(Page.Air) }
+            RowDivider()
+            NavRow("摄像头体检", "家庭 App 里的摄像头能不能看") { nav.push(Page.CamHealth) }
+            RowDivider()
+            NavRow("备份", "导出 / 恢复全部设置") { nav.push(Page.Backup) }
+            RowDivider()
             NavRow("小米账号", "小爱、厨房传感器、米家门窗都要用") { nav.push(Page.MiAccount) }
             RowDivider()
             NavRow("云端兜底", "路由器掉线时由云端补发、提醒") { nav.push(Page.Cloud) }
@@ -115,7 +123,7 @@ fun SettingsScreen() {
             RowDivider()
             LabelRow("本机 ID", sub = Router.clientId)
         }
-        Text("安卓版分批做：看板、空气、摄像头、备份、桌面小组件等陆续加上。", fontSize = 12.sp, color = RK.dim,
+        Text("桌面小组件：长按桌面空白处 → 小组件 → 找「路由管家」拖到桌面，点一下刷新。", fontSize = 12.sp, color = RK.dim,
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
         Gap(40)
     }
