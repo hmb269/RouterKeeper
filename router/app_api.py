@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.4"
+VERSION = "11.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3426,7 +3426,7 @@ MEM_HIST = []                      # [(时间, MB)] 最近 12 小时,每 5 分�
 _mem_state = {"start": time.time(), "last_dump": ""}
 
 
-def _rss_mb():
+def _self_rss_mb():
     try:
         with open("/proc/self/status") as f:
             for line in f:
@@ -3478,7 +3478,7 @@ def _mem_big_containers(n=8):
 
 def _mem_report(detail=False):
     now = time.time()
-    lines = [f"路由管家 {VERSION}  现在 {_rss_mb()} MB  已运行 {int((now - _mem_state['start']) // 60)} 分钟  "
+    lines = [f"路由管家 {VERSION}  现在 {_self_rss_mb()} MB  已运行 {int((now - _mem_state['start']) // 60)} 分钟  "
              f"线程 {threading.active_count()}  上限 {MEM_LIMIT_MB} MB", ""]
     lines.append("最近内存(每 5 分钟):")
     for t, mb in MEM_HIST[-36:]:
@@ -3540,7 +3540,7 @@ def _proc_mem():
 def system_mem(data):
     """App「内存与运行状态」页"""
     now = time.time()
-    out = {"rss": _rss_mb(), "limit": MEM_LIMIT_MB, "run": int(now - _mem_state["start"]),
+    out = {"rss": _self_rss_mb(), "limit": MEM_LIMIT_MB, "run": int(now - _mem_state["start"]),
            "threads": threading.active_count(), "thread_names": sorted(t.name for t in threading.enumerate()),
            "hist": [[int(t), m] for t, m in MEM_HIST], "last_dump": _mem_state["last_dump"],
            "router": _proc_mem()}
@@ -3561,7 +3561,7 @@ def _mem_guard():
     last = 0
     while True:
         try:
-            mb = _rss_mb()
+            mb = _self_rss_mb()
             now = time.time()
             if now - last >= 300:
                 last = now
