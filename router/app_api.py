@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.8"
+VERSION = "11.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3647,7 +3647,7 @@ def _trace_top(n=15):
     import tracemalloc
     if not tracemalloc.is_tracing():
         return []
-    snap = tracemalloc.take_snapshot().filter_traces((tracemalloc.Filter(False, tracemalloc.__file__),))
+    snap = tracemalloc.take_snapshot()      # 不再 filter_traces:那会把几十万条记录再复制一份,路由器上又慢又占内存
     out = []
     for st in snap.statistics("lineno")[:n]:
         fr = st.traceback[0]
@@ -3655,6 +3655,29 @@ def _trace_top(n=15):
         short = os.path.basename(fn) if "site-packages" not in fn else fn.split("site-packages/")[-1]
         out.append([f"{short}:{fr.lineno}", st.size // 1024, st.count])
     return out
+
+
+def _trace_bg():
+    """追踪结果在后台算:从启动就追踪的话记录有几十万条,路由器上要算几十秒,不能卡着 App 的请求"""
+    if _mem_state.get("trace_busy"):
+        return
+    _mem_state["trace_busy"] = True
+    _mem_state.pop("trace_err", None)
+
+    def run():
+        t0 = time.time()
+        try:
+            res = _trace_top(15)
+            _mem_state["trace_res"] = res
+            _mem_state["trace_res_at"] = time.time()
+            _mem_state["trace_secs"] = int(time.time() - t0)
+            log(f"[内存] 追踪结果算好了,用了 {int(time.time() - t0)} 秒:" + ";".join(f"{w} {kb}KB" for w, kb, _ in res[:5]))
+        except Exception as e:
+            _mem_state["trace_err"] = str(e)
+            log(f"[内存] 算追踪结果出错: {e}")
+        finally:
+            _mem_state["trace_busy"] = False
+    threading.Thread(target=run, daemon=True, name="trace-calc").start()
 
 
 def system_mem(data):
@@ -3666,6 +3689,7 @@ def system_mem(data):
         tracemalloc.start(1)
         _mem_state["trace_at"] = now
         log("[内存] 开始追踪内存分配")
+        _mem_state.pop("trace_res", None)
     elif t == "boot":
         with open(TRACE_BOOT_FLAG, "w") as f:
             f.write("1")
@@ -3681,9 +3705,17 @@ def system_mem(data):
            "hist": [[int(t), m] for t, m in MEM_HIST], "last_dump": _mem_state["last_dump"],
            "router": _proc_mem(), "tracing": tracemalloc.is_tracing(),
            "trace_since": int(now - _mem_state["trace_at"]) if tracemalloc.is_tracing() and _mem_state.get("trace_at") else 0}
-    if tracemalloc.is_tracing() and (data.get("detail") or t):
-        out["trace"] = _trace_top(15)
+    if tracemalloc.is_tracing():
         out["trace_total"] = tracemalloc.get_traced_memory()[0] // 1024
+        if t == "show" or data.get("detail"):
+            _trace_bg()
+    if _mem_state.get("trace_res") is not None:
+        out["trace"] = _mem_state["trace_res"]
+        out["trace_age"] = int(now - _mem_state.get("trace_res_at", now))
+        out["trace_secs"] = _mem_state.get("trace_secs", 0)
+    out["trace_busy"] = bool(_mem_state.get("trace_busy"))
+    if _mem_state.get("trace_err"):
+        out["trace_err"] = _mem_state["trace_err"]
     if data.get("detail"):
         out["top"] = [[t, c] for t, c in _mem_top_types(20)]
         out["big"] = [[sz, d] for sz, d in _mem_big_containers(12)]

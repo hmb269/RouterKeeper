@@ -26,6 +26,10 @@ struct RouterMemView: View {
         var traceSince: Int?
         var trace: [[Val]]?
         var traceTotal: Int?
+        var traceAge: Int?
+        var traceSecs: Int?
+        var traceBusy: Bool?
+        var traceErr: String?
         var restarting: Bool?
     }
 
@@ -48,6 +52,8 @@ struct RouterMemView: View {
     @State private var showThreads = false
     @State private var note: String?
     @State private var m0: Mem?
+    @State private var traceWaiting = false
+    @State private var traceMsg: String?
 
     private var points: [Pt] { (m?.hist ?? []).compactMap { $0.count >= 2 ? Pt(t: Date(timeIntervalSince1970: Double($0[0])), mb: $0[1]) : nil } }
 
@@ -160,11 +166,23 @@ struct RouterMemView: View {
                     if m.tracing == true {
                         row("已追踪", dur(m.traceSince ?? 0) + (m.traceTotal.map { " · 共 \($0 / 1024) MB" } ?? ""))
                         Button {
-                            Task { await load(detail: false, trace: "show") }
+                            Task { await showTrace() }
                         } label: {
-                            Label("看追踪结果", systemImage: "list.number")
+                            HStack {
+                                Label(traceWaiting ? "正在算追踪结果…" : "看追踪结果", systemImage: "list.number")
+                                if traceWaiting { Spacer(); ProgressView() }
+                            }
                         }
-                        if let tr = m.trace {
+                        .disabled(traceWaiting)
+                    }
+                    if let traceMsg {
+                        Text(traceMsg).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let tr = m.trace, !tr.isEmpty {
+                        if let age = m.traceAge {
+                            Text("下面是 \(dur(age)) 前算的结果" + (m.traceSecs.map { "（算了 \($0) 秒）" } ?? ""))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                             ForEach(Array(tr.enumerated()), id: \.offset) { _, t in
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(t.first?.str ?? "").font(.caption.monospaced()).lineLimit(2)
@@ -172,7 +190,6 @@ struct RouterMemView: View {
                                     Text(kb(t.count > 1 ? t[1].int : 0)).font(.callout.monospacedDigit().weight(.semibold))
                                 }
                             }
-                        }
                     }
                 } header: {
                     Text("追踪内存分配（找漏洞用）")
@@ -277,6 +294,34 @@ struct RouterMemView: View {
 
     private func kb(_ k: Int) -> String {
         k >= 1024 ? String(format: "%.1f MB", Double(k) / 1024) : "\(k) KB"
+    }
+
+    /// 让路由器在后台算追踪结果，每 3 秒问一次，最多等 3 分钟
+    private func showTrace() async {
+        traceWaiting = true
+        traceMsg = "路由器正在算，记录多的话要几十秒，别退出这个页面。"
+        defer { traceWaiting = false }
+        do {
+            var r = try await api.get("system.mem", ["trace": "show"], as: Mem.self, timeout: 20)
+            m = r
+            for _ in 0..<60 {
+                if r.traceBusy != true { break }
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                r = try await api.get("system.mem", [:] as [String: Any], as: Mem.self, timeout: 20)
+                m = r
+            }
+            if let e = r.traceErr {
+                traceMsg = "算的时候出错了：\(e)"
+            } else if r.traceBusy == true {
+                traceMsg = "3 分钟还没算完，过一会儿再点一次。"
+            } else if (r.trace ?? []).isEmpty {
+                traceMsg = "没拿到结果，再点一次试试。"
+            } else {
+                traceMsg = nil
+            }
+        } catch {
+            traceMsg = "连不上路由器：\(error.localizedDescription)"
+        }
     }
 
     private func load(detail: Bool, trace: String? = nil) async {
