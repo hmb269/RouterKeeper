@@ -1,0 +1,76 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [air-widgets, main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      # 签名要每次一样，升级才能直接覆盖安装：优先用仓库 Secrets 里的 keystore，没配就用缓存里的
+      - name: keystore 缓存
+        uses: actions/cache@v4
+        with:
+          path: ~/.rk-keystore
+          key: rk-android-keystore-v1
+
+      - name: 准备 keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p ~/.rk-keystore
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > ~/.rk-keystore/secret.jks
+            echo "RK_KEYSTORE=$HOME/.rk-keystore/secret.jks" >> "$GITHUB_ENV"
+            echo "RK_KEYSTORE_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
+            echo "用 Secrets 里的 keystore"
+          else
+            if [ ! -f ~/.rk-keystore/rk.jks ]; then
+              keytool -genkeypair -keystore ~/.rk-keystore/rk.jks -storetype PKCS12 -alias rk -keyalg RSA -keysize 2048 \
+                -validity 36500 -storepass rkandroid -keypass rkandroid -dname "CN=RouterKeeper, O=hmb269, C=CN"
+              echo "新建了 keystore（之后从缓存取）"
+            fi
+            echo "RK_KEYSTORE=$HOME/.rk-keystore/rk.jks" >> "$GITHUB_ENV"
+            echo "RK_KEYSTORE_PASSWORD=rkandroid" >> "$GITHUB_ENV"
+          fi
+
+      - name: 带上路由器端程序
+        run: |
+          mkdir -p android/app/src/main/assets
+          cp router/app_api.py android/app/src/main/assets/app_api.py
+
+      - name: 编译
+        working-directory: android
+        env:
+          RK_VERSION_CODE: ${{ github.run_number }}
+          RK_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: 改名
+        run: cp android/app/build/outputs/apk/release/app-release.apk "RouterKeeper-android-1.0.${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterKeeper-android-1.0.${{ github.run_number }}
+          path: RouterKeeper-android-*.apk
+          retention-days: 30

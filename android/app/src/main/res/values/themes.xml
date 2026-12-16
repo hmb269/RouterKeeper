@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.RouterKeeper" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF120F1F</item>
+        <item name="android:statusBarColor">#FF120F1F</item>
+        <item name="android:navigationBarColor">#FF1A1629</item>
+    </style>
+</resources>

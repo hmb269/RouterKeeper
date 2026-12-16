@@ -1,0 +1,148 @@
+package com.hmb269.routerkeeper
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.mutableIntStateOf
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Router.init(this)
+        enableEdgeToEdge()
+        setContent { RKTheme { App() } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Router.isConfigured) Router.connect()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Router.disconnect()          // 退到后台就断开，省电
+    }
+}
+
+/** 二级页面 */
+sealed class Page {
+    data class TaskDetail(val task: TaskItem) : Page()
+    object Log : Page()
+    data class EditRule(val rule: Rule) : Page()
+    data class EditChannel(val channel: Channel) : Page()
+}
+
+class Nav(private val stack: MutableList<Page>) {
+    fun push(p: Page) { stack.add(p) }
+    fun pop() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+}
+
+val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
+
+@Composable
+fun App() {
+    val stack = remember { mutableStateListOf<Page>() }
+    val nav = remember { Nav(stack) }
+    var tab by rememberSaveable { mutableIntStateOf(if (Router.isConfigured) 0 else 4) }
+    val snack = remember { SnackbarHostState() }
+    val gen by Router.generation.collectAsState()
+
+    LaunchedEffect(Unit) { Toasts.flow.collect { snack.showSnackbar(it) } }
+    // 一连上就看路由器端是不是旧版，旧就自动更新（要在家里 Wi-Fi 下；不在家就下次再试）
+    LaunchedEffect(gen) { if (gen > 0) autoUpdateRouter() }
+
+    BackHandler(enabled = stack.isNotEmpty()) { nav.pop() }
+
+    CompositionLocalProvider(LocalNav provides nav) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snack) },
+            bottomBar = {
+                if (stack.isEmpty()) {
+                    NavigationBar {
+                        tabs.forEachIndexed { i, (t, icon) ->
+                            NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                                icon = { Icon(icon, null) }, label = { Text(t) })
+                        }
+                    }
+                }
+            },
+        ) { pad ->
+            Box(Modifier.fillMaxSize().padding(pad)) {
+                when (val p = stack.lastOrNull()) {
+                    null -> when (tab) {
+                        0 -> TasksScreen()
+                        1 -> RulesScreen()
+                        2 -> ScriptsScreen()
+                        3 -> ChannelsScreen()
+                        else -> SettingsScreen()
+                    }
+                    is Page.TaskDetail -> TaskDetailScreen(p.task)
+                    Page.Log -> LogScreen()
+                    is Page.EditRule -> RuleEditor(p.rule)
+                    is Page.EditChannel -> ChannelEditor(p.channel)
+                }
+            }
+        }
+    }
+}
+
+private val tabs: List<Pair<String, ImageVector>> = listOf(
+    "任务" to Icons.Default.PlayCircle,
+    "自动化" to Icons.Default.Alarm,
+    "脚本" to Icons.Default.Code,
+    "推送" to Icons.AutoMirrored.Filled.Send,
+    "设置" to Icons.Default.Settings,
+)
+
+private var autoTried: String? = null
+
+private suspend fun autoUpdateRouter() {
+    val bundled = BundledRouter.version ?: return
+    val code = BundledRouter.code ?: return
+    if (autoTried == bundled) return
+    val info = runCatching { PingInfo.from(Router.get("ping")) }.getOrNull() ?: return
+    if (!BundledRouter.newer(bundled, info.version)) return
+    for (attempt in 0 until 2) {
+        try {
+            Router.lan("system.update", jsonOf("code" to code), timeoutMs = 45_000)
+            autoTried = bundled
+            Toasts.show("路由器端已自动更新：v${info.version} → v$bundled")
+            Router.pref().edit().remove("routerAutoUpdateErr").apply()
+            return
+        } catch (e: Exception) {
+            // 不在家（内网连不上）就安静地跳过，下次打开 App 再试；原因记下来，设置页里能看到
+            Router.pref().edit().putString("routerAutoUpdateErr", "自动更新没成功：${e.message}").apply()
+            if (attempt == 0) kotlinx.coroutines.delay(4000)
+        }
+    }
+}
