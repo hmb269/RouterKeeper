@@ -124,6 +124,8 @@ fun TasksScreen() {
             item { GateCard() }
         } else {
             info?.let { i -> item { RouterHero(i) } }
+            item { PresenceCardSmall() }
+            item { SpeakerCard() }
             items(builtin.chunked(2)) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { t ->

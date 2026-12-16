@@ -58,6 +58,7 @@ jobs:
         run: |
           mkdir -p android/app/src/main/assets
           cp router/app_api.py android/app/src/main/assets/app_api.py
+          cp firmware/abo-presence.bin firmware/abo-presence.version android/app/src/main/assets/ 2>/dev/null || true
 
       - name: 编译
         working-directory: android

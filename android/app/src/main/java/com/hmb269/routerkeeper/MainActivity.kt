@@ -60,6 +60,14 @@ sealed class Page {
     object Log : Page()
     data class EditRule(val rule: Rule) : Page()
     data class EditChannel(val channel: Channel) : Page()
+    object Presence : Page()
+    object PresenceVirtual : Page()
+    object PresenceMi : Page()
+    object PresenceZones : Page()
+    object PresenceSensors : Page()
+    object PresenceNotify : Page()
+    object PresenceLog : Page()
+    object PresenceFirmware : Page()
 }
 
 class Nav(private val stack: MutableList<Page>) {
@@ -110,6 +118,14 @@ fun App() {
                     Page.Log -> LogScreen()
                     is Page.EditRule -> RuleEditor(p.rule)
                     is Page.EditChannel -> ChannelEditor(p.channel)
+                    Page.Presence -> PresenceScreen()
+                    Page.PresenceVirtual -> PresenceVirtualScreen()
+                    Page.PresenceMi -> PresenceMiScreen()
+                    Page.PresenceZones -> PresenceZonesScreen()
+                    Page.PresenceSensors -> PresenceSensorsScreen()
+                    Page.PresenceNotify -> PresenceNotifyScreen()
+                    Page.PresenceLog -> PresenceLogScreen()
+                    Page.PresenceFirmware -> PresenceFirmwareScreen()
                 }
             }
         }

@@ -397,7 +397,7 @@ fun VirtualPickers(vid: Int, vop: String, st: PresenceState?, onChange: (Int, St
 
 /** 添加条件 */
 @Composable
-private fun CondDialog(st: PresenceState, allowSensor: Boolean, onDismiss: () -> Unit, onAdd: (Cond) -> Unit) {
+fun CondDialog(st: PresenceState, allowSensor: Boolean, onDismiss: () -> Unit, onAdd: (Cond) -> Unit) {
     var kind by remember { mutableStateOf(5) }
     var target by remember { mutableStateOf(0) }
     var zone by remember { mutableStateOf(0) }

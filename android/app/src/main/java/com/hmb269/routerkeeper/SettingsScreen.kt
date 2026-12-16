@@ -102,7 +102,7 @@ fun SettingsScreen() {
             RowDivider()
             LabelRow("本机 ID", sub = Router.clientId)
         }
-        Text("安卓版分批做：这一批是任务、自动化、推送、设置；在家检测、音箱、电饭锅、文件、脚本等陆续加上。", fontSize = 12.sp, color = RK.dim,
+        Text("安卓版分批做：已有任务、自动化、推送、设置、在家检测、门窗传感器、小爱音箱；电饭锅、文件、脚本、看板等陆续加上。", fontSize = 12.sp, color = RK.dim,
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
         Gap(40)
     }
