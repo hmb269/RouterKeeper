@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.7"
+VERSION = "11.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3453,6 +3453,82 @@ def _share_ssl_ctx():
         log(f"[内存] 共用 HTTPS 证书没设成: {e}")
 
 
+_ua_shared = {}
+
+
+def _share_fake_ua():
+    """fake_useragent(2.x)每 new 一个 UserAgent() 就把自带的 6936 条浏览器数据整份重新读一遍,
+    每份约 9 MB。2026-12-16 抓到路由管家里同时有十几份这种数据,一启动就冲到 200+ MB,把路由器内存顶满。
+    这里让所有 UserAgent 共用同一份(只读,不会被改),用多少次都只占一份。"""
+    import sys
+    try:
+        import fake_useragent  # noqa: F401
+        import fake_useragent.utils
+    except Exception:
+        return
+    n = 0
+    for name in ("fake_useragent.utils", "fake_useragent.fake"):
+        mod = sys.modules.get(name)
+        orig = getattr(mod, "load", None)
+        if not callable(orig) or getattr(orig, "_rk_shared", False):
+            continue
+
+        def load(*a, _orig=orig, **k):
+            key = repr((a, sorted(k.items())))
+            d = _ua_shared.get(key)
+            if d is None:
+                d = _ua_shared[key] = _orig(*a, **k)
+            return d
+        load._rk_shared = True
+        mod.load = load
+        n += 1
+    if n:
+        log("[内存] fake_useragent 改成共用一份浏览器数据")
+
+
+def _ua_copies():
+    """现在内存里有几份 fake_useragent 的浏览器数据(各是谁拿着的)"""
+    import gc
+    out = {}
+    for o in gc.get_objects():
+        if isinstance(o, list) and len(o) > 3000:
+            try:
+                x = o[0]
+                if not (isinstance(x, dict) and "useragent" in x and "percent" in x):
+                    continue
+            except Exception:
+                continue
+            k = _mem_owner(o)
+            out[k] = out.get(k, 0) + 1
+    return out
+
+
+def _mem_owner(obj):
+    """这个对象挂在谁身上:模块.变量 或 类名.属性"""
+    import gc
+    try:
+        for r in gc.get_referrers(obj):
+            if not isinstance(r, dict):
+                d = getattr(r, "__dict__", None)          # 3.11+ 实例属性不一定有单独的 dict
+                if isinstance(d, dict):
+                    key = next((k for k, v in d.items() if v is obj), None)
+                    if key:
+                        t = type(r)
+                        return f"{t.__module__}.{t.__qualname__}.{key}"
+                continue
+            key = next((k for k, v in r.items() if v is obj), "?")
+            if r.get("__name__") and r.get("__builtins__") is not None:
+                return f"{r['__name__']}.{key}"
+            for r2 in gc.get_referrers(r):
+                if getattr(r2, "__dict__", None) is r:
+                    t = type(r2)
+                    return f"{t.__module__}.{t.__qualname__}.{key}"
+            return f"dict[{key}]"
+        return "(没人拿着/在函数里)"
+    except Exception as e:
+        return f"?{e}"
+
+
 def _self_rss_mb():
     try:
         with open("/proc/self/status") as f:
@@ -3494,6 +3570,8 @@ def _mem_big_containers(n=8):
                     desc += " keys=" + ",".join(str(k)[:20] for k in list(o)[:4])
                 elif isinstance(o, list) and o:
                     desc += " 首项=" + repr(o[0])[:60]
+                    if size >= 3000:
+                        desc += "  ← " + _mem_owner(o)
                 elif isinstance(o, (bytes, bytearray, str)):
                     desc += "(KB) " + repr(o[:60])
             except Exception:
@@ -3609,11 +3687,16 @@ def system_mem(data):
     if data.get("detail"):
         out["top"] = [[t, c] for t, c in _mem_top_types(20)]
         out["big"] = [[sz, d] for sz, d in _mem_big_containers(12)]
+        ua = _ua_copies()
+        if ua:
+            out["big"].insert(0, [sum(ua.values()), "份 fake_useragent 浏览器数据(每份约 9MB,改好后应该只有 1 份):"
+                                  + ";".join(f"{k}×{v}" for k, v in ua.items())])
     return out
 
 
 def _mem_guard():
     time.sleep(5)
+    _share_fake_ua()     # 那些模块可能比 start() 晚才 import,再补一次
     dump_file = os.path.join(BASE_DIR, "mem_dump.txt")
     try:
         with open(dump_file, encoding="utf-8") as f:
@@ -3630,7 +3713,9 @@ def _mem_guard():
                 MEM_HIST.append((now, mb))
                 del MEM_HIST[:-200]
                 log(f"[内存] 路由管家 {mb} MB,线程 {threading.active_count()}")
-            if mb >= MEM_LIMIT_MB and now - _mem_state["start"] > 1200:     # 刚启动 20 分钟内不动,免得反复重启
+            avail = _proc_mem().get("avail", 999) if mb >= MEM_LIMIT_MB else 999
+            if mb >= MEM_LIMIT_MB and (now - _mem_state["start"] > 1200 or avail < 35):
+                # 刚启动 20 分钟内一般不动,免得反复重启;但整个路由器只剩不到 35MB 时马上动,不然整机会卡死被看门狗重启
                 top = _mem_top_types(12)
                 big = _mem_big_containers(8)
                 txt = (f"{datetime.now():%Y-%m-%d %H:%M:%S} 内存 {mb} MB,运行了 {int((now - _mem_state['start']) // 60)} 分钟,"
@@ -10012,6 +10097,7 @@ def start(g):
     _g = g
     _boot_trace()
     _share_ssl_ctx()
+    _share_fake_ua()
     threading.Thread(target=_attach_loop, daemon=True).start()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_cloud_loop, daemon=True).start()
