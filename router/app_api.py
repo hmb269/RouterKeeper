@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.5"
+VERSION = "11.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3537,13 +3537,42 @@ def _proc_mem():
     return {"total": info.get("MemTotal", 0), "avail": info.get("MemAvailable", 0), "procs": procs[:10], "uptime": up}
 
 
+def _trace_top(n=15):
+    """tracemalloc:按「哪一行代码分配的」排,连 bytes / str 这种 gc 看不到的也算上"""
+    import tracemalloc
+    if not tracemalloc.is_tracing():
+        return []
+    snap = tracemalloc.take_snapshot().filter_traces((tracemalloc.Filter(False, tracemalloc.__file__),))
+    out = []
+    for st in snap.statistics("lineno")[:n]:
+        fr = st.traceback[0]
+        fn = fr.filename
+        short = os.path.basename(fn) if "site-packages" not in fn else fn.split("site-packages/")[-1]
+        out.append([f"{short}:{fr.lineno}", st.size // 1024, st.count])
+    return out
+
+
 def system_mem(data):
     """App「内存与运行状态」页"""
+    import tracemalloc
     now = time.time()
+    t = data.get("trace")
+    if t == "start" and not tracemalloc.is_tracing():
+        tracemalloc.start(1)
+        _mem_state["trace_at"] = now
+        log("[内存] 开始追踪内存分配")
+    elif t == "stop" and tracemalloc.is_tracing():
+        tracemalloc.stop()
+        _mem_state["trace_at"] = 0
+        log("[内存] 停止追踪内存分配")
     out = {"rss": _self_rss_mb(), "limit": MEM_LIMIT_MB, "run": int(now - _mem_state["start"]),
            "threads": threading.active_count(), "thread_names": sorted(t.name for t in threading.enumerate()),
            "hist": [[int(t), m] for t, m in MEM_HIST], "last_dump": _mem_state["last_dump"],
-           "router": _proc_mem()}
+           "router": _proc_mem(), "tracing": tracemalloc.is_tracing(),
+           "trace_since": int(now - _mem_state["trace_at"]) if tracemalloc.is_tracing() and _mem_state.get("trace_at") else 0}
+    if tracemalloc.is_tracing() and (data.get("detail") or t):
+        out["trace"] = _trace_top(15)
+        out["trace_total"] = tracemalloc.get_traced_memory()[0] // 1024
     if data.get("detail"):
         out["top"] = [[t, c] for t, c in _mem_top_types(20)]
         out["big"] = [[sz, d] for sz, d in _mem_big_containers(12)]
@@ -3574,7 +3603,9 @@ def _mem_guard():
                 txt = (f"{datetime.now():%Y-%m-%d %H:%M:%S} 内存 {mb} MB,运行了 {int((now - _mem_state['start']) // 60)} 分钟,"
                        f"线程 {threading.active_count()}\n"
                        + "\n".join(f"  {c}  {t}" for t, c in top) + "\n最大的容器:\n"
-                       + "\n".join(f"  {sz}  {d}" for sz, d in big) + "\n曲线:"
+                       + "\n".join(f"  {sz}  {d}" for sz, d in big)
+                       + ("\n追踪到的分配(KB):\n" + "\n".join(f"  {kb}  {w}" for w, kb, _ in _trace_top(10)) if _trace_top(1) else "")
+                       + "\n曲线:"
                        + " ".join(f"{datetime.fromtimestamp(t):%H:%M}={m}" for t, m in MEM_HIST[-12:]))
                 try:
                     with open(dump_file, "w", encoding="utf-8") as f:

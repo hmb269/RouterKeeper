@@ -22,6 +22,10 @@ struct RouterMemView: View {
         var router: Router?
         var top: [[Val]]?
         var big: [[Val]]?
+        var tracing: Bool?
+        var traceSince: Int?
+        var trace: [[Val]]?
+        var traceTotal: Int?
     }
 
     /// 后端发来的 [名字, 数字] 这种混合数组
@@ -127,6 +131,36 @@ struct RouterMemView: View {
                     Text("要算几秒。内存涨高了以后点一下，截图发给 Claude 就能看出是哪个功能在漏。")
                 }
 
+                Section {
+                    Button {
+                        Task { await load(detail: false, trace: m.tracing == true ? "stop" : "start") }
+                    } label: {
+                        Label(m.tracing == true ? "停止追踪" : "开始追踪内存分配", systemImage: m.tracing == true ? "stop.circle" : "record.circle")
+                            .foregroundStyle(m.tracing == true ? Theme.down : Theme.accent)
+                    }
+                    if m.tracing == true {
+                        row("已追踪", dur(m.traceSince ?? 0) + (m.traceTotal.map { " · 共 \($0 / 1024) MB" } ?? ""))
+                        Button {
+                            Task { await load(detail: false, trace: "show") }
+                        } label: {
+                            Label("看追踪结果", systemImage: "list.number")
+                        }
+                        if let tr = m.trace {
+                            ForEach(Array(tr.enumerated()), id: \.offset) { _, t in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(t.first?.str ?? "").font(.caption.monospaced()).lineLimit(2)
+                                    Spacer()
+                                    Text(kb(t.count > 1 ? t[1].int : 0)).font(.callout.monospacedDigit().weight(.semibold))
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("追踪内存分配（找漏洞用）")
+                } footer: {
+                    Text("上面的「分析」只看得到部分对象，文字和图片这类数据它看不见。追踪能精确到是哪一行代码占的内存。点开始后让它跑一两个小时，再点「看追踪结果」截图发给 Claude。追踪时路由管家会稍微多占点内存、慢一点，找到问题后点停止。")
+                }
+
                 if let d = m.lastDump, !d.isEmpty {
                     Section("上一次超限自动重启前的记录") {
                         Text(d).font(.caption.monospaced()).textSelection(.enabled)
@@ -222,14 +256,21 @@ struct RouterMemView: View {
         return "\(m / 1440) 天 \(m % 1440 / 60) 小时"
     }
 
-    private func load(detail: Bool) async {
+    private func kb(_ k: Int) -> String {
+        k >= 1024 ? String(format: "%.1f MB", Double(k) / 1024) : "\(k) KB"
+    }
+
+    private func load(detail: Bool, trace: String? = nil) async {
         if detail { analyzing = true }
         defer { if detail { analyzing = false } }
         do {
-            var r = try await api.get("system.mem", ["detail": detail], as: Mem.self, timeout: detail ? 40 : 15)
+            var body: [String: Any] = ["detail": detail]
+            if let trace { body["trace"] = trace }
+            var r = try await api.get("system.mem", body, as: Mem.self, timeout: detail || trace != nil ? 40 : 15)
             if !detail, let old = m {           // 自动刷新时保留之前算好的明细
                 r.top = r.top ?? old.top
                 r.big = r.big ?? old.big
+                if r.tracing == true { r.trace = r.trace ?? old.trace }
             }
             m = r
             err = nil
