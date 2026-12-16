@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.1"
+VERSION = "12.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -6498,7 +6498,7 @@ BOARD_PHONE_HTML = r'''<!doctype html>
 /* 手机版:只有天气、空气、NBA,一屏放完。尺寸全用 rem,脚本按屏幕大小算 1rem 是多少(设计稿 420x912 时 1rem=10px) */
 :root{--bg1:__BG1__;--bg2:__BG2__;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.74);--fg3:rgba(243,245,250,.6);--card:rgba(255,255,255,.06);--line:rgba(255,255,255,.12);--acc22:rgba(143,180,255,.2);--ok:#7be0a6;--mid:#f2d16b;--cold:#94c4ff;--warn:#ffb45e;--bad:#ff8a7a}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
-html{font-size:10px;height:100%;background:var(--bg1);-webkit-text-size-adjust:100%}
+html{font-size:10px;height:100%;background:var(--bg2);-webkit-text-size-adjust:100%}
 body{height:100%;overflow:hidden;font-family:-apple-system,"SF Pro Display","PingFang SC","Noto Sans CJK SC",sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
 #bg{position:fixed;left:0;top:0;right:0;bottom:0;background:linear-gradient(155deg,var(--bg1) 0%,var(--bg2) 100%)}
 #bg.glow:before{content:"";position:absolute;left:-10%;top:-4%;width:120%;height:60%;background:radial-gradient(closest-side,var(--acc22),rgba(0,0,0,0))}
@@ -6653,6 +6653,10 @@ function render(){
 function fit(){
   var R=document.documentElement,a=$("app"),w=window.innerWidth,land=w>window.innerHeight,cs,i,f,need,avail;
   R.style.fontSize="10px";cs=getComputedStyle(a);
+  // 从主屏幕全屏打开时,iOS 给的网页高度会少一截状态栏,底下就露出黑边。内容伸到状态栏下面时(上边距>0)改用屏幕的真实高度
+  var H=0;if(window.navigator.standalone&&window.screen&&!land&&parseFloat(cs.paddingTop)>15)H=Math.max(screen.width,screen.height);
+  R.style.height=document.body.style.height=H?H+"px":"";
+  a.style.bottom=$("bg").style.bottom=H?"auto":"";a.style.height=$("bg").style.height=H?H+"px":"";
   avail=a.clientHeight-(parseFloat(cs.paddingTop)-10)-(parseFloat(cs.paddingBottom)-10);
   function sum(list){var s=20,c=0;for(var j=0;j<list.length;j++){var e=$(list[j]);if(e.offsetHeight){s+=e.offsetHeight;c++}}return s+Math.max(0,c-1)*(land?12:20)}
   need=land?Math.max(sum(["hero"]),sum(["days","air","nba"])):sum(["hero","days","air","nba"]);
@@ -6677,7 +6681,7 @@ function bad(){fails++;if(fails===1&&D&&lastOk){fails=0;lastOk=0;setTimeout(load
 window.addEventListener("resize",fit);window.addEventListener("orientationchange",function(){setTimeout(fit,300)});
 document.addEventListener("visibilitychange",function(){if(!document.hidden){busy=0;render();load()}});
 setInterval(load,30000);setInterval(render,20000);
-render();fit();setTimeout(fit,400);load();
+render();fit();setTimeout(fit,400);setTimeout(fit,1500);load();
 })();
 </script>
 </body>
