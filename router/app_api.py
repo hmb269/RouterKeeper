@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "11.9"
+VERSION = "12.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3529,6 +3529,67 @@ def _mem_owner(obj):
         return f"?{e}"
 
 
+MEM_BOX = os.path.join(BASE_DIR, "mem_box.json")     # 黑匣子:路由器整机重启后还能看到重启前的内存
+
+
+def _avail_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return -1
+
+
+def _boot_time():
+    try:
+        with open("/proc/uptime") as f:
+            return time.time() - float(f.read().split()[0])
+    except Exception:
+        return 0
+
+
+def _box_load():
+    """上次运行留下的黑匣子。如果它最后一条记录比这次开机还早,说明是整机重启(断电/卡死被看门狗重启)"""
+    try:
+        with open(MEM_BOX, encoding="utf-8") as f:
+            box = json.load(f)
+        pts = box.get("pts") or []
+        if not pts:
+            return
+        last_t = pts[-1][0]
+        boot = _boot_time()
+        if boot and last_t < boot:
+            _mem_state["prev_box"] = {"pts": pts[-40:], "end": last_t, "boot": int(boot),
+                                     "gap": int(boot - last_t), "ver": box.get("ver", "")}
+            low = min((p[2] for p in pts[-10:] if len(p) > 2 and p[2] >= 0), default=-1)
+            log(f"[内存] 发现路由器整机重启过:上次最后记录 {datetime.fromtimestamp(last_t):%m-%d %H:%M:%S},"
+                f"开机 {datetime.fromtimestamp(boot):%H:%M:%S};重启前最后路由管家 {pts[-1][1]} MB,整机最少剩 {low} MB")
+    except Exception:
+        pass
+
+
+_box_pts = []
+_box_last_write = [0.0]
+
+
+def _box_add(mb, avail, force=False):
+    now = time.time()
+    _box_pts.append([int(now), mb, avail])
+    del _box_pts[:-60]
+    if force or now - _box_last_write[0] >= 60:      # 最多一分钟写一次闪存
+        _box_last_write[0] = now
+        try:
+            tmp = MEM_BOX + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ver": VERSION, "pts": _box_pts}, f)
+            os.replace(tmp, MEM_BOX)
+        except Exception:
+            pass
+
+
 def _self_rss_mb():
     try:
         with open("/proc/self/status") as f:
@@ -3703,6 +3764,7 @@ def system_mem(data):
     out = {"rss": _self_rss_mb(), "limit": MEM_LIMIT_MB, "run": int(now - _mem_state["start"]),
            "threads": threading.active_count(), "thread_names": sorted(t.name for t in threading.enumerate()),
            "hist": [[int(t), m] for t, m in MEM_HIST], "last_dump": _mem_state["last_dump"],
+           "prev_box": _mem_state.get("prev_box"),
            "router": _proc_mem(), "tracing": tracemalloc.is_tracing(),
            "trace_since": int(now - _mem_state["trace_at"]) if tracemalloc.is_tracing() and _mem_state.get("trace_at") else 0}
     if tracemalloc.is_tracing():
@@ -3735,18 +3797,24 @@ def _mem_guard():
             _mem_state["last_dump"] = f.read()[-3000:]
     except Exception:
         pass
+    _box_load()
     last = 0
+    last_box = 0
     while True:
         try:
             mb = _self_rss_mb()
+            avail = _avail_mb()
             now = time.time()
             if now - last >= (30 if now - _mem_state["start"] < 1200 else 300):    # 启动后 20 分钟内 30 秒记一次
                 last = now
                 MEM_HIST.append((now, mb))
                 del MEM_HIST[:-200]
-                log(f"[内存] 路由管家 {mb} MB,线程 {threading.active_count()}")
-            avail = _proc_mem().get("avail", 999) if mb >= MEM_LIMIT_MB else 999
-            if mb >= MEM_LIMIT_MB and (now - _mem_state["start"] > 1200 or avail < 35):
+                log(f"[内存] 路由管家 {mb} MB,线程 {threading.active_count()},整机还剩 {avail} MB")
+            low = 0 <= avail < 80
+            if now - last_box >= (10 if low else 60):        # 整机快满时 10 秒记一笔进黑匣子
+                last_box = now
+                _box_add(mb, avail, force=low)
+            if mb >= MEM_LIMIT_MB and (now - _mem_state["start"] > 1200 or 0 <= avail < 35):
                 # 刚启动 20 分钟内一般不动,免得反复重启;但整个路由器只剩不到 35MB 时马上动,不然整机会卡死被看门狗重启
                 top = _mem_top_types(12)
                 big = _mem_big_containers(8)
@@ -3773,7 +3841,7 @@ def _mem_guard():
                 _restart_self()
         except Exception as e:
             log(f"[内存] 检查出错: {e}")
-        time.sleep(60)
+        time.sleep(10)
 
 
 def _lan_watchdog():

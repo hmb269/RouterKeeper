@@ -31,6 +31,16 @@ struct RouterMemView: View {
         var traceBusy: Bool?
         var traceErr: String?
         var restarting: Bool?
+        var prevBox: PrevBox?
+    }
+
+    /// 黑匣子：路由器整机重启前最后的内存记录
+    struct PrevBox: Decodable {
+        var pts: [[Int]]
+        var end: Double
+        var boot: Double
+        var gap: Int
+        var ver: String?
     }
 
     /// 后端发来的 [名字, 数字] 这种混合数组
@@ -197,6 +207,27 @@ struct RouterMemView: View {
                     Text("上面的「分析」只看得到部分对象，文字和图片这类数据它看不见。追踪能精确到是哪一行代码占的内存。内存是刚启动那几分钟冲上去的，就用「重启服务，从启动开始追踪」，15 分钟后点「看追踪结果」截图发给 Claude。追踪时路由管家会稍微多占点内存、慢一点，找到问题后点停止。")
                 }
 
+                if let b = m.prevBox, !b.pts.isEmpty {
+                    Section {
+                        row("最后一条记录", hm(b.end))
+                        row("路由器重新开机", hm(b.boot) + "（隔了 \(dur(b.gap))）")
+                        ForEach(Array(b.pts.suffix(12).reversed().enumerated()), id: \.offset) { _, p in
+                            HStack {
+                                Text(hm(Double(p[0]))).font(.caption.monospacedDigit())
+                                Spacer()
+                                Text("路由管家 \(p.count > 1 ? p[1] : 0) MB").font(.caption.monospacedDigit())
+                                Text("整机剩 \(p.count > 2 ? p[2] : -1) MB").font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(p.count > 2 && p[2] >= 0 && p[2] < 50 ? Theme.down : .primary)
+                                    .frame(width: 110, alignment: .trailing)
+                            }
+                        }
+                    } header: {
+                        Text("路由器上次整机重启前（黑匣子）")
+                    } footer: {
+                        Text("路由器不是你手动重启的话，看这里重启前那几分钟内存是不是被顶满了。整机剩得越少越危险，剩几 MB 就会卡死被看门狗重启。截图发给 Claude。")
+                    }
+                }
+
                 if let d = m.lastDump, !d.isEmpty {
                     Section("上一次超限自动重启前的记录") {
                         Text(d).font(.caption.monospaced()).textSelection(.enabled)
@@ -322,6 +353,11 @@ struct RouterMemView: View {
         } catch {
             traceMsg = "连不上路由器：\(error.localizedDescription)"
         }
+    }
+
+    private func hm(_ t: Double) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "M月d日 HH:mm:ss"
+        return f.string(from: Date(timeIntervalSince1970: t))
     }
 
     private func load(detail: Bool, trace: String? = nil) async {
