@@ -75,7 +75,7 @@ jobs:
           path: RouterKeeper-android-*.apk
           retention-days: 30
 
-      # 装包也放到 android-apk 分支（只留最新一个），方便直接取
+      # 装包也放到 android-apk 分支（只留最新一个），方便直接下载
       - name: 放到 android-apk 分支
         run: |
           mkdir apkout && cp RouterKeeper-android-*.apk apkout/
