@@ -340,7 +340,7 @@ function renderAdmin() {
       <div class="sm" style="margin-top:0">有提醒没发出去时，用这个应用发一条给你。账号不填就不通知。</div>
       <div class="row2"><div class="f"><div class="lbl">用哪个应用</div><select class="field" id="nfa">${A.apps.map(a => `<option value="${a.id}" ${a.id === A.notify.app ? "selected" : ""}>${esc(a.name)}</option>`).join("") || `<option value="">（先加应用）</option>`}</select></div>
         <div class="f"><div class="lbl">你的成员账号</div><input class="field" id="nfu" value="${esc(A.notify.user)}" placeholder="可不填" autocomplete="off"></div></div>
-      <button class="btn pri" id="nfs">保存</button>
+      <button class="btn pri" id="nfs" disabled>已保存</button>
     </div>
     <button class="btn del" id="out">退出登录</button>
     <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
@@ -358,6 +358,8 @@ function renderAdmin() {
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
   app.querySelectorAll("[data-app]").forEach(el => (el.onclick = () => appSheet(A.apps.find(a => a.id === el.dataset.app))));
+  const nfDirty = () => { const d = $("#nfa").value !== (A.notify.app || $("#nfa").value) || $("#nfu").value.trim() !== (A.notify.user || ""); $("#nfs").disabled = !d; $("#nfs").textContent = d ? "保存" : "已保存"; };
+  $("#nfa").onchange = nfDirty; $("#nfu").oninput = nfDirty;
   $("#nfs").onclick = () => act("notify", { app: $("#nfa").value, user: $("#nfu").value }, $("#nfu").value.trim() ? "保存好了，发不出去时会通知你" : "保存好了（没填账号，发不出去时不通知）");
 }
 function appSheet(a) {
