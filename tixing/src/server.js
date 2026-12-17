@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.1";
+const VERSION = "5.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1290,8 +1290,11 @@ function quickParse(say, u) {
   let rest = s;
   for (const x of used.sort((a, b) => b.length - a.length)) rest = rest.split(x).join(" ");
   rest = rest.replace(/提醒一下|提醒我|提醒|叫我|告诉我|通知我|帮我|记得|请|一下|的时候|推给|发给|发到|推送|到时候|准时/g, " ").replace(/(^|\s)(和|跟|及|与)(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  rest = rest.split(" ").map(w => w.replace(/^((给我|帮我|替我|麻烦)(定|设置|设|订|弄|加|建)(一)?(个|下|条)?|(定|设置|设|订|加|建)(一)?(个|条))(的)?/, "").replace(/的?(闹钟|提醒)$/, "")).join(" ").replace(/\s+/g, " ").trim();
   rest = rest.replace(/^(我要|我|要|去|在)/, "").trim();
   rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
+  // 只说了时间没说做什么（比如「给我定一个明天早上7点半的闹钟」）：就叫「闹钟」
+  if (!rest && /闹钟|提醒|定|设/.test(s)) rest = "⏰ 闹钟";
   // 剩下的话里还有时间、数字之类，说明没认全（比如「五点，是早上的」），交给 AI
   if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的/.test(rest)) return null;
   d.name = rest.slice(0, 12); d.text = rest;

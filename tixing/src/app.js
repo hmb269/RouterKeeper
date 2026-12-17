@@ -114,22 +114,30 @@ function modeText0(r) {
 
 /* ======================= 用户页 ======================= */
 const UB = "/api/u/" + CODE;
-async function userLoad(quiet) {
+async function userLoad(quiet, noAir) {
   let j;
   try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
   // 服务器上换了新版本，页面自动换成新的
   if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
   S = j;
   if (quiet && (E || SEL || REC || document.querySelector(".mask"))) return;   // 正在编辑就先不动页面
+  const keepAir = noAir && AIR && !AIR.err;
   route();
-  if (S.air) loadAir(quiet);
+  if (S.air && !keepAir) loadAir(quiet);
 }
 // 从后台切回来：刷新一下（超过 1 分钟才刷，免得来回切太频繁）
-let LASTLOAD = Date.now();
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden || MODE !== "user" || Date.now() - LASTLOAD < 60000) return;
-  LASTLOAD = Date.now(); userLoad(true);
-});
+// 每次回到这个页面（从快捷指令、别的 App 切回来）都马上刷新提醒；空气 1 分钟内不重复取
+let LASTLOAD = Date.now(), LASTAIR = Date.now();
+function backRefresh() {
+  if (document.hidden || MODE !== "user" || Date.now() - LASTLOAD < 2000) return;
+  LASTLOAD = Date.now();
+  const air = Date.now() - LASTAIR > 60000;
+  if (air) LASTAIR = Date.now();
+  userLoad(true, !air);
+}
+document.addEventListener("visibilitychange", backRefresh);
+addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
+addEventListener("focus", backRefresh);
 // 下拉刷新：在页面最上面往下拉，松手就重新载入
 (function pullToRefresh() {
   let y0 = null, dy = 0, el = null;
