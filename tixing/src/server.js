@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.1";
+const VERSION = "2.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -202,6 +202,7 @@ function cleanRem(r, u) {
     id: /^[a-z0-9]{6,16}$/.test(r.id || "") ? r.id : rid(10),
     name, text: body, times, mode,
     days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
+    ...(mode === "dates" && r.dcal === "lunar" ? { dcal: "lunar" } : {}),
     ...(mode === "yearly" ? { ycal, ym, yd } : {}),
     to, on: r.on !== false, at: Date.now(),
   };

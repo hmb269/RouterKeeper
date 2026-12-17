@@ -88,7 +88,7 @@ function modeText(r) {
     case "workday": return "工作日（周一到周五）";
     case "weekly": return r.days.length === 7 ? "每天" : "每周" + r.days.map(d => WK[d - 1]).join("、");
     case "monthly": return "每月 " + r.mdays.join("、") + " 号";
-    case "dates": return datesText(r.dates);
+    case "dates": return r.dcal === "lunar" ? lunarDatesText(r.dates) : datesText(r.dates);
     case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
   }
   return "";
@@ -192,6 +192,7 @@ function openEdit(r) {
   if (!E.ym) { const L = lunarOf(p.y, p.m, p.d); E.ycal = E.ycal || "lunar"; E.ym = E.ycal === "lunar" && L ? L.m : p.m; E.yd = E.ycal === "lunar" && L ? L.d : p.d; }
   const first = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;
   E.cal = first ? { y: +first.slice(0, 4), m: +first.slice(5, 7) } : { y: p.y, m: p.m };
+  E.lcal = Math.floor(Date.parse((first || p.ymd) + "T00:00:00Z") / DAY);
   E.sel = (E.text || "").length;
   location.hash = "edit";
 }
@@ -204,6 +205,36 @@ function preview() {
   let k = "收到的是";
   if (nx) k = E.mode === "dates" ? `${p.d} 号那天收到的是` : `${relDay(nx).replace(/^(\d+月\d+日)/, (p.y !== localParts(Date.now()).y ? p.y + "年" : "") + "$1")} ${p.hm} 收到的是`;
   return `<div class="k">${esc(k)}</div><div class="v">${esc(txt)}</div>`;
+}
+function lunarDatesText(dates) {
+  const out = [];
+  let lastM = "";
+  for (const s of [...dates].sort()) {
+    const [y, m, d] = s.split("-").map(Number), L = lunarOf(y, m, d);
+    if (!L) continue;
+    const n = lunarName(L), key = L.y + n.m;
+    out.push(key === lastM ? n.d : n.m + n.d);
+    lastM = key;
+  }
+  return out.length ? "农历" + out.join("、") : "";
+}
+function ymdOf(day) { const t = new Date(day * DAY); return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`; }
+function lunarMonthStart(day) { const t = new Date(day * DAY), L = lunarOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()); return { s: day - (L.d - 1), L }; }
+function lcalHtml() {
+  const today = localParts(Date.now()).ymd;
+  const { s: start, L } = lunarMonthStart(E.lcal);
+  const n = lunarName(L), len = L.len;
+  const first = new Date(start * DAY).getUTCDay() || 7;
+  let g = [...WK].map(w => `<div class="wk">${w}</div>`).join("");
+  for (let i = 1; i < first; i++) g += `<div class="d"></div>`;
+  for (let i = 0; i < len; i++) {
+    const s = ymdOf(start + i), t = new Date((start + i) * DAY), on = E.dates.includes(s);
+    g += `<div class="d"><button data-date="${s}" class="lun ${on ? "on" : ""} ${s === today ? "today" : ""}" ${s < today && !on ? "disabled" : ""}>${LD[i]}<small>${t.getUTCMonth() + 1}/${t.getUTCDate()}</small></button></div>`;
+  }
+  const fut = E.dates.filter(d => d >= today), cnt = fut.length * E.times.length;
+  return `<div class="cal"><div class="hd"><button data-lcal="-1" aria-label="上个月">‹</button><b>${L.y} 年 农历${n.m}</b><button data-lcal="1" aria-label="下个月">›</button></div>
+    <div class="g">${g}</div></div>
+    <div class="note ${E.dates.length ? "" : "gray"}">${E.dates.length ? `已选：${esc(lunarDatesText(E.dates))}${cnt ? ` · 一共发 ${cnt} 次` : " · 都过去了"}` : "按农历点选日期，可以选好几天，再点一下取消"}</div>`;
 }
 function calHtml() {
   const { y, m } = E.cal, today = localParts(Date.now()).ymd;
@@ -227,7 +258,7 @@ function dayPart() {
     case "weekly": return `<div class="chips">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button data-wd="${d}" class="${E.days.includes(d) ? "on" : ""}">${WK[d - 1]}</button>`).join("")}</div>`;
     case "monthly": return `<div class="mdays">${Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<button data-md="${d}" class="${E.mdays.includes(d) ? "on" : ""}">${d}</button>`).join("")}</div>
       <div class="note gray">选 29、30、31 号时，没有这一天的月份会在月底最后一天发</div>`;
-    case "dates": return calHtml();
+    case "dates": return `<div class="seg" style="margin-top:12px;grid-template-columns:1fr 1fr"><button data-dcal="solar" class="${E.dcal === "lunar" ? "" : "on"}">按公历选</button><button data-dcal="lunar" class="${E.dcal === "lunar" ? "on" : ""}">按农历选</button></div>` + (E.dcal === "lunar" ? lcalHtml() : calHtml());
     case "yearly": {
       const lunar = E.ycal === "lunar";
       return `<div class="seg" style="margin-top:12px;grid-template-columns:1fr 1fr"><button data-ycal="lunar" class="${lunar ? "on" : ""}">农历</button><button data-ycal="solar" class="${lunar ? "" : "on"}">公历</button></div>
@@ -312,6 +343,12 @@ function renderEdit() {
   app.querySelectorAll("[data-wd]").forEach(b => (b.onclick = () => { const d = +b.dataset.wd; E.days = E.days.includes(d) ? E.days.filter(x => x !== d) : [...E.days, d].sort(); renderEdit(); }));
   app.querySelectorAll("[data-md]").forEach(b => (b.onclick = () => { const d = +b.dataset.md; E.mdays = E.mdays.includes(d) ? E.mdays.filter(x => x !== d) : [...E.mdays, d].sort((a, b) => a - b); renderEdit(); }));
   app.querySelectorAll("[data-date]").forEach(b => (b.onclick = () => { const s = b.dataset.date; E.dates = E.dates.includes(s) ? E.dates.filter(x => x !== s) : [...E.dates, s].sort(); renderEdit(); }));
+  app.querySelectorAll("[data-dcal]").forEach(b => (b.onclick = () => { E.dcal = b.dataset.dcal; renderEdit(); }));
+  app.querySelectorAll("[data-lcal]").forEach(b => (b.onclick = () => {
+    const { s, L } = lunarMonthStart(E.lcal);
+    E.lcal = +b.dataset.lcal > 0 ? s + L.len : lunarMonthStart(s - 1).s;
+    renderEdit();
+  }));
   app.querySelectorAll("[data-cal]").forEach(b => (b.onclick = () => { let { y, m } = E.cal; m += +b.dataset.cal; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } E.cal = { y, m }; renderEdit(); }));
   app.querySelectorAll("[data-ch]").forEach(el => (el.onclick = () => { const id = el.dataset.ch; E.to = E.to.includes(id) ? E.to.filter(x => x !== id) : [...E.to, id]; renderEdit(); }));
   $("#test").onclick = async e => {
@@ -326,7 +363,7 @@ function renderEdit() {
   $("#save").onclick = async e => {
     const b = e.target; b.disabled = true;
     try {
-      const { isNew, cal, sel, ...r } = E;
+      const { isNew, cal, lcal, sel, ...r } = E;
       const j = await api(UB + "/save", { r });
       store("tx_to_" + CODE, r.to.join(","));
       S.reminders = j.reminders;
@@ -363,21 +400,21 @@ const linkOf = u => `${location.origin}/u/${u.code}`;
 function fmtT(t) { const p = localParts(t); return `${relDay(t).replace(/ 周.$/, "")} ${p.hm}`; }
 function renderAdmin() {
   app.innerHTML = `
-    <div class="kicker">只有你能进 · 管理页</div>
+    <div class="kicker">只有你能进 · 管理页 · ${(() => { const t = localParts(Date.now()), L = lunarOf(t.y, t.m, t.d), n = L && lunarName(L); return `${t.m}月${t.d}日 星期${WK[t.dow - 1]}${n ? " · 农历" + n.m + n.d : ""}`; })()}</div>
     <h1>定时提醒</h1>
     <div class="stats"><div class="stat"><div class="k">用户</div><div class="v">${A.users.length}</div></div>
       <div class="stat"><div class="k">提醒</div><div class="v">${A.total}</div></div>
       <div class="stat"><div class="k">今天已发</div><div class="v g">${A.sentToday}</div></div></div>
     ${!A.apps.length ? `<div class="tip" style="margin-top:12px"><div>还没加企业微信应用，推到微信会发不出去。先到最下面加一个。</div></div>` : ""}
     <h2>用户 <button class="pill" id="addu">＋ 加用户</button></h2>
-    ${A.users.length ? A.users.map(u => `<div class="card">
-      <div class="uhd"><b>${esc(u.name)}</b><span>${u.count} 条提醒</span></div>
+    ${A.users.length ? A.users.map((u, i) => { const c = Object.values(PAL)[i % 6]; return `<div class="card ucard" style="background:${c[0]}">
+      <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
       <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
       <div class="chl"><div class="lbl" style="margin-top:4px">他们能推给</div>
         ${u.ch.length ? u.ch.map(ch => `<div class="chrow" data-u="${u.id}" data-c="${ch.id}"><div class="n">${esc(ch.name)}</div><div class="t">${esc(ch.label)}</div></div>`).join("") : `<div class="sm">还没有，点「加推送对象」</div>`}</div>
       <div class="acts"><button data-addch="${u.id}">加推送对象</button><button data-view="${u.id}">看他们的提醒</button><button data-pass="${u.id}">${u.hasPass ? "换密码" : "设密码"}</button><button data-more="${u.id}">更多</button></div>
-    </div>`).join("") : `<div class="card empty">还没有用户，点右上角「加用户」</div>`}
+    </div>`; }).join("") : `<div class="card empty">还没有用户，点右上角「加用户」</div>`}
     <h2>最近发送 ${A.log.length ? `<button class="link" id="clr" style="font-size:14px">清空</button>` : ""}</h2>
     <div class="card">${A.log.length ? A.log.map(l => `<div class="log"><div class="s ${l.ok ? (l.test ? "tst" : "") : "bad"}">${l.ok ? (l.test ? "试发" : "成功") : "失败"}</div>
       <div><div class="a">${esc(l.r)}</div><div class="b">${fmtT(l.t)} · ${esc(l.u)} → ${esc(l.ch)}${l.re ? (l.ok ? " · 重试后成功" : " · 重试也失败") : ""}${l.ok ? "" : `<br>${esc(l.err)}`}</div></div></div>`).join("") : `<div class="sm">还没有发送记录</div>`}</div>
@@ -538,5 +575,5 @@ function chSheet(u, ch) {
 }
 
 /* ---------- 启动 ---------- */
-if (MODE === "admin") { document.documentElement.classList.add("dark"); document.querySelector('meta[name="theme-color"]').content = "#14202E"; adminLoad(); }
+if (MODE === "admin") { document.documentElement.classList.add("admin"); adminLoad(); }
 else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }

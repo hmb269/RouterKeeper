@@ -1,5 +1,5 @@
 :root{--bg:#F3F5F8;--card:#fff;--ink:#14202E;--sub:#6B7584;--faint:#98A1AD;--line:#E6E9EE;--acc:#2F5BD3;--acc2:#E8EEFC;--ok:#1E9E62;--bad:#D6453D;--chip:#EEF1F5}
-html.dark{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint:#7D8A9B;--line:#2A3B4F;--acc:#5B86F0;--acc2:#24375A;--chip:#24354A;--ok:#4CC98A;--bad:#F06A60}
+html.dark_unused{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint:#7D8A9B;--line:#2A3B4F;--acc:#5B86F0;--acc2:#24375A;--chip:#24354A;--ok:#4CC98A;--bad:#F06A60}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;font-size:17px;line-height:1.45}
 button,input,textarea,select{font:inherit;color:inherit}
@@ -126,3 +126,19 @@ textarea.field{min-height:96px;resize:vertical;line-height:1.5}
 .sheet .help{font-size:13px;color:var(--sub);margin-top:6px;line-height:1.5}
 .sheet select.field{appearance:none;-webkit-appearance:none}
 .row2{display:flex;gap:10px}.row2>*{flex:1}
+
+/* 管理页：多彩 */
+html.admin .ucard{padding:16px}
+html.admin .uhd{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+html.admin .uhd b{flex:1;font-size:21px}
+html.admin .av{width:40px;height:40px;border-radius:14px;color:#fff;font-size:19px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+html.admin .ucard .lk{background:rgba(255,255,255,.75)}
+html.admin .ucard .lk button{background:#fff}
+html.admin .ucard .chl{border-top:1px solid rgba(20,32,46,.08)}
+html.admin .ucard .acts button{background:rgba(255,255,255,.8);border:0;font-size:14px;padding:7px 13px}
+html.admin .stat:nth-child(1){background:#E8EFFF}.stat:nth-child(1) .v{color:#2F5BD3}
+html.admin .stat:nth-child(2){background:#FFF1E6}.stat:nth-child(2) .v{color:#C25E14}
+html.admin .stat:nth-child(3){background:#E5F6EE}
+html.admin h1{margin-bottom:14px}
+.cal .d button.lun{font-size:14px;font-weight:500}
+.cal .d button.lun small{font-size:10px}
