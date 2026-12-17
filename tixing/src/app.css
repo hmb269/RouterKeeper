@@ -202,3 +202,9 @@ h1{margin-bottom:10px}
 .prev .v.pl{font-size:15px;padding:3px 0;border-top:1px dashed rgba(30,36,64,.08)}
 .prev .v.pl:first-of-type{border-top:0}
 .prev .v.pl b{color:var(--acc);font-weight:600}
+
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:12px 0 2px;background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.8);border-radius:14px;padding:4px}
+.tabs button{border:0;background:transparent;border-radius:11px;padding:9px 0;font-size:15px;color:var(--sub);cursor:pointer}
+.tabs button.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 4px rgba(30,36,64,.08)}
+.rem.hl{animation:hl 1.6s ease 2}
+@keyframes hl{0%,100%{box-shadow:0 6px 18px rgba(80,60,160,.10)}50%{box-shadow:0 0 0 3px #6C5CE7,0 10px 30px rgba(108,92,231,.35)}}

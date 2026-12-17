@@ -145,19 +145,24 @@ function relNext(ms) {
 }
 function renderList() {
   const now = Date.now(), tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
-  const rs = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
+  const TAB = store("tx_tab") === "bday" ? "bday" : "rem";
+  const all = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
+  const rs = all.filter(x => (x.r.kind === "bday") === (TAB === "bday"));
   rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
-  const next = rs.find(x => x.nx);
+  const next = [...all].filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
+  const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
   app.innerHTML = `
     ${S.admin ? `<div class="adm"><span>你正在以管理员身份查看</span><a href="/admin">返回管理页</a></div>` : ""}
     ${homeTip()}
     <div class="kicker">${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
-    <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每年农历三月十二早上九点提醒妈妈生日"></textarea>
-      <button id="aigo">✨ 帮我填好</button></div>
-    ${rs.length ? `<div class="lhd">全部 ${rs.length} 条 · 向左滑可以删除</div>` : ""}
-    ${rs.length ? rs.map(({ r, nx }, i) => {
+    <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每天早上 8 点提醒吃药；妈妈农历腊月初九生日，提前 3 天提醒"></textarea>
+      <button id="aigo">✨ 帮我加好</button></div>
+    <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
+    ${rs.length ? `<div class="lhd">向左滑可以删除，点开可以修改</div>` : ""}
+    ${TAB === "bday" ? (rs.length ? rs.map(x => bdayCard(x, now)).join("") : `<div class="empty card"><div style="font-size:44px">🎂</div>还没有生日<br>加上后，到日子前几天会每天提醒</div>`) :
+    rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
       const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
       const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
@@ -171,8 +176,10 @@ function renderList() {
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
-    <button class="fab" id="add">＋ 加一条提醒</button>`;
-  $("#add").onclick = () => openEdit(null);
+    <button class="fab" id="add">${TAB === "bday" ? "＋ 加一个生日" : "＋ 加一条提醒"}</button>`;
+  $("#add").onclick = () => (TAB === "bday" ? openBday(null) : openEdit(null));
+  app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); renderList(); }));
+  if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); } window.__hl = null; }
   const say = $("#say");
   say.value = store("tx_say") || "";
   say.oninput = () => store("tx_say", say.value);
@@ -207,23 +214,42 @@ function renderList() {
       if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
       if (rw.classList.contains("open")) return rw.classList.remove("open");
       if (app.querySelector(".rw.open")) { app.querySelectorAll(".rw.open").forEach(o => o.classList.remove("open")); return; }
-      openEdit(S.reminders.find(r => r.id === rw.dataset.id));
+      const r0 = S.reminders.find(r => r.id === rw.dataset.id);
+      r0 && r0.kind === "bday" ? openBday(r0) : openEdit(r0);
     });
     rw.querySelector("[data-del]").onclick = () => delRem(S.reminders.find(r => r.id === rw.dataset.id));
   });
 }
 async function runAI(heard) {
+  if (REC) { stopRec(); return; }   // 正在听：先停下，听完会自动接着加
   const say = $("#say"), b = $("#aigo");
   const v = (say ? say.value : "").trim();
   if (!v) { if (say) say.focus(); return toast("先说一句话或打字，比如：每天早上 8 点提醒吃药"); }
   if (b) { b.disabled = true; b.textContent = "AI 理解中…"; }
+  let d = null;
   try {
-    const j = await api(UB + "/ai", { say: v });
+    d = (await api(UB + "/ai", { say: v })).draft;
+    if (!d.to || !d.to.length) {
+      const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
+      d.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
+    }
+    if (d.kind === "bday") { d.mode = "yearly"; d.name = (d.who || "") + "生日"; if (!d.text) d.text = "{倒数}是{谁}{几岁}生日 🎂"; }
+    const before = new Set(S.reminders.map(r => r.id));
+    const j = await api(UB + "/save", { r: d });
+    S.reminders = j.reminders;
+    const added = j.reminders.find(r => !before.has(r.id));
     store("tx_say", "");
-    openEdit(null, j.draft);
-    setTimeout(() => toast((heard ? `听到的是：「${v}」\n` : "") + "AI 填好了，看看对不对再保存"), 300);
-  } catch (err) { fail(err); }
-  if (b) { b.disabled = false; b.textContent = "✨ 帮我填好"; }
+    if (say) say.value = "";
+    store("tx_tab", d.kind === "bday" ? "bday" : "rem");
+    window.__hl = added && added.id;
+    renderList();
+    const what = added ? (added.kind === "bday" ? `${added.who}的生日 · ${bdayDate(added)}${added.pre ? " · 提前" + added.pre + "天" : ""}` : `${added.name || ""} · ${modeText(added)} ${added.times.join(" ")}`) : "";
+    toast((heard ? `听到：「${v}」\n` : "") + `✅ 加好了：${what}\n不对的话点它修改，或向左滑删除`);
+  } catch (err) {
+    if (d) { openEdit(null, d); setTimeout(() => toast("AI 填的不完整：" + err.message + "\n补一下再保存", true), 300); }
+    else fail(err);
+  }
+  if (b) { b.disabled = false; b.textContent = "✨ 帮我加好"; }
 }
 /* ---------- 语音：iPhone 先用系统自带听写，不行再录音上传 ---------- */
 let REC = null, NOSR = false;
@@ -320,6 +346,40 @@ async function sendVoice(blob) {
 async function delRem(r) {
   if (!r || !confirm(`删除「${r.name || r.text.slice(0, 20)}」？删了就不会再发，也找不回来。`)) return;
   try { const j = await api(UB + "/del", { id: r.id }); S.reminders = j.reminders; renderList(); toast("已删除"); } catch (e) { fail(e); }
+}
+function nextDay(r, from) {
+  const base = midnight(from || Date.now());
+  for (let i = 0; i < 800; i++) { const p = localParts(base + i * DAY); if (dayMatch(r, p)) return { i, p }; }
+  return null;
+}
+function ageAt(r, p) {
+  if (!r.byear) return 0;
+  const L = r.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null;
+  return (L ? L.y : p.y) - r.byear;
+}
+function bdayDate(r) { return r.ycal === "lunar" ? `农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `${r.ym}月${r.yd}日`; }
+function bdayCard({ r }, now) {
+  const off = r.on === false, nd = nextDay(r, now), age = nd ? ageAt(r, nd.p) : 0;
+  const left = !nd ? "" : nd.i === 0 ? "就是今天 🎉" : nd.i === 1 ? "明天" : nd.i === 2 ? "后天" : `还有 ${nd.i} 天`;
+  const sub = [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : ""].filter(Boolean).join(" · ");
+  const c = PAL.pink;
+  return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
+    <div class="rem ${off ? "off" : ""}">
+      <div class="ico" style="background:linear-gradient(135deg,#fff,${c[0]})">🎂</div>
+      <div class="mid"><div class="title">${esc(r.who || r.name)}${r.who ? "的生日" : ""}</div><div class="when" style="color:${c[1]}">${esc(sub)}${off ? " · 已暂停" : ""}</div></div>
+      <div class="tm"><div class="time" style="font-size:${nd && nd.i < 3 ? 20 : 18}px">${left}</div>${nd ? `<div class="more">${nd.p.y !== localParts(now).y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日</div>` : ""}</div>
+      <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
+}
+function openBday(r) {
+  const p = localParts(Date.now()), L = lunarOf(p.y, p.m, p.d);
+  const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
+  E = r ? JSON.parse(JSON.stringify(r)) : {
+    kind: "bday", who: "", name: "", mode: "yearly", ycal: "lunar", ym: L ? L.m : p.m, yd: L ? L.d : p.d, pre: 3,
+    times: ["09:00"], text: "{倒数}是{谁}{几岁}生日 🎂", days: [], mdays: [], dates: [], on: true,
+    to: last.length ? last : S.channels.length ? [S.channels[0].id] : [],
+  };
+  E.isNew = !r; E.cal = { y: p.y, m: p.m }; E.lcal = Math.floor(Date.parse(p.ymd + "T00:00:00Z") / DAY); E.sel = (E.text || "").length;
+  location.hash = "edit";
 }
 async function toggle(id, on) {
   try { const j = await api(UB + "/toggle", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? "已打开" : "已关闭，不会再发"); } catch (e) { fail(e); }
@@ -449,30 +509,34 @@ function dayPart() {
   return "";
 }
 function renderEdit() {
-  const y = window.scrollY;
+  const y = window.scrollY, BD = E.kind === "bday";
   app.innerHTML = `
-    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.fromAi ? "✨ AI 帮你填好了" : E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
-    <div class="card"><div class="lbl">名字</div><input id="nm" class="plain" maxlength="60" placeholder="比如：早上吃药" value="${esc(E.name)}"></div>
+    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.fromAi ? "✨ AI 帮你填好了" : BD ? (E.isNew ? "加一个生日" : "改生日") : E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
+    ${BD ? `<div class="card"><div class="lbl">谁的生日</div><input id="who" class="plain" maxlength="20" placeholder="比如：妈妈" value="${esc(E.who || "")}"></div>`
+      : `<div class="card"><div class="lbl">名字</div><input id="nm" class="plain" maxlength="60" placeholder="比如：早上吃药" value="${esc(E.name)}"></div>`}
     <div class="card"><div class="lbl">几点发</div>
       <div class="times">${E.times.map((t, i) => `<div class="tchip"><span>${t}</span><input type="time" value="${t}" data-ti="${i}" aria-label="改时间">${E.times.length > 1 ? `<button class="x" data-tx="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
       ${E.times.length < 12 ? `<button class="addt" id="addt">＋ 加时间</button>` : ""}</div></div>
-    <div class="card"><div class="lbl">哪几天</div>
+    ${BD ? `<div class="card"><div class="lbl">生日是哪天</div>${dayPart()}${preHtml()}</div>` : `<div class="card"><div class="lbl">哪几天</div>
       <div class="seg">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
-      ${dayPart()}${["monthly", "yearly", "dates"].includes(E.mode) ? preHtml() : ""}</div>
+      ${dayPart()}${["monthly", "yearly", "dates"].includes(E.mode) ? preHtml() : ""}</div>`}
     <div class="card"><div class="lbl">发什么</div>
       <textarea id="tx" class="field" maxlength="1500" placeholder="比如：记得吃降压药，饭后吃">${esc(E.text)}</textarea>
-      <div class="ins"><span>插入：</span>${TOKENS.map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
+      <div class="ins"><span>插入：</span>${(BD ? [["还有几天", "{倒数}"], ["谁", "{谁}"], ["几岁", "{几岁}"], ["农历日期", "{农历}"], ["几月几日", "{月日}"]] : TOKENS).map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
       <div class="prev" id="pv">${preview()}</div></div>
     <div class="card"><div class="lbl">推给谁</div>
       ${S.channels.length ? S.channels.map(c => `<div class="who" data-ch="${c.id}"><div class="ck ${E.to.includes(c.id) ? "on" : ""}">${E.to.includes(c.id) ? "✓" : ""}</div><div><div class="n">${esc(c.name)}</div><div class="h">${esc(c.hint)}</div></div></div>`).join("")
         : `<div class="note gray">还没有可以推送的对象，请让帮你设置的人先加上</div>`}</div>
     <button class="btn out" id="test">先发一条试试</button>
     <button class="btn pri" id="save">保存</button>
-    ${E.isNew ? "" : `<button class="btn del" id="del">删除这条提醒</button>`}`;
+    ${E.isNew ? "" : `<button class="btn del" id="del">${BD ? "删除这个生日" : "删除这条提醒"}</button>`}`;
   window.scrollTo(0, y);
+  const whoI = $("#who");
+  if (whoI) whoI.oninput = () => { E.who = whoI.value.trim(); E.name = (E.who || "") + "生日"; $("#pv").innerHTML = preview(); };
 
   $("#cancel").onclick = () => history.back();
-  $("#nm").oninput = e => { E.name = e.target.value; $("#pv").innerHTML = preview(); };
+  const nmI = $("#nm");
+  if (nmI) nmI.oninput = e => { E.name = e.target.value; $("#pv").innerHTML = preview(); };
   const tx = $("#tx");
   const keep = () => (E.sel = tx.selectionStart);
   tx.oninput = () => { E.text = tx.value; keep(); $("#pv").innerHTML = preview(); };
@@ -545,6 +609,7 @@ function renderEdit() {
     const b = e.target; b.disabled = true;
     try {
       const { isNew, cal, lcal, sel, fromAi, ...r } = E;
+      if (r.kind === "bday") { if (!r.who) { b.disabled = false; return toast("写一下是谁的生日", true); } r.name = r.who + "生日"; r.mode = "yearly"; }
       const j = await api(UB + "/save", { r });
       store("tx_to_" + CODE, r.to.join(","));
       S.reminders = j.reminders;
