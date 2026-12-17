@@ -157,7 +157,7 @@ function renderList() {
         <div class="rtop"><div class="when" style="color:${lk.c[1]}">${when}</div><div class="emo">${lk.e}</div></div>
         <div class="time">${r.times.join("  ")}</div>
         <div class="title">${esc(r.name || r.text.slice(0, 40))}</div>
-        <div class="rbot"><div class="to">推给 ${esc(chNames(r))}</div><button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
+        <div class="rbot"><div class="to">推给 ${esc(chNames(r))}</div><button class="rdel" data-del="${r.id}" aria-label="删除">删除</button><button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty"><div class="emo" style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
     <button class="fab" id="add">＋ 加一条提醒</button>`;
   $("#add").onclick = () => openEdit(null);
@@ -166,8 +166,14 @@ function renderList() {
   app.querySelectorAll(".rem").forEach(el => (el.onclick = e => {
     const sw = e.target.closest("[data-sw]");
     if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
+    const dl = e.target.closest("[data-del]");
+    if (dl) return delRem(S.reminders.find(r => r.id === dl.dataset.del));
     openEdit(S.reminders.find(r => r.id === el.dataset.id));
   }));
+}
+async function delRem(r) {
+  if (!r || !confirm(`删除「${r.name || r.text.slice(0, 20)}」？删了就不会再发，也找不回来。`)) return;
+  try { const j = await api(UB + "/del", { id: r.id }); S.reminders = j.reminders; renderList(); toast("已删除"); } catch (e) { fail(e); }
 }
 async function toggle(id, on) {
   try { const j = await api(UB + "/toggle", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? "已打开" : "已关闭，不会再发"); } catch (e) { fail(e); }

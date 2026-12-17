@@ -22,7 +22,9 @@ h2{font-size:15px;color:var(--sub);font-weight:500;margin:22px 4px 8px;display:f
 .rem .time{font-size:42px;font-weight:700;line-height:1.1;letter-spacing:.5px;margin-top:4px;word-break:break-all}
 .rem .title{font-size:21px;font-weight:700;margin-top:2px}
 .rem .rbot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}
-.rem .to{font-size:14px;color:var(--sub)}
+.rem .to{font-size:14px;color:var(--sub);flex:1;min-width:0}
+.rem .rdel{flex:none;border:0;background:rgba(255,255,255,.75);color:var(--bad);border-radius:16px;padding:6px 14px;font-size:14px;cursor:pointer}
+.rem.off .rdel{filter:none}
 .sw{flex:none;width:52px;height:32px;border-radius:16px;background:#C9CFD8;position:relative;border:0;padding:0;cursor:pointer;transition:.2s}
 .sw:after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
 .sw.on{background:var(--acc)}.sw.on:after{left:23px}
