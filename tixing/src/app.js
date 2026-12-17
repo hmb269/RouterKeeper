@@ -151,6 +151,14 @@ setInterval(async () => {
   if (added) toast(`✅ 新加了一条：${added.kind === "bday" ? added.who + "的生日" : added.name}`);
 }, 15000);
 addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
+// 快捷指令最后「打开 URL」时在链接后面加 #refresh：页面马上刷新（加完把 #refresh 去掉，下次还能再触发）
+function hashRefresh() {
+  if (!/^#refresh/i.test(location.hash)) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  if (MODE === "user" && S) { LASTLOAD = Date.now(); userLoad(true, true); }
+}
+addEventListener("hashchange", hashRefresh);
+addEventListener("load", () => { if (/^#refresh/i.test(location.hash)) history.replaceState(null, "", location.pathname + location.search); });
 addEventListener("focus", backRefresh);
 // 下拉刷新：在页面最上面往下拉，松手就重新载入
 (function pullToRefresh() {
