@@ -303,14 +303,13 @@ function adminLogin() {
 const linkOf = u => `${location.origin}/u/${u.code}`;
 function fmtT(t) { const p = localParts(t); return `${relDay(t).replace(/ 周.$/, "")} ${p.hm}`; }
 function renderAdmin() {
-  const c = A.cfg;
   app.innerHTML = `
     <div class="kicker">只有你能进 · 管理页</div>
     <h1>定时提醒</h1>
     <div class="stats"><div class="stat"><div class="k">用户</div><div class="v">${A.users.length}</div></div>
       <div class="stat"><div class="k">提醒</div><div class="v">${A.total}</div></div>
       <div class="stat"><div class="k">今天已发</div><div class="v g">${A.sentToday}</div></div></div>
-    ${!c.corpid || !c.hasSecret ? `<div class="tip" style="margin-top:12px"><div>还没填企业微信应用，推到微信会发不出去。先到最下面填好。</div></div>` : ""}
+    ${!A.apps.length ? `<div class="tip" style="margin-top:12px"><div>还没加企业微信应用，推到微信会发不出去。先到最下面加一个。</div></div>` : ""}
     <h2>用户 <button class="pill" id="addu">＋ 加用户</button></h2>
     ${A.users.length ? A.users.map(u => `<div class="card">
       <div class="uhd"><b>${esc(u.name)}</b><span>${u.count} 条提醒</span></div>
@@ -323,14 +322,17 @@ function renderAdmin() {
     <h2>最近发送 ${A.log.length ? `<button class="link" id="clr" style="font-size:14px">清空</button>` : ""}</h2>
     <div class="card">${A.log.length ? A.log.map(l => `<div class="log"><div class="s ${l.ok ? (l.test ? "tst" : "") : "bad"}">${l.ok ? (l.test ? "试发" : "成功") : "失败"}</div>
       <div><div class="a">${esc(l.r)}</div><div class="b">${fmtT(l.t)} · ${esc(l.u)} → ${esc(l.ch)}${l.re ? (l.ok ? " · 重试后成功" : " · 重试也失败") : ""}${l.ok ? "" : `<br>${esc(l.err)}`}</div></div></div>`).join("") : `<div class="sm">还没有发送记录</div>`}</div>
-    <h2>企业微信应用</h2>
+    <h2>企业微信应用 <button class="pill" id="addapp">＋ 加应用</button></h2>
     <div class="card">
-      <div class="sm" style="margin-top:0">推到微信用的。在这里填一次，给每个用户加「企业微信成员」类的推送对象就行。</div>
-      <div class="f"><div class="lbl">企业ID（corpid）</div><input class="field" id="corpid" value="${esc(c.corpid)}" autocomplete="off"></div>
-      <div class="row2"><div class="f"><div class="lbl">AgentId</div><input class="field" id="agentid" inputmode="numeric" value="${esc(c.agentid)}"></div>
-        <div class="f"><div class="lbl">失败通知谁（账号）</div><input class="field" id="notify" value="${esc(c.notify)}" placeholder="可不填" autocomplete="off"></div></div>
-      <div class="f" style="margin-top:12px"><div class="lbl">Secret</div><input class="field" id="secret" type="password" placeholder="${c.hasSecret ? "已填写，不改就留空" : "应用详情页里的 Secret"}" autocomplete="new-password"></div>
-      <div class="row2"><button class="btn out" id="wxt">发条测试</button><button class="btn pri" id="wxs">保存</button></div>
+      <div class="sm" style="margin-top:0">推到微信用的。可以加好几个，给用户加「企业微信成员」推送对象时选用哪个。</div>
+      ${A.apps.length ? A.apps.map(a => `<div class="chrow" data-app="${a.id}"><div class="n">${esc(a.name)}</div><div class="t">${esc(a.corpid)} · ${esc(a.agentid)}${a.hasSecret ? "" : " · <b style='color:var(--bad)'>没填 Secret</b>"}${a.used.length ? `<br>${esc(a.used.join("、"))} 在用` : ""}</div></div>`).join("") : `<div class="sm">还没有，点右上角「加应用」</div>`}
+    </div>
+    <h2>发送失败通知你</h2>
+    <div class="card">
+      <div class="sm" style="margin-top:0">有提醒没发出去时，用这个应用发一条给你。账号不填就不通知。</div>
+      <div class="row2"><div class="f"><div class="lbl">用哪个应用</div><select class="field" id="nfa">${A.apps.map(a => `<option value="${a.id}" ${a.id === A.notify.app ? "selected" : ""}>${esc(a.name)}</option>`).join("") || `<option value="">（先加应用）</option>`}</select></div>
+        <div class="f"><div class="lbl">你的成员账号</div><input class="field" id="nfu" value="${esc(A.notify.user)}" placeholder="可不填" autocomplete="off"></div></div>
+      <button class="btn pri" id="nfs">保存</button>
     </div>
     <button class="btn del" id="out">退出登录</button>
     <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
@@ -346,14 +348,32 @@ function renderAdmin() {
   app.querySelectorAll("[data-more]").forEach(b => (b.onclick = () => moreSheet(U(b.dataset.more))));
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
-  $("#wxs").onclick = async () => {
-    try { await api("/api/admin/cfg", { corpid: $("#corpid").value, agentid: $("#agentid").value, secret: $("#secret").value, notify: $("#notify").value }); toast("保存好了"); adminLoad(); } catch (e) { fail(e); }
-  };
-  $("#wxt").onclick = async () => {
-    const to = $("#notify").value.trim() || prompt("发给哪个成员账号？（企业微信后台 → 通讯录 → 成员的「账号」）");
-    if (!to) return;
-    try { await api("/api/admin/wxtest", { touser: to }); toast("发出去了，看看微信收到没有"); } catch (e) { fail(e); }
-  };
+  $("#addapp").onclick = () => appSheet(null);
+  app.querySelectorAll("[data-app]").forEach(el => (el.onclick = () => appSheet(A.apps.find(a => a.id === el.dataset.app))));
+  $("#nfs").onclick = () => act("notify", { app: $("#nfa").value, user: $("#nfu").value }, "保存好了");
+}
+function appSheet(a) {
+  sheet(a ? esc(a.name) : "加企业微信应用", `
+    <div class="f"><div class="lbl">名字（自己认得就行）</div><input class="field" id="an" value="${esc(a?.name || "")}" placeholder="比如：家里提醒"></div>
+    <div class="f"><div class="lbl">企业ID（corpid）</div><input class="field" id="ac" value="${esc(a?.corpid || "")}" placeholder="ww 开头" autocomplete="off">
+      <div class="help">企业微信管理后台 → 我的企业 → 最下面「企业ID」。</div></div>
+    <div class="f"><div class="lbl">AgentId</div><input class="field" id="ag" inputmode="numeric" value="${esc(a?.agentid || "")}" autocomplete="off"></div>
+    <div class="f"><div class="lbl">Secret</div><input class="field" id="as" type="password" placeholder="${a?.hasSecret ? "已填写，不改就留空" : "应用详情页里的 Secret"}" autocomplete="new-password">
+      <div class="help">应用管理 → 点开这个应用 → AgentId 和 Secret 都在这页。</div></div>
+    ${a ? `<div class="f"><div class="lbl">发条测试给（成员账号）</div><input class="field" id="at" value="${esc(A.notify.user)}" autocomplete="off"></div><button class="btn out" id="tst">发条测试</button>` : ""}
+    <button class="btn pri" id="ok">保存</button>
+    ${a ? `<button class="btn del" id="dl">删除这个应用</button>` : ""}`, (m, close) => {
+    const q = s => m.querySelector(s);
+    q("#ok").onclick = () => act("app", { id: a?.id, name: q("#an").value, corpid: q("#ac").value, agentid: q("#ag").value, secret: q("#as").value }, "保存好了", close);
+    if (a) {
+      q("#tst").onclick = async e => {
+        e.target.disabled = true;
+        try { await api("/api/admin/apptest", { id: a.id, touser: q("#at").value }); toast("发出去了，看看微信收到没有"); } catch (err) { fail(err); }
+        e.target.disabled = false;
+      };
+      q("#dl").onclick = () => confirm(`删除应用「${a.name}」？`) && act("delapp", { id: a.id }, "已删除", close);
+    }
+  });
 }
 async function copy(s) {
   try { await navigator.clipboard.writeText(s); toast("链接已复制"); }
@@ -408,7 +428,8 @@ function chFields(type, ch) {
   const same = ch && ch.type === type;
   const keepPh = v => (same && v ? `已填写：${v}，不改就留空` : "");
   switch (type) {
-    case "wxapp": return `<div class="f"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
+    case "wxapp": return `${A.apps.length > 1 ? `<div class="f"><div class="lbl">用哪个企业微信应用</div><select class="field" id="f_app">${A.apps.map(a => `<option value="${a.id}" ${a.id === (same && ch.app) ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>` : !A.apps.length ? `<div class="tip">先在管理页下面加一个企业微信应用</div>` : ""}
+      <div class="f"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
       <div class="help">企业微信管理后台 → 通讯录 → 点开成员 → 「账号」那一栏。成员要在这个应用的「可见范围」里；家人想在普通微信里收，要先用微信扫码关注你企业的「微信插件」。</div></div>`;
     case "wxbot": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
       <div class="help">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。</div></div>`;
@@ -435,7 +456,7 @@ function chSheet(u, ch) {
     const q = s => m.querySelector(s);
     q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); };
     const val = id => (q("#" + id) ? q("#" + id).value : "");
-    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
+    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
     if (ch) {
       q("#tst").onclick = async e => {
         e.target.disabled = true;

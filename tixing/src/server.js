@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -156,7 +156,7 @@ async function userApi(act, b, env, u, admin) {
     const p = localParts(at);
     const name = String(b.name || "").slice(0, 60);
     const body = renderText(String(b.text || "").slice(0, MAX_TEXT) || name, p) + "\n（这是试发的一条）";
-    const cfg = await getJ(env, "cfg", {});
+    const cfg = await getCfg(env);
     const res = await sendTo(env, cfg, u, to, name || "定时提醒", body);
     await appendLog(env, res.map(x => ({ t: Date.now(), uid: u.id, u: u.name, r: name || "试发", ...x, test: 1 })));
     return json({ ok: res.every(x => x.ok), results: res });
@@ -207,7 +207,7 @@ async function adminApi(act, b, env, ip) {
 
   switch (act) {
     case "state": {
-      const cfg = await getJ(env, "cfg", {});
+      const cfg = await getCfg(env);
       const log = await getJ(env, "log", []);
       const counts = {};
       let total = 0;
@@ -216,27 +216,55 @@ async function adminApi(act, b, env, ip) {
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
       return json({
         version: VERSION,
-        cfg: { corpid: cfg.corpid || "", agentid: cfg.agentid || "", hasSecret: !!cfg.secret, notify: cfg.notify || "" },
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(adminCh) })),
+        apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
+        notify: cfg.notify,
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
         total, sentToday, log: log.slice(0, 60),
       });
     }
-    case "cfg": {
-      const cfg = await getJ(env, "cfg", {});
-      cfg.corpid = String(b.corpid || "").trim();
-      cfg.agentid = String(b.agentid || "").trim();
-      if (b.secret) cfg.secret = String(b.secret).trim();
-      cfg.notify = String(b.notify || "").trim();
+    case "app": {
+      const cfg = await getCfg(env);
+      const name = String(b.name || "").trim().slice(0, 30), corpid = String(b.corpid || "").trim(), agentid = String(b.agentid || "").trim();
+      if (!name) return json({ error: "写个名字，比如「家里提醒」" }, 400);
+      if (!/^ww[0-9a-z]{6,}$/i.test(corpid)) return json({ error: "企业ID 一般是 ww 开头的一串" }, 400);
+      if (!/^\d{4,}$/.test(agentid)) return json({ error: "AgentId 是一串数字" }, 400);
+      let a = cfg.apps.find(x => x.id === b.id);
+      if (!a) {
+        if (!b.secret) return json({ error: "填一下 Secret" }, 400);
+        if (cfg.apps.length >= 20) return json({ error: "应用太多了" }, 400);
+        a = { id: rid(8) };
+        cfg.apps.push(a);
+      }
+      Object.assign(a, { name, corpid, agentid });
+      if (b.secret) a.secret = String(b.secret).trim();
+      if (!cfg.notify.app) cfg.notify.app = a.id;
       await putJ(env, "cfg", cfg);
-      await env.DB.delete("tok");
-      wxTok = null;
+      wxTok.delete(a.id);
+      await env.DB.delete("tok:" + a.id);
+      return json({ ok: true, id: a.id });
+    }
+    case "delapp": {
+      const cfg = await getCfg(env);
+      const used = users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === b.id));
+      if (used.length) return json({ error: `还有用户在用这个应用：${used.map(u => u.name).join("、")}。先把他们的推送对象改成别的应用或删掉` }, 400);
+      cfg.apps = cfg.apps.filter(a => a.id !== b.id);
+      if (cfg.notify.app === b.id) cfg.notify.app = cfg.apps[0]?.id || "";
+      await putJ(env, "cfg", cfg);
       return json({ ok: true });
     }
-    case "wxtest": {
-      const cfg = await getJ(env, "cfg", {});
-      const to = String(b.touser || cfg.notify || "").trim();
+    case "apptest": {
+      const cfg = await getCfg(env);
+      const a = cfg.apps.find(x => x.id === b.id);
+      if (!a) return json({ error: "应用不存在了，刷新一下" }, 404);
+      const to = String(b.touser || "").trim();
       if (!to) return json({ error: "填一个成员账号来接收测试消息" }, 400);
-      await sendWxApp(env, cfg, to, "定时提醒：企业微信应用配置正常 ✅");
+      await sendWxApp(env, a, to, `定时提醒：企业微信应用「${a.name}」配置正常 ✅`);
+      return json({ ok: true });
+    }
+    case "notify": {
+      const cfg = await getCfg(env);
+      cfg.notify = { app: cfg.apps.some(a => a.id === b.app) ? b.app : cfg.apps[0]?.id || "", user: String(b.user || "").trim().replace(/[,，、\s]+/g, "|") };
+      await putJ(env, "cfg", cfg);
       return json({ ok: true });
     }
     case "user": {
@@ -284,10 +312,15 @@ async function adminApi(act, b, env, ip) {
         ch = { id: rid(8) };
         u.ch.push(ch);
       }
-      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token"]) delete ch[k];
+      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token", "app"]) delete ch[k];
       ch.type = type; ch.name = name;
       const keep = (k, v) => { v = String(v || "").trim(); if (v) ch[k] = v; };
-      if (type === "wxapp") ch.users = String(c.users || "").trim().replace(/[,，、\s]+/g, "|");
+      if (type === "wxapp") {
+        const cfg = await getCfg(env);
+        if (!cfg.apps.length) { if (!ch.type) u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "先在管理页下面加一个企业微信应用" }, 400); }
+        ch.app = cfg.apps.some(a => a.id === c.app) ? c.app : cfg.apps[0].id;
+        ch.users = String(c.users || "").trim().replace(/[,，、\s]+/g, "|");
+      }
       else if (type === "pushplus") keep("token", c.token);
       else { keep("url", c.url); if (type === "ding" || type === "feishu") { if (c.clearSecret) delete ch.secret; else keep("secret", c.secret); } }
       const need = type === "wxapp" ? ch.users : type === "pushplus" ? ch.token : ch.url;
@@ -308,7 +341,7 @@ async function adminApi(act, b, env, ip) {
     }
     case "chtest": {
       const u = findU();
-      const cfg = await getJ(env, "cfg", {});
+      const cfg = await getCfg(env);
       const res = await sendTo(env, cfg, u, [b.id], "定时提醒", "这是一条测试消息，能收到就说明设置好了 ✅", false);
       return json({ ok: res[0]?.ok, error: res[0]?.err });
     }
@@ -324,9 +357,10 @@ const TYPE_LABEL = { wxapp: "企业微信成员", wxbot: "企业微信群机器�
 const TYPE_HINT = { wxapp: "企业微信 · 在微信里收", wxbot: "企业微信群机器人", ding: "钉钉群机器人", feishu: "飞书群机器人", bark: "Bark · 苹果手机通知", pushplus: "PushPlus · 微信公众号" };
 function pubCh(c) { return { id: c.id, name: c.name, type: c.type, hint: TYPE_HINT[c.type] || "" }; }
 function mask(s) { s = String(s || ""); return s.length > 12 ? s.slice(0, 8) + "…" + s.slice(-4) : s ? "已填写" : ""; }
-function adminCh(c) {
+function adminCh(c, cfg) {
   const url = c.url ? c.url.replace(/^https:\/\/([^/?]+).*(.{4})$/, "$1/…$2") : "";
-  return { id: c.id, name: c.name, type: c.type, label: TYPE_LABEL[c.type] || c.type, users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
+  const app = c.type === "wxapp" ? appOf(cfg, c) : null;
+  return { id: c.id, name: c.name, type: c.type, label: (TYPE_LABEL[c.type] || c.type) + (app && cfg.apps.length > 1 ? " · " + app.name : app ? "" : c.type === "wxapp" ? " · 应用已删" : ""), app: app?.id || "", users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
 }
 
 /* ---------- 每分钟检查 ---------- */
@@ -340,7 +374,7 @@ async function runMinute(env, sched) {
     for (const r of rs) if (r.on !== false && (r.times || []).includes(p.hm) && dayMatch(r, p)) jobs.push({ u, r });
   }
   if (!jobs.length) return 0;
-  const cfg = await getJ(env, "cfg", {});
+  const cfg = await getCfg(env);
   const logs = [], fails = [];
   await Promise.all(jobs.map(async ({ u, r }) => {
     const body = renderText(r.text || r.name, p) || r.name;
@@ -351,8 +385,9 @@ async function runMinute(env, sched) {
     }
   }));
   await appendLog(env, logs);
-  if (fails.length && cfg.notify && cfg.corpid) {
-    await sendWxApp(env, cfg, cfg.notify, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
+  const na = cfg.apps.find(a => a.id === cfg.notify.app);
+  if (fails.length && na && cfg.notify.user) {
+    await sendWxApp(env, na, cfg.notify.user, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
   }
   return jobs.length;
 }
@@ -371,9 +406,16 @@ async function sendTo(env, cfg, u, ids, title, body, retry = true) {
   const out = [];
   const wx = chs.filter(c => c.type === "wxapp");
   const tasks = [];
-  if (wx.length) {
-    const to = [...new Set(wx.flatMap(c => c.users.split("|")).filter(Boolean))].join("|");
-    tasks.push(attempt(() => sendWxApp(env, cfg, to, body), retry).then(r => wx.forEach(c => out.push({ ch: c.name, ...r }))));
+  const groups = new Map();
+  for (const c of wx) {
+    const a = appOf(cfg, c);
+    if (!a) { out.push({ ch: c.name, ok: false, err: "它用的企业微信应用已经删掉了，到管理页改一下这个推送对象" }); continue; }
+    if (!groups.has(a.id)) groups.set(a.id, { a, chs: [] });
+    groups.get(a.id).chs.push(c);
+  }
+  for (const { a, chs } of groups.values()) {
+    const to = [...new Set(chs.flatMap(c => c.users.split("|")).filter(Boolean))].join("|");
+    tasks.push(attempt(() => sendWxApp(env, a, to, body), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
   }
   for (const c of chs.filter(c => c.type !== "wxapp")) {
     tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
@@ -391,29 +433,31 @@ async function attempt(fn, retry) {
   }
 }
 
-let wxTok = null;
-async function wxToken(env, cfg, fresh) {
-  if (!cfg.corpid || !cfg.secret || !cfg.agentid) throw new Error("管理页里还没填企业微信应用（企业ID、AgentId、Secret）");
-  const now = Date.now();
+const wxTok = new Map();
+async function wxToken(env, app, fresh) {
+  if (!app.corpid || !app.secret || !app.agentid) throw new Error(`企业微信应用「${app.name}」没填完整（企业ID、AgentId、Secret）`);
+  const now = Date.now(), sig = app.corpid + "/" + app.agentid, key = "tok:" + app.id;
   if (!fresh) {
-    if (wxTok && wxTok.exp > now && wxTok.c === cfg.corpid) return wxTok.t;
-    const k = await getJ(env, "tok", null);
-    if (k && k.exp > now && k.c === cfg.corpid) { wxTok = k; return k.t; }
+    const m = wxTok.get(app.id);
+    if (m && m.exp > now && m.c === sig) return m.t;
+    const k = await getJ(env, key, null);
+    if (k && k.exp > now && k.c === sig) { wxTok.set(app.id, k); return k.t; }
   }
-  const r = await getJSON(`https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(cfg.corpid)}&corpsecret=${encodeURIComponent(cfg.secret)}`);
-  if (!r.access_token) throw new Error(`企业微信取 token 失败：${r.errcode} ${r.errmsg || ""}`);
-  wxTok = { t: r.access_token, exp: now + (r.expires_in || 7200) * 1000 - 300e3, c: cfg.corpid };
-  await putJ(env, "tok", wxTok, { expirationTtl: Math.max(60, (r.expires_in || 7200) - 300) });
-  return wxTok.t;
+  const r = await getJSON(`https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(app.corpid)}&corpsecret=${encodeURIComponent(app.secret)}`);
+  if (!r.access_token) throw new Error(`「${app.name}」取 token 失败：${wxErr(r)}`);
+  const t = { t: r.access_token, exp: now + (r.expires_in || 7200) * 1000 - 300e3, c: sig };
+  wxTok.set(app.id, t);
+  await putJ(env, key, t, { expirationTtl: Math.max(60, (r.expires_in || 7200) - 300) });
+  return t.t;
 }
-async function sendWxApp(env, cfg, touser, content) {
+async function sendWxApp(env, app, touser, content) {
   for (let i = 0; i < 2; i++) {
-    const t = await wxToken(env, cfg, i > 0);
+    const t = await wxToken(env, app, i > 0);
     const r = await postJSON(`https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${t}`, {
-      touser, msgtype: "text", agentid: Number(cfg.agentid) || cfg.agentid, text: { content },
+      touser, msgtype: "text", agentid: Number(app.agentid) || app.agentid, text: { content },
     });
     if (r.errcode === 0) {
-      if (r.invaliduser) throw new Error(`成员账号不存在：${r.invaliduser}`);
+      if (r.invaliduser) throw new Error(`成员账号不存在或不在「${app.name}」的可见范围：${r.invaliduser}`);
       return;
     }
     if (i === 0 && [40014, 42001, 40001].includes(r.errcode)) continue;
@@ -541,6 +585,17 @@ const cookie = (n, v, age) => `${n}=${v}; Path=/; Max-Age=${age}; HttpOnly; Secu
 const clearCookie = n => `${n}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
 /* ---------- 工具 ---------- */
+async function getCfg(env) {
+  const c = await getJ(env, "cfg", {});
+  if (!Array.isArray(c.apps)) {
+    c.apps = c.corpid ? [{ id: "app1", name: "企业微信应用", corpid: c.corpid, agentid: c.agentid, secret: c.secret }] : [];
+    c.notify = { app: c.apps[0]?.id || "", user: typeof c.notify === "string" ? c.notify : "" };
+    delete c.corpid; delete c.agentid; delete c.secret;
+  }
+  if (!c.notify || typeof c.notify !== "object") c.notify = { app: c.apps[0]?.id || "", user: "" };
+  return c;
+}
+function appOf(cfg, c) { return cfg.apps.find(a => a.id === c.app) || (!c.app ? cfg.apps[0] : null); }
 async function getUsers(env) {
   const u = await getJ(env, "users", []);
   for (const x of u) x.ch = x.ch || [];
