@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.5";
+const VERSION = "2.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -166,15 +166,14 @@ async function userApi(act, b, env, u, admin) {
     return json({ ok: true, draft, model });
   }
   if (act === "voice") {
-    if (!aiOk(u.id)) return json({ error: "太快了，等几秒再试" }, 429);
+    if (!testOk("v" + u.id)) return json({ error: "太快了，等几秒再试" }, 429);
     const audio = String(b.audio || "");
     if (audio.length < 1000) return json({ error: "没录到声音，再说一次" }, 400);
     if (audio.length > 3e6) return json({ error: "说得太长了，30 秒以内就好" }, 400);
-    const text = await transcribe(env, audio);
-    if (!text) return json({ error: "没听清，靠近一点再说一次" }, 400);
     const cfg = await getCfg(env);
-    const { draft, model } = await aiParse(env, cfg, text, u);
-    return json({ ok: true, text, draft, model });
+    const { text, by } = await transcribe(env, cfg, audio);
+    if (!text) return json({ error: "没听清，靠近手机、大声一点再说一次" }, 400);
+    return json({ ok: true, text, by });
   }
   if (act === "test") {
     if (!testOk(u.id)) return json({ error: "发得太快了，等十秒再试" }, 429);
@@ -731,17 +730,38 @@ async function aiParse(env, cfg, say, u) {
   }
   throw new Error("AI 没理解成功，换个说法再试试，或者手动填（" + errText(lastErr).slice(0, 60) + "）");
 }
-async function transcribe(env, b64) {
-  if (!env.AI) throw new Error("语音要用 Cloudflare 的 Workers AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」，变量名填 AI");
+const JUNK = /订阅|点赞|打赏|转发|字幕|明镜|点点栏目|谢谢观看|感谢观看|請不吝|Amara|索兰娅|YoYo Television/i;
+async function transcribe(env, cfg, b64) {
+  let lastErr = null;
+  if (cfg.zhipuKey) {
+    try {
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const fd = new FormData();
+      fd.append("model", "glm-asr-2512");
+      fd.append("stream", "false");
+      fd.append("file", new Blob([bin], { type: "audio/wav" }), "say.wav");
+      const res = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", { method: "POST", headers: { authorization: "Bearer " + cfg.zhipuKey }, body: fd, signal: AbortSignal.timeout(30000) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`智谱听写 ${res.status} ${j.error?.message || j.message || ""}`);
+      const t = String(j.text || "").trim();
+      if (t && !JUNK.test(t)) return { text: t, by: "智谱 GLM-ASR" };
+      if (t) lastErr = new Error("没听清");
+    } catch (e) { lastErr = e; console.log("zhipu asr", errText(e)); }
+  }
+  if (!env.AI) {
+    if (lastErr) throw lastErr;
+    throw new Error("语音听写要开 AI：在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱 API Key");
+  }
   let r;
   try {
-    r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "zh", initial_prompt: "以下是普通话，请用简体中文。" });
+    r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "zh", initial_prompt: "以下是普通话的一句提醒，请用简体中文。" });
   } catch (e) {
     console.log("whisper turbo", errText(e));
     const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
     r = await env.AI.run("@cf/openai/whisper", { audio: [...bin] });
   }
-  return String(r?.text || "").trim();
+  const t = String(r?.text || "").trim();
+  return { text: JUNK.test(t) ? "" : t, by: "Whisper" };
 }
 function aiDraft(o, u) {
   const hm = t => { const m = String(t).match(/(\d{1,2})[:：点](\d{0,2})/); if (!m) return null; const h = +m[1], mi = +(m[2] || 0); return h < 24 && mi < 60 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : null; };

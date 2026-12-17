@@ -172,18 +172,7 @@ function renderList() {
   const say = $("#say");
   say.value = store("tx_say") || "";
   say.oninput = () => store("tx_say", say.value);
-  $("#aigo").onclick = async e => {
-    const b = e.currentTarget, v = say.value.trim();
-    if (!v) { say.focus(); return toast("先在框里说一句话，比如：每天早上 8 点提醒吃药"); }
-    b.disabled = true; b.textContent = "AI 正在理解…";
-    try {
-      const j = await api(UB + "/ai", { say: v });
-      store("tx_say", "");
-      openEdit(null, j.draft);
-      setTimeout(() => toast("AI 填好了，看看对不对，再点保存"), 300);
-    } catch (err) { fail(err); }
-    b.disabled = false; b.textContent = "✨ 帮我填好";
-  };
+  $("#aigo").onclick = () => runAI();
   $("#mic").onclick = () => (REC ? stopRec() : startRec());
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
@@ -219,9 +208,58 @@ function renderList() {
     rw.querySelector("[data-del]").onclick = () => delRem(S.reminders.find(r => r.id === rw.dataset.id));
   });
 }
-/* ---------- 语音 ---------- */
-let REC = null;
-async function startRec() {
+async function runAI(heard) {
+  const say = $("#say"), b = $("#aigo");
+  const v = (say ? say.value : "").trim();
+  if (!v) { if (say) say.focus(); return toast("先说一句话或打字，比如：每天早上 8 点提醒吃药"); }
+  if (b) { b.disabled = true; b.textContent = "AI 理解中…"; }
+  try {
+    const j = await api(UB + "/ai", { say: v });
+    store("tx_say", "");
+    openEdit(null, j.draft);
+    setTimeout(() => toast((heard ? `听到的是：「${v}」\n` : "") + "AI 填好了，看看对不对再保存"), 300);
+  } catch (err) { fail(err); }
+  if (b) { b.disabled = false; b.textContent = "✨ 帮我填好"; }
+}
+/* ---------- 语音：iPhone 先用系统自带听写，不行再录音上传 ---------- */
+let REC = null, NOSR = false;
+function micUI(on, busy) {
+  const m = $("#mic"), say = $("#say");
+  if (m) { m.classList.toggle("on", !!on); m.textContent = busy ? "⏳" : on ? "■" : "🎤"; m.disabled = !!busy; }
+  if (say) say.placeholder = on ? "正在听…说完点 ■（最多 30 秒）" : busy ? "正在听写…" : "点 🎤 直接说，或者打字，比如：每年农历三月十二早上九点提醒妈妈生日";
+}
+function startRec() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR && !NOSR) return startSR(SR);
+  return startMR();
+}
+function startSR(SR) {
+  const say = $("#say"), r = new SR();
+  let fin = "", got = false, fellBack = false;
+  r.lang = "zh-CN"; r.interimResults = true; r.continuous = true;
+  r.onresult = e => {
+    let mid = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else mid += t; }
+    got = true;
+    if (say) say.value = (fin + mid).trim();
+  };
+  r.onerror = e => {
+    if (e.error === "not-allowed") { toast("没有麦克风或语音识别权限：到 设置 → Safari（或这个 App）里允许麦克风和语音识别", true); return; }
+    if (!got && ["network", "service-not-allowed", "audio-capture", "language-not-supported"].includes(e.error)) { NOSR = true; fellBack = true; }
+  };
+  r.onend = () => {
+    if (REC && REC.sr === r) { clearTimeout(REC.timer); REC = null; }
+    micUI(false);
+    if (fellBack) return startMR();
+    const v = say ? say.value.trim() : "";
+    if (v) runAI(true); else if (got === false) toast("没听到声音，再点 🎤 说一次", true);
+  };
+  try { r.start(); } catch { NOSR = true; return startMR(); }
+  if (say) say.value = "";
+  REC = { sr: r, timer: setTimeout(stopRec, 30000) };
+  micUI(true);
+}
+async function startMR() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast("这个浏览器不能录音，可以点输入框，用键盘上的话筒说", true);
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
@@ -231,17 +269,18 @@ async function startRec() {
   mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" })); };
   mr.start();
   REC = { mr, t0: Date.now(), timer: setTimeout(stopRec, 30000) };
-  const m = $("#mic"), say = $("#say");
-  if (m) { m.classList.add("on"); m.textContent = "■"; }
-  if (say) { say.value = ""; say.placeholder = "正在听…说完点 ■（最多 30 秒）"; }
+  const say = $("#say");
+  if (say) say.value = "";
+  micUI(true);
 }
 function stopRec() {
   if (!REC) return;
   clearTimeout(REC.timer);
-  const r = REC; REC = null;
+  const r = REC;
+  if (r.sr) { try { r.sr.stop(); } catch {} return; }
+  REC = null;
   if (r.mr.state !== "inactive") r.mr.stop();
-  const m = $("#mic");
-  if (m) { m.classList.remove("on"); m.textContent = "⏳"; m.disabled = true; }
+  micUI(false, true);
 }
 async function toWav16k(blob) {
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
@@ -262,19 +301,17 @@ async function toWav16k(blob) {
   return btoa(bin);
 }
 async function sendVoice(blob) {
-  const m = $("#mic"), say = $("#say");
+  const say = $("#say");
+  let ok = false;
   try {
     if (blob.size < 1500) throw new Error("没录到声音，再说一次");
-    if (say) say.placeholder = "正在听写、理解…";
     const audio = await toWav16k(blob);
     const j = await api(UB + "/voice", { audio });
-    openEdit(null, j.draft);
-    setTimeout(() => toast(`听到的是：「${j.text}」\nAI 填好了，看看对不对再保存`), 300);
-  } catch (e) {
-    if (say) { say.placeholder = "点 🎤 直接说，或者打字"; }
-    fail(e);
-  }
-  if (m) { m.disabled = false; m.textContent = "🎤"; }
+    if (say) { say.value = j.text; store("tx_say", j.text); }
+    ok = true;
+  } catch (e) { fail(e); }
+  micUI(false);
+  if (ok) runAI(true);
 }
 async function delRem(r) {
   if (!r || !confirm(`删除「${r.name || r.text.slice(0, 20)}」？删了就不会再发，也找不回来。`)) return;
