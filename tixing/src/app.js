@@ -358,7 +358,7 @@ function renderAdmin() {
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
   app.querySelectorAll("[data-app]").forEach(el => (el.onclick = () => appSheet(A.apps.find(a => a.id === el.dataset.app))));
-  $("#nfs").onclick = () => act("notify", { app: $("#nfa").value, user: $("#nfu").value }, "保存好了");
+  $("#nfs").onclick = () => act("notify", { app: $("#nfa").value, user: $("#nfu").value }, $("#nfu").value.trim() ? "保存好了，发不出去时会通知你" : "保存好了（没填账号，发不出去时不通知）");
 }
 function appSheet(a) {
   sheet(a ? esc(a.name) : "加企业微信应用", `

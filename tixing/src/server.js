@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.6";
+const VERSION = "1.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -244,7 +244,7 @@ async function adminApi(act, b, env, ip) {
       if (!cfg.notify.app) cfg.notify.app = a.id;
       await putJ(env, "cfg", cfg);
       wxTok.delete(a.id);
-      await env.DB.delete("tok:" + a.id);
+      await delK(env, "tok:" + a.id);
       return json({ ok: true, id: a.id });
     }
     case "delapp": {
@@ -301,7 +301,7 @@ async function adminApi(act, b, env, ip) {
       const u = findU();
       users.splice(users.indexOf(u), 1);
       await saveUsers();
-      await env.DB.delete("r:" + u.id);
+      await delK(env, "r:" + u.id);
       return json({ ok: true });
     }
     case "ch": {
@@ -587,7 +587,7 @@ async function addFail(env, ip) {
   return f.until ? "密码错了 5 次，锁定 15 分钟" : `密码不对（还能试 ${5 - f.n} 次）`;
 }
 async function clearFail(env, ip) {
-  if (await env.DB.get("fail:" + ip)) await env.DB.delete("fail:" + ip);
+  if (await env.DB.get("fail:" + ip)) await delK(env, "fail:" + ip);
 }
 function getCookie(req, name) {
   const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
@@ -613,8 +613,23 @@ async function getUsers(env) {
   for (const x of u) x.ch = x.ch || [];
   return u;
 }
-async function getJ(env, k, def) { const v = await env.DB.get(k, "json"); return v ?? def; }
-async function putJ(env, k, v, opt) { await env.DB.put(k, JSON.stringify(v), opt); }
+// KV 写完后最多要等 60 秒各处才读得到新值；刚写过的先从内存里读，免得改完一刷新又变回旧的
+const recent = new Map();
+async function getJ(env, k, def) {
+  const m = recent.get(k);
+  if (m && Date.now() - m.t < 65000) return m.s == null ? def : JSON.parse(m.s);
+  const v = await env.DB.get(k, "json");
+  return v ?? def;
+}
+async function putJ(env, k, v, opt) {
+  const s = JSON.stringify(v);
+  await env.DB.put(k, s, opt);
+  recent.set(k, { s, t: Date.now() });
+}
+async function delK(env, k) {
+  await env.DB.delete(k);
+  recent.set(k, { s: null, t: Date.now() });
+}
 function rid(n, mixed) {
   const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";
   const b = crypto.getRandomValues(new Uint8Array(n));
