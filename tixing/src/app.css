@@ -250,3 +250,7 @@ body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(sa
 
 .nextcard b{color:var(--ink)}
 .dock textarea::placeholder{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nextcard{background:rgba(255,255,255,.45)!important;border:1px solid rgba(255,255,255,.8)!important;border-radius:14px!important;box-shadow:none!important;padding:12px 14px!important;margin:12px 0 2px!important}
+.nextcard+.tabs{margin-top:10px}
+.nextcard{min-height:50px;display:flex!important;align-items:center;white-space:nowrap;overflow:hidden}
+.nextcard b{margin:0 2px;overflow:hidden;text-overflow:ellipsis}
