@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.7";
+const VERSION = "4.8";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -233,7 +233,7 @@ async function userApi(act, b, env, u, admin) {
     const all = admin ? await getUsers(env) : [];
     const canSync = admin && (u.sync || !all.some(x => x.sync));
     const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION });
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);

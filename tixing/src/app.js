@@ -22,7 +22,7 @@ function lookOf(r, i) {
   const keys = Object.keys(PAL);
   return { e: "🔔", c: PAL[keys[i % keys.length]] };
 }
-let S = null, E = null, A = null, SEL = null;
+let S = null, E = null, A = null, SEL = null, SIMHIDE = false;
 
 function toast(msg, bad) {
   const t = $("#toast");
@@ -117,6 +117,8 @@ async function userLoad(quiet) {
   // 服务器上换了新版本，页面自动换成新的
   if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
   S = j;
+  // 管理员看别人的页面：默认模拟成他们自己打开的样子（没有管理按钮、没有同步）
+  if (S.admin && !S.me && store("tx_sim") !== "0") { S.sim = true; S.admin = false; S.others = undefined; }
   if (quiet && (E || SEL || REC || document.querySelector(".mask"))) return;   // 正在编辑就先不动页面
   route();
   if (S.air) loadAir(quiet);
@@ -232,6 +234,7 @@ function renderList() {
   const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
   app.innerHTML = `
     ${homeTip()}
+    ${S.sim && !SIMHIDE ? `<div class="simpill"><a href="/admin">👀 模拟「${esc(S.name)}」看到的样子 · 返回管理</a><button id="simx" aria-label="隐藏">✕</button></div>` : ""}
     <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${S.air ? `<div class="aircard" id="air">${airHtml()}</div>` : ""}
@@ -258,6 +261,7 @@ function renderList() {
       : `<div class="dock"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="1" maxlength="300" placeholder="${TAB === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒"}"></textarea><button id="aigo"></button></div>`}`;
   const ac = $("#air");
   if (ac) ac.onclick = () => loadAir(true);
+  if ($("#simx")) $("#simx").onclick = () => { SIMHIDE = true; renderList(); toast("已隐藏，现在和他们看到的一模一样。要回管理页：退出重进 /admin"); };
 
   if ($("#selm")) $("#selm").onclick = () => { SEL = new Set(); renderList(); };
   if ($("#selx")) $("#selx").onclick = () => { SEL = null; renderList(); };
@@ -852,6 +856,7 @@ function renderAdmin() {
       <div class="stat"><div class="k">今天已发</div><div class="v g">${A.sentToday}</div></div></div>
     ${!A.apps.length ? `<div class="tip" style="margin-top:12px"><div>还没加企业微信应用，推到微信会发不出去。先到最下面加一个。</div></div>` : ""}
     <h2>用户 <button class="pill" id="addu">＋ 加用户</button></h2>
+    <label class="who simtog"><input type="checkbox" id="simon" ${store("tx_sim") !== "0" ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">点「看他们的提醒」时，模拟他们自己打开</div><div class="h">看到的和他们一模一样：没有 ⚙︎、没有同步，增删改照常能用。你自己的页面不受影响</div></div></label>
     ${A.users.length ? A.users.map((u, i) => { const c = Object.values(PAL)[i % 6]; return `<div class="card ucard">
       <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
@@ -907,6 +912,7 @@ function renderAdmin() {
     <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
 
   $("#addu").onclick = () => userSheet();
+  $("#simon").onchange = e => { store("tx_sim", e.target.checked ? "1" : "0"); toast(e.target.checked ? "已打开模拟" : "已关闭模拟：看别人页面时会带管理按钮"); };
   $("#cks").onclick = () => act("checkcfg", { time: $("#ckt").value, weekly: $("#ckw").checked, off: $("#cko").value === "0" }, $("#cko").value === "0" ? "已关闭每天自检" : `保存好了，每天 ${$("#ckt").value} 自检`);
   $("#ckn").onclick = async () => {
     const b = $("#ckn"); b.disabled = true; b.textContent = "检查中…";

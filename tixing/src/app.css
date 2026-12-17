@@ -273,3 +273,7 @@ html,body{overscroll-behavior-y:contain}
 .acci{padding:10px 0;border-top:1px solid rgba(30,36,64,.08);font-size:14px;line-height:1.5}
 .acci:first-of-type{border-top:0}.acci.bad .acct{color:#DC2626}
 .acct{font-weight:600}.accd{color:var(--ink)}.accw{color:#6b7280;font-size:13px;word-break:break-all}
+.simpill{position:fixed;top:calc(env(safe-area-inset-top) + 6px);left:50%;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:2px;background:rgba(30,36,64,.82);border-radius:16px;padding:4px 4px 4px 12px;box-shadow:0 4px 14px rgba(30,36,64,.2);max-width:calc(100% - 24px)}
+.simpill a{color:#fff;font-size:13px;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.simpill button{border:0;background:transparent;color:rgba(255,255,255,.7);font-size:14px;width:28px;height:24px;cursor:pointer}
+.simtog{margin:-4px 0 12px;background:rgba(255,255,255,.5);border-radius:14px;padding:10px 12px}
