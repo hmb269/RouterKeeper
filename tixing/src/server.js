@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.4";
+const VERSION = "3.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -155,7 +155,7 @@ async function userApi(act, b, env, u, admin) {
   const key = "r:" + u.id;
   if (act === "") {
     const rs = await getJ(env, key, []);
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs });
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
@@ -167,6 +167,17 @@ async function userApi(act, b, env, u, admin) {
     }
     await putJ(env, key, rs);
     return json({ ok: true, reminders: rs });
+  }
+  if (act === "air") {
+    if (!u.air) return json({ error: "没开家里空气" }, 403);
+    const cfg = await getCfg(env);
+    if (!cfg.rk || !cfg.rk.host) return json({ error: "管理页还没填路由管家的连接设置" }, 400);
+    const now = Date.now();
+    if (airCache && now - airCache.t < 8000 && !b.force) return json({ ok: true, ...airCache.v, cached: true });
+    const d = await rkCall(cfg.rk, "air.status", {});
+    const v = { now: d.now || null, host: d.host || "", at: now };
+    airCache = { t: now, v };
+    return json({ ok: true, ...v });
   }
   if (act === "delmany") {
     const ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(String));
@@ -291,7 +302,8 @@ async function adminApi(act, b, env, ip) {
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
     }
@@ -378,6 +390,34 @@ async function adminApi(act, b, env, ip) {
       u.ver = (u.ver || 1) + 1;
       await saveUsers();
       return json({ ok: true, code: u.code });
+    }
+    case "useropt": {
+      const u = findU();
+      if ("air" in b) u.air = !!b.air;
+      await saveUsers();
+      return json({ ok: true });
+    }
+    case "rk": {
+      const cfg = await getCfg(env);
+      if (b.clear) { delete cfg.rk; await putJ(env, "cfg", cfg); return json({ ok: true }); }
+      let t = String(b.text || "").trim();
+      const i = t.indexOf("路由管家设置:");
+      if (i >= 0) t = t.slice(i + 7);
+      t = t.replace(/\s+/g, "");
+      let o;
+      try { o = JSON.parse(decodeURIComponent(escape(atob(t)))); } catch { return json({ error: "看不懂这串内容：请在路由管家「设置 → 只复制连接设置」里复制，整串粘贴过来" }, 400); }
+      const c = o.conn || o;
+      if (!c.host || !c.token) return json({ error: "这串里没有服务器地址或令牌" }, 400);
+      cfg.rk = { host: String(c.host), port: Number(c.port) || 8883, username: String(c.username || ""), password: String(c.password || ""), token: String(c.token) };
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "rktest": {
+      const cfg = await getCfg(env);
+      if (!cfg.rk) return json({ error: "还没填路由管家的连接设置" }, 400);
+      const d = await rkCall(cfg.rk, "air.status", {});
+      airCache = { t: Date.now(), v: { now: d.now || null, host: d.host || "", at: Date.now() } };
+      return json({ ok: true, now: d.now || null, host: d.host || "" });
     }
     case "deluser": {
       const u = findU();
@@ -684,6 +724,58 @@ const cookie = (n, v, age) => `${n}=${v}; Path=/; Max-Age=${age}; HttpOnly; Secu
 const clearCookie = n => `${n}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
 /* ---------- 工具 ---------- */
+/* ---------- 路由管家：通过 MQTT 问一次路由器（只问空气，不做别的） ---------- */
+let airCache = null;
+async function rkCall(rk, action, data) {
+  let connect;
+  try { ({ connect } = globalThis.__sockets || { connect: CF_CONNECT }); } catch { throw new Error("这里不支持直连 MQTT"); }
+  const cid = "tixing-" + rid(10), reply = "home/app/resp/" + cid, id = rid(12);
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const str = t => { const b = enc.encode(t); return [b.length >> 8, b.length & 255, ...b]; };
+  const pkt = (h, body) => { const len = []; let n = body.length; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; len.push(x); } while (n); return new Uint8Array([h, ...len, ...body]); };
+  const flags = 0x02 | (rk.username ? 0x80 : 0) | (rk.password ? 0x40 : 0);
+  const conn = pkt(0x10, [...str("MQTT"), 4, flags, 0, 30, ...str(cid), ...(rk.username ? str(rk.username) : []), ...(rk.password ? str(rk.password) : [])]);
+  const sub = pkt(0x82, [0, 1, ...str(reply), 0]);
+  const body = JSON.stringify({ id, token: rk.token, action, data, reply });
+  const pub = pkt(0x30, [...str("home/app/req"), ...enc.encode(body)]);
+  const sock = connect({ hostname: rk.host, port: Number(rk.port) || 8883 }, { secureTransport: Number(rk.port) === 1883 ? "off" : "on" });
+  const w = sock.writable.getWriter(), r = sock.readable.getReader();
+  let buf = new Uint8Array(0);
+  const need = async n => { while (buf.length < n) { const { value, done } = await r.read(); if (done) throw new Error("路由管家的服务器断开了"); const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb; } };
+  const next = async () => {
+    await need(2);
+    let mul = 1, len = 0, i = 1, b;
+    do { await need(i + 1); b = buf[i++]; len += (b & 127) * mul; mul *= 128; } while (b & 128);
+    await need(i + len);
+    const p = { type: buf[0] >> 4, body: buf.slice(i, i + len) };
+    buf = buf.slice(i + len);
+    return p;
+  };
+  const work = (async () => {
+    await w.write(conn);
+    let p = await next();
+    if (p.type !== 2) throw new Error("MQTT 没回应");
+    if (p.body[1] !== 0) throw new Error("MQTT 登录失败（账号或密码不对，代码 " + p.body[1] + "）");
+    await w.write(sub);
+    do { p = await next(); } while (p.type !== 9);
+    await w.write(pub);
+    for (;;) {
+      p = await next();
+      if (p.type !== 3) continue;
+      const tl = (p.body[0] << 8) | p.body[1], topic = dec.decode(p.body.slice(2, 2 + tl));
+      const payload = dec.decode(p.body.slice(2 + tl));
+      if (topic !== reply) continue;
+      let j; try { j = JSON.parse(payload); } catch { continue; }
+      if (j.id !== id) continue;
+      if (!j.ok) throw new Error("路由器说：" + (j.msg || "出错了"));
+      return j.data || {};
+    }
+  })();
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("路由器 8 秒没回应（家里断网或路由管家没在运行？）")), 8000));
+  try { return await Promise.race([work, timeout]); }
+  finally { try { await w.write(new Uint8Array([0xe0, 0])); } catch {} try { sock.close(); } catch {} }
+}
+
 /* ---------- AI：一句话加提醒 ---------- */
 const AI_MODELS = ["@cf/zai-org/glm-4.7-flash", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/mistralai/mistral-small-3.1-24b-instruct"];
 let aiGood = "", aiLast = "";

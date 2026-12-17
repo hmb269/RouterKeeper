@@ -103,6 +103,39 @@ const UB = "/api/u/" + CODE;
 async function userLoad() {
   try { S = await api(UB); } catch (e) { return fail(e); }
   route();
+  if (S.air) loadAir(false);
+}
+let AIR = null, AIRBUSY = false;
+const AIRK = [["co2", "CO₂", "ppm"], ["pm25", "PM2.5", ""], ["temp", "温度", "°"], ["hum", "湿度", "%"], ["tvoc", "TVOC", ""]];
+function airLv(k, v) {
+  if (v == null) return ["--", "#9097B0"];
+  const G = "#1E9E62", Y = "#C98A00", O = "#E0601F", R = "#D6453D", B = "#2F6BEA";
+  if (k === "co2") return v <= 800 ? ["清新", G] : v <= 1000 ? ["正常", G] : v <= 1500 ? ["该通风了", O] : ["很闷", R];
+  if (k === "pm25") return v <= 35 ? ["优", G] : v <= 75 ? ["良", Y] : v <= 115 ? ["轻度污染", O] : ["污染", R];
+  if (k === "tvoc") return v <= 300 ? ["优", G] : v <= 600 ? ["良", Y] : v <= 1000 ? ["偏高", O] : ["超标", R];
+  if (k === "hum") return v < 35 ? ["偏干", O] : v <= 70 ? ["舒适", G] : ["潮湿", B];
+  if (k === "temp") return v < 16 ? ["偏冷", B] : v <= 28 ? ["舒适", G] : ["偏热", O];
+  return ["", "#9097B0"];
+}
+function airHtml() {
+  const head = t => `<div class="ahd"><span>🏠 家里空气</span><span class="ast">${t}</span></div>`;
+  if (!AIR) return head(AIRBUSY ? "正在取…" : "点一下取数据") + `<div class="agrid dim">${AIRK.map(([, n]) => `<div><b>--</b><i>${n}</i></div>`).join("")}</div>`;
+  if (AIR.err) return head(AIRBUSY ? "正在取…" : "取不到 · 点一下重试") + `<div class="aerr">${esc(AIR.err)}</div>`;
+  const n = AIR.now || {};
+  if (!n.online) return head(AIRBUSY ? "正在取…" : "点一下刷新") + `<div class="aerr">传感器连不上，看看大金有没有通电</div>`;
+  const ago = Math.max(0, Math.round((Date.now() - (n.at ? n.at * 1000 : AIR.at)) / 1000));
+  const t = AIRBUSY ? "正在取…" : (ago < 60 ? `${ago} 秒前` : `${Math.round(ago / 60)} 分钟前`) + " · 点一下刷新";
+  return head(t) + `<div class="agrid">${AIRK.map(([k, nm, u]) => { const v = n[k], [lv, c] = airLv(k, v);
+    return `<div><b style="color:${c}">${v == null ? "--" : (k === "temp" || k === "hum" ? v : Math.round(v))}<small>${u}</small></b><i>${nm} · ${lv}</i></div>`; }).join("")}</div>`;
+}
+async function loadAir(force) {
+  if (AIRBUSY) return;
+  AIRBUSY = true;
+  const el = () => $("#air");
+  if (el()) el().innerHTML = airHtml();
+  try { AIR = await api(UB + "/air", { force: !!force }); } catch (e) { if (e.login) return fail(e); AIR = { err: e.message }; }
+  AIRBUSY = false;
+  if (el()) el().innerHTML = airHtml();
 }
 function userLogin() {
   app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>定时提醒</h1>
@@ -155,6 +188,7 @@ function renderList() {
     ${homeTip()}
     <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
+    ${S.air ? `<div class="aircard" id="air">${airHtml()}</div>` : ""}
     ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
     <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每天早上 8 点提醒吃药；妈妈农历腊月初九生日，提前 3 天提醒"></textarea>
       <button id="aigo">✨ 帮我加好</button></div>
@@ -178,6 +212,8 @@ function renderList() {
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
     ${SEL ? `<div class="selbar"><button id="selx">取消</button><button id="seld" class="danger">删除选中（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
       : `<button class="fab" id="add">${TAB === "bday" ? "＋ 加一个生日" : "＋ 加一条提醒"}</button>`}`;
+  const ac = $("#air");
+  if (ac) ac.onclick = () => loadAir(true);
   if ($("#add")) $("#add").onclick = () => (TAB === "bday" ? openBday(null) : openEdit(null));
   if ($("#selm")) $("#selm").onclick = () => { SEL = new Set(); renderList(); };
   if ($("#selx")) $("#selx").onclick = () => { SEL = null; renderList(); };
@@ -705,6 +741,14 @@ function renderAdmin() {
       <div class="sm" style="margin-top:0">推到微信用的。可以加好几个，给用户加「企业微信成员」推送对象时选用哪个。</div>
       ${A.apps.length ? A.apps.map(a => `<div class="chrow" data-app="${a.id}"><div class="n">${esc(a.name)}</div><div class="t">${esc(a.corpid)} · ${esc(a.agentid)}${a.hasSecret ? "" : " · <b style='color:var(--bad)'>没填 Secret</b>"}${a.used.length ? `<br>${esc(a.used.join("、"))} 在用` : ""}</div></div>`).join("") : `<div class="sm">还没有，点右上角「加应用」</div>`}
     </div>
+    <h2>家里空气（路由管家）</h2>
+    <div class="card">
+      <div class="sm" style="margin-top:0">${A.rk ? `✅ 已填：${esc(A.rk.host)}:${A.rk.port}。打开页面时问一次路由器，点空气卡片再问一次。` : "填了以后，可以在某个用户的「更多」里打开「显示家里空气」，他们页面顶上就会显示大金传感器的读数。"}</div>
+      <div class="f"><div class="lbl">路由管家的连接设置</div><textarea class="field" id="rkt" rows="2" placeholder="${A.rk ? "已填写，要换就粘贴新的" : "路由管家 App → 设置 → 只复制连接设置，整串粘贴到这里"}"></textarea>
+        <div class="help">只用来问路由器要空气读数，不会做别的。</div></div>
+      <div class="row2"><button class="btn out" id="rkg">取一次试试</button><button class="btn pri" id="rks">保存</button></div>
+      ${A.rk ? `<button class="btn del" id="rkc">删掉连接设置</button>` : ""}
+    </div>
     <h2>AI 一句话加提醒</h2>
     <div class="card">
       <div class="sm" style="margin-top:0">${A.ai.bound ? "✅ Cloudflare Workers AI 已开启（理解文字 + 听写语音）" : "⚪ Cloudflare Workers AI 没开：语音听写要用它。到这个 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>"}<br>
@@ -737,6 +781,13 @@ function renderAdmin() {
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
+  $("#rks").onclick = () => { const t = $("#rkt").value.trim(); if (!t) return toast("先粘贴连接设置", true); act("rk", { text: t }, "保存好了"); };
+  if ($("#rkc")) $("#rkc").onclick = () => confirm("删掉路由管家的连接设置？") && act("rk", { clear: true }, "已删除");
+  $("#rkg").onclick = async e => {
+    e.target.disabled = true; e.target.textContent = "正在问路由器…";
+    try { const j = await api("/api/admin/rktest", {}); const n = j.now || {}; alert(n.online ? `取到了：CO₂ ${n.co2}  PM2.5 ${n.pm25}  温度 ${n.temp}°  湿度 ${n.hum}%  TVOC ${n.tvoc}` : j.host ? "路由器回应了，但大金传感器连不上" : "路由器回应了，但路由管家里没填空气传感器"); } catch (err) { fail(err); }
+    e.target.disabled = false; e.target.textContent = "取一次试试";
+  };
   $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked }, "保存好了");
   $("#ait").onclick = async e => {
     const say = prompt("说一句话试试：", "每年农历三月十二早上九点提醒妈妈生日");
@@ -810,9 +861,11 @@ function passSheet(u) {
   });
 }
 function moreSheet(u) {
-  sheet(esc(u.name), `<button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
+  sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
+    <button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
     <div class="help">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>
     <button class="btn del" id="du">删除这个用户（连同他们的提醒）</button>`, (m, close) => {
+    m.querySelector("#uair").onchange = e => act("useropt", { id: u.id, air: e.target.checked }, e.target.checked ? "已打开：他们页面上会显示家里空气" : "已关闭家里空气");
     m.querySelector("#rn").onclick = () => { close(); userSheet(u); };
     m.querySelector("#rl").onclick = () => confirm("旧链接会失效，确定换？") && act("relink", { id: u.id }, "换好了，新链接复制给他们", close);
     m.querySelector("#du").onclick = () => confirm(`删除「${u.name}」和他们的 ${u.count} 条提醒？删了找不回来。`) && act("deluser", { id: u.id }, "已删除", close);
