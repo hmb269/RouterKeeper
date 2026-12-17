@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.6";
+const VERSION = "4.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -144,8 +144,12 @@ async function route(req, env, ctx) {
     if (act === "login") {
       const lock = await checkLock(env, ip);
       if (lock) return json({ error: lock }, 429);
-      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) return json({ error: await addFail(env, ip) }, 401);
+      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) {
+        await track(env, u, req, ip, "fail").catch(() => {});
+        return json({ error: await addFail(env, ip) }, 401);
+      }
       await clearFail(env, ip);
+      await track(env, u, req, ip, "login").catch(() => {});
       const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
       return json({ ok: true }, 200, [cookie("tx_u", tok, 400 * 86400)]);
     }
@@ -154,9 +158,68 @@ async function route(req, env, ctx) {
       const s = await verify(env, getCookie(req, "tx_u"));
       if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
     }
+    // 记一下谁、用什么设备打开的（你自己用管理员身份打开不记）
+    if (!admin && act === "") await track(env, u, req, ip, "open").catch(() => {});
     return userApi(act, body, env, u, admin);
   }
   return json({ error: "找不到" }, 404);
+}
+
+/* ---------- 打开记录：什么设备、在哪、什么网络 ---------- */
+function devOf(req) {
+  const ua = String(req.headers.get("user-agent") || "");
+  let hint = {};
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get("x-tx-dev") || "{}")) || {}; } catch {}
+  let os = "未知设备", m;
+  if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
+    // 按屏幕大小猜大概是哪款 iPhone
+    const IP = { "320x568@2": "SE 一代/5s", "375x667@2": "6/7/8/SE", "414x736@3": "6/7/8 Plus", "375x812@3": "X/XS/11 Pro/12 mini/13 mini", "414x896@2": "XR/11", "414x896@3": "XS Max/11 Pro Max",
+      "390x844@3": "12/13/14/16e", "428x926@3": "12/13 Pro Max/14 Plus", "393x852@3": "14 Pro/15/15 Pro/16", "430x932@3": "14 Pro Max/15 Plus/15 Pro Max/16 Plus", "402x874@3": "16 Pro/17/17 Pro", "440x956@3": "16 Pro Max/17 Pro Max", "420x912@3": "Air" };
+    const sc = String(hint.s || "").replace(/^(\d+)x(\d+)@(\d).*$/, (_, w, h, r) => `${Math.min(w, h)}x${Math.max(w, h)}@${r}`);
+    os = `iPhone${IP[sc] ? " " + IP[sc] : ""} · iOS ${m[1]}${m[2] && m[2] !== "0" ? "." + m[2] : ""}`;
+  }
+  else if ((m = ua.match(/iPad.*? OS (\d+)_?(\d+)?/))) os = `iPad · iPadOS ${m[1]}`;
+  else if (/Android/.test(ua)) {
+    m = ua.match(/Android ([\d.]+)/);
+    let model = String(hint.model || "");
+    if (!model) { const mm = ua.match(/Android [\d.]+;(?:\s*[^;)]*;)*?\s*([^;)]+?)(?:\s+Build\/|\))/); if (mm && mm[1] !== "K" && !/^wv$|^[a-z]{2}[-_][A-Za-z]{2}$/.test(mm[1])) model = mm[1]; }
+    os = `安卓${model ? " · " + model : ""}${m ? " · Android " + m[1].split(".")[0] : ""}`;
+  } else if (/Macintosh/.test(ua)) os = hint.tp > 1 ? "iPad（桌面模式）" : "Mac 电脑";
+  else if (/Windows/.test(ua)) os = "Windows 电脑";
+  else if (/Linux/.test(ua)) os = "Linux";
+  const br = /MicroMessenger/.test(ua) ? "微信里打开" : /wxwork/.test(ua) ? "企业微信里打开" : /\bQQ\//.test(ua) ? "QQ 里打开" : /MQQBrowser/.test(ua) ? "QQ 浏览器"
+    : /UCBrowser/.test(ua) ? "UC 浏览器" : /Quark/.test(ua) ? "夸克" : /baiduboxapp/.test(ua) ? "百度 App" : /HuaweiBrowser/.test(ua) ? "华为浏览器"
+    : /MiuiBrowser/.test(ua) ? "小米浏览器" : /HeyTapBrowser/.test(ua) ? "OPPO 浏览器" : /VivoBrowser/.test(ua) ? "vivo 浏览器" : /EdgiOS|EdgA|Edg\//.test(ua) ? "Edge"
+    : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox/.test(ua) ? "Firefox" : /Safari/.test(ua) ? (hint.pwa ? "主屏幕图标" : "Safari") : hint.pwa ? "主屏幕图标" : "浏览器";
+  const cf = req.cf || {};
+  const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
+  return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
+}
+const accSeen = new Map();
+async function track(env, u, req, ip, kind) {
+  const d = devOf(req), key = `${d.os}|${d.br}|${d.scr}`, now = Date.now();
+  // 同一台设备、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + key + "|" + ip;
+  if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
+  const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
+  const last = A.list.find(x => x.key === key && x.ip === ip);
+  if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
+  accSeen.set(mk, now);
+  const isNew = !A.devs[key];
+  A.devs[key] = A.devs[key] || now;
+  const ks = Object.keys(A.devs);
+  if (ks.length > 30) for (const k of ks.sort((a, b) => A.devs[a] - A.devs[b]).slice(0, ks.length - 30)) delete A.devs[k];
+  A.list.unshift({ t: now, kind, key, ip, ...d, ...(isNew && ks.length > 1 ? { neu: 1 } : {}) });
+  A.list = A.list.slice(0, 40);
+  await putJ(env, "acc:" + u.id, A);
+  const cfg = await getCfg(env);
+  if (cfg.watch === false) return;
+  const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
+  if (isNew && ks.length > 1) await notifyAdmin(env, cfg, `🔔 「${u.name}」的提醒页面在一台新设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n不是他们自己的话，到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`).catch(() => {});
+  if (kind === "fail") {
+    const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
+    if (n === 3) await notifyAdmin(env, cfg, `⚠️ 「${u.name}」的提醒页面 1 小时内输错密码 ${n} 次\n${desc}`).catch(() => {});
+  }
 }
 
 /* ---------- 用户接口 ---------- */
@@ -366,7 +429,13 @@ async function adminApi(act, b, env, ip) {
       const log = await getJ(env, "log", []);
       const counts = {};
       let total = 0;
-      for (const u of users) { const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n; }
+      const lastAcc = {};
+      for (const u of users) {
+        const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n;
+        const A = await getJ(env, "acc:" + u.id, null);
+        const l = A && A.list.find(x => x.kind !== "fail");
+        if (l) lastAcc[u.id] = { t: l.t, os: l.os, br: l.br, where: l.where };
+      }
       const today = localParts(Date.now()).ymd;
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
       return json({
@@ -377,7 +446,8 @@ async function adminApi(act, b, env, ip) {
         checkCfg: { time: cfg.check?.time || "08:30", weekly: cfg.check?.weekly !== false, off: !!cfg.check?.off },
         notifyMe: (users.find(u => u.sync) || {}).name || "",
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        watch: cfg.watch !== false,
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
@@ -433,6 +503,22 @@ async function adminApi(act, b, env, ip) {
       const cfg = await getCfg(env);
       const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] });
       return json({ ok: true, draft, model });
+    }
+    case "access": {
+      const u = findU();
+      const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
+      return json({ ok: true, list: A.list, devs: Object.keys(A.devs).length });
+    }
+    case "accclear": {
+      const u = findU();
+      await putJ(env, "acc:" + u.id, { list: [], devs: {} });
+      return json({ ok: true });
+    }
+    case "watch": {
+      const cfg = await getCfg(env);
+      cfg.watch = !!b.on;
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
     }
     case "checkcfg": {
       const cfg = await getCfg(env);

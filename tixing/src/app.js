@@ -31,8 +31,17 @@ function toast(msg, bad) {
   clearTimeout(t._h);
   t._h = setTimeout(() => (t.className = bad ? "bad" : ""), bad ? 4000 : 2200);
 }
+// 告诉服务器这是什么设备（屏幕大小、是不是从主屏幕图标打开、安卓型号），用来记打开记录
+let DEVH = null;
+async function devHeader() {
+  if (DEVH) return DEVH;
+  const h = { s: `${screen.width}x${screen.height}@${Math.round((devicePixelRatio || 1) * 10) / 10}`, pwa: (navigator.standalone || matchMedia("(display-mode: standalone)").matches) ? 1 : 0, tp: navigator.maxTouchPoints || 0 };
+  try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) { const v = await Promise.race([navigator.userAgentData.getHighEntropyValues(["model"]), new Promise(r => setTimeout(r, 300))]); if (v && v.model) h.model = v.model; } } catch {}
+  return (DEVH = encodeURIComponent(JSON.stringify(h)));
+}
 async function api(path, data) {
-  const opt = data === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
+  const dh = await devHeader();
+  const opt = data === undefined ? { headers: { "x-tx-dev": dh } } : { method: "POST", headers: { "content-type": "application/json", "x-tx-dev": dh }, body: JSON.stringify(data) };
   let res, j;
   try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error("网络不通，稍后再试"); }
   if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
@@ -847,6 +856,7 @@ function renderAdmin() {
       <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
       <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
+      <button class="accrow" data-acc="${u.id}">📱 ${u.last ? `最近打开：${esc(u.last.os.split(" · ")[0])} · ${esc(u.last.br)} · ${esc(u.last.where)} · ${agoText(u.last.t)}` : "还没有打开记录"}<span>›</span></button>
       <div class="chl"><div class="lbl" style="margin-top:4px">他们能推给</div>
         ${u.ch.length ? u.ch.map(ch => `<div class="chrow" data-u="${u.id}" data-c="${ch.id}"><div class="n">${esc(ch.name)}</div><div class="t">${esc(ch.label)}</div></div>`).join("") : `<div class="sm">还没有，点「加推送对象」</div>`}</div>
       <div class="acts"><button data-addch="${u.id}">加推送对象</button><button data-view="${u.id}">看他们的提醒</button><button data-pass="${u.id}">${u.hasPass ? "换密码" : "设密码"}</button><button data-more="${u.id}">更多</button></div>
@@ -911,6 +921,7 @@ function renderAdmin() {
   app.querySelectorAll("[data-view]").forEach(b => (b.onclick = () => (location.href = "/u/" + U(b.dataset.view).code)));
   app.querySelectorAll("[data-pass]").forEach(b => (b.onclick = () => passSheet(U(b.dataset.pass))));
   app.querySelectorAll("[data-more]").forEach(b => (b.onclick = () => moreSheet(U(b.dataset.more))));
+  app.querySelectorAll("[data-acc]").forEach(b => (b.onclick = () => accSheet(U(b.dataset.acc))));
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
@@ -1000,6 +1011,31 @@ function checkHtml(c) {
   return `<div class="ckbox ${c.bad.length ? "bad" : "ok"}"><div class="ckh">${head} · ${c.bad.length ? `⚠️ ${c.bad.length} 个问题` : "✅ 一切正常"}</div>
     ${c.bad.map(x => `<div class="ckl">• ${esc(x)}</div>`).join("")}${(c.tip || []).map(x => `<div class="ckl ckg">提示：${esc(x)}</div>`).join("")}
     ${c.notifyErr ? `<div class="ckl">⚠️ 通知没发出去：${esc(c.notifyErr)}</div>` : c.sent ? `<div class="ckl ckg">已经发通知给你</div>` : ""}</div>`;
+}
+function agoText(t) {
+  const m = Math.floor((Date.now() - t) / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return m + " 分钟前";
+  if (m < 1440) return Math.floor(m / 60) + " 小时前";
+  const q = localParts(t);
+  return m < 7 * 1440 ? Math.floor(m / 1440) + " 天前" : `${q.m}月${q.d}日`;
+}
+async function accSheet(u) {
+  let j;
+  try { j = await api("/api/admin/access", { id: u.id }); } catch (e) { return fail(e); }
+  const K = { open: "打开", login: "登录", fail: "❌ 密码错" };
+  const rows = j.list.map(x => { const q = localParts(x.t); return `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
+      <div class="acct">${q.m}月${q.d}日 ${q.hm} · ${K[x.kind] || x.kind}${x.neu ? ` <span class="sytag">新设备</span>` : ""}</div>
+      <div class="accd">${esc(x.os)} · ${esc(x.br)}${x.scr ? " · 屏幕 " + esc(x.scr) : ""}</div>
+      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div></div>`; }).join("");
+  sheet(`${esc(u.name)} 的打开记录`, `<div class="help" style="margin:-4px 0 10px">同一台设备、同一个网络 6 小时内只记一次。你用管理员身份打开不算。共见过 ${j.devs} 台设备。</div>
+    ${rows || `<div class="ckbox">还没有记录。新版本部署之后，他们再打开时才会开始记。</div>`}
+    <label class="who" style="cursor:pointer;margin-top:12px"><input type="checkbox" id="watch" ${A.watch ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">有新设备打开、或连续输错密码时通知我</div><div class="h">所有用户通用</div></div></label>
+    ${j.list.length ? `<button class="btn out" id="accc">清空 ${esc(u.name)} 的记录</button>` : ""}`, (m, close) => {
+    m.querySelector("#watch").onchange = e => act("watch", { on: e.target.checked }, e.target.checked ? "已打开：新设备会通知你" : "已关闭新设备通知");
+    const c = m.querySelector("#accc");
+    if (c) c.onclick = () => confirm("清空后，下次打开的设备都会当成新设备通知你。确定？") && act("accclear", { id: u.id }, "已清空", close);
+  });
 }
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
