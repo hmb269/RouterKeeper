@@ -150,7 +150,7 @@ function renderList() {
     <div class="kicker">${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
-    <div class="aibox"><textarea id="say" rows="2" maxlength="300" placeholder="说一句话就能加提醒，比如：每年农历三月十二早上九点提醒妈妈生日"></textarea>
+    <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每年农历三月十二早上九点提醒妈妈生日"></textarea>
       <button id="aigo">✨ 帮我填好</button></div>
     ${rs.length ? `<div class="lhd">全部 ${rs.length} 条 · 向左滑可以删除</div>` : ""}
     ${rs.length ? rs.map(({ r, nx }, i) => {
@@ -184,6 +184,7 @@ function renderList() {
     } catch (err) { fail(err); }
     b.disabled = false; b.textContent = "✨ 帮我填好";
   };
+  $("#mic").onclick = () => (REC ? stopRec() : startRec());
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
   app.querySelectorAll(".rw").forEach(rw => {
@@ -217,6 +218,63 @@ function renderList() {
     });
     rw.querySelector("[data-del]").onclick = () => delRem(S.reminders.find(r => r.id === rw.dataset.id));
   });
+}
+/* ---------- 语音 ---------- */
+let REC = null;
+async function startRec() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast("这个浏览器不能录音，可以点输入框，用键盘上的话筒说", true);
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return toast("没有麦克风权限。点地址栏左边的「大小」或设置，允许这个网站用麦克风", true); }
+  const mr = new MediaRecorder(stream), chunks = [];
+  mr.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
+  mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" })); };
+  mr.start();
+  REC = { mr, t0: Date.now(), timer: setTimeout(stopRec, 30000) };
+  const m = $("#mic"), say = $("#say");
+  if (m) { m.classList.add("on"); m.textContent = "■"; }
+  if (say) { say.value = ""; say.placeholder = "正在听…说完点 ■（最多 30 秒）"; }
+}
+function stopRec() {
+  if (!REC) return;
+  clearTimeout(REC.timer);
+  const r = REC; REC = null;
+  if (r.mr.state !== "inactive") r.mr.stop();
+  const m = $("#mic");
+  if (m) { m.classList.remove("on"); m.textContent = "⏳"; m.disabled = true; }
+}
+async function toWav16k(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
+  const ab = await blob.arrayBuffer();
+  const buf = await new Promise((res, rej) => { const p = ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
+  try { ctx.close(); } catch {}
+  const len = Math.max(1, Math.ceil(buf.duration * 16000));
+  const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext, off = new OC(1, len, 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start(0);
+  const out = await off.startRendering(), pcm = out.getChannelData(0);
+  const dv = new DataView(new ArrayBuffer(44 + pcm.length * 2)), w = (o, str) => [...str].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); dv.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) { const v = Math.max(-1, Math.min(1, pcm[i])); dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true); }
+  const u8 = new Uint8Array(dv.buffer);
+  let bin = "";
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function sendVoice(blob) {
+  const m = $("#mic"), say = $("#say");
+  try {
+    if (blob.size < 1500) throw new Error("没录到声音，再说一次");
+    if (say) say.placeholder = "正在听写、理解…";
+    const audio = await toWav16k(blob);
+    const j = await api(UB + "/voice", { audio });
+    openEdit(null, j.draft);
+    setTimeout(() => toast(`听到的是：「${j.text}」\nAI 填好了，看看对不对再保存`), 300);
+  } catch (e) {
+    if (say) { say.placeholder = "点 🎤 直接说，或者打字"; }
+    fail(e);
+  }
+  if (m) { m.disabled = false; m.textContent = "🎤"; }
 }
 async function delRem(r) {
   if (!r || !confirm(`删除「${r.name || r.text.slice(0, 20)}」？删了就不会再发，也找不回来。`)) return;
@@ -474,9 +532,12 @@ function renderAdmin() {
     </div>
     <h2>AI 一句话加提醒</h2>
     <div class="card">
-      ${A.ai.bound ? `<div class="sm" style="margin-top:0">✅ 已开启。他们在提醒页面顶上说一句话，AI 就会帮着填好。${A.ai.last ? "最近用的模型：" + esc(A.ai.last) : ""}</div>`
-        : `<div class="tip" style="margin:0 0 10px"><div>还没开：到 Cloudflare 里这个 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>，保存后重新部署。</div></div>`}
-      <div class="f"><div class="lbl">指定模型（一般留空，自动选免费能用的）</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div>
+      <div class="sm" style="margin-top:0">${A.ai.bound ? "✅ Cloudflare Workers AI 已开启（理解文字 + 听写语音）" : "⚪ Cloudflare Workers AI 没开：语音听写要用它。到这个 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>"}<br>
+        ${A.ai.hasZhipu ? "✅ 智谱已填：理解文字优先用智谱，失败再用 Cloudflare" : "⚪ 智谱没填（可选）：填了理解文字优先用智谱"}${A.ai.last ? "<br>最近用的：" + esc(A.ai.last) : ""}</div>
+      <div class="f"><div class="lbl">智谱 API Key（可选）</div><input class="field" id="zk" type="password" placeholder="${A.ai.hasZhipu ? "已填写，不改就留空" : "open.bigmodel.cn 控制台 → API Keys"}" autocomplete="new-password">
+        ${A.ai.hasZhipu ? `<label class="help"><input type="checkbox" id="zclr"> 删掉智谱 Key</label>` : ""}</div>
+      <div class="row2"><div class="f"><div class="lbl">智谱模型</div><input class="field" id="zm" value="${esc(A.ai.zhipuModel)}" placeholder="glm-4-flash" autocomplete="off"></div>
+        <div class="f"><div class="lbl">Cloudflare 模型</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div></div>
       <div class="row2"><button class="btn out" id="ait">试一句</button><button class="btn pri" id="ais">保存</button></div>
     </div>
     <h2>发送失败通知你</h2>
@@ -501,7 +562,7 @@ function renderAdmin() {
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
-  $("#ais").onclick = () => act("ai", { model: $("#aim").value }, "保存好了");
+  $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked }, "保存好了");
   $("#ait").onclick = async e => {
     const say = prompt("说一句话试试：", "每年农历三月十二早上九点提醒妈妈生日");
     if (!say) return;

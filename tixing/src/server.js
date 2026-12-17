@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.4";
+const VERSION = "2.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -165,6 +165,17 @@ async function userApi(act, b, env, u, admin) {
     const { draft, model } = await aiParse(env, cfg, say, u);
     return json({ ok: true, draft, model });
   }
+  if (act === "voice") {
+    if (!aiOk(u.id)) return json({ error: "太快了，等几秒再试" }, 429);
+    const audio = String(b.audio || "");
+    if (audio.length < 1000) return json({ error: "没录到声音，再说一次" }, 400);
+    if (audio.length > 3e6) return json({ error: "说得太长了，30 秒以内就好" }, 400);
+    const text = await transcribe(env, audio);
+    if (!text) return json({ error: "没听清，靠近一点再说一次" }, 400);
+    const cfg = await getCfg(env);
+    const { draft, model } = await aiParse(env, cfg, text, u);
+    return json({ ok: true, text, draft, model });
+  }
   if (act === "test") {
     if (!testOk(u.id)) return json({ error: "发得太快了，等十秒再试" }, 429);
     const to = (b.to || []).filter(id => u.ch.some(c => c.id === id));
@@ -246,7 +257,7 @@ async function adminApi(act, b, env, ip) {
         version: VERSION,
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
-        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast },
+        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
         total, sentToday, log: log.slice(0, 60),
       });
@@ -293,6 +304,8 @@ async function adminApi(act, b, env, ip) {
     case "ai": {
       const cfg = await getCfg(env);
       cfg.aiModel = String(b.model || "").trim().slice(0, 100);
+      if (b.clearZhipu) delete cfg.zhipuKey; else if (b.zhipuKey) cfg.zhipuKey = String(b.zhipuKey).trim().slice(0, 200);
+      cfg.zhipuModel = String(b.zhipuModel || "").trim().slice(0, 60);
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
     }
@@ -684,19 +697,51 @@ async function aiCall(env, model, sys, say) {
   if (a < 0 || z <= a) throw new Error("AI 没给出能看懂的结果");
   return JSON.parse(t.slice(a, z + 1));
 }
+async function zhipuCall(cfg, sys, say) {
+  const model = cfg.zhipuModel || "glm-4-flash";
+  const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(25000),
+    headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
+    body: JSON.stringify({ model, temperature: 0.1, max_tokens: 1200, messages: [{ role: "system", content: sys }, { role: "user", content: say }] }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`智谱 ${res.status} ${j.error?.message || j.msg || ""}`);
+  let t = aiText(j).replace(/<think>[\s\S]*?<\/think>/g, "");
+  const a = t.indexOf("{"), z = t.lastIndexOf("}");
+  if (a < 0 || z <= a) throw new Error("智谱没给出能看懂的结果");
+  return { o: JSON.parse(t.slice(a, z + 1)), model: "智谱 " + model };
+}
 async function aiParse(env, cfg, say, u) {
-  if (!env.AI) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」，变量名填 AI");
+  if (!env.AI && !cfg.zhipuKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱的 API Key");
   const sys = aiPrompt(u);
-  const list = [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))];
   let lastErr;
-  for (const model of list) {
-    try {
-      const o = await aiCall(env, model, sys, say);
-      aiGood = model; aiLast = model;
-      return { draft: aiDraft(o, u), model };
-    } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
+  if (cfg.zhipuKey) {
+    try { const { o, model } = await zhipuCall(cfg, sys, say); aiLast = model; return { draft: aiDraft(o, u), model }; }
+    catch (e) { lastErr = e; console.log("zhipu", errText(e)); }
+  }
+  if (env.AI) {
+    const list = [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))];
+    for (const model of list) {
+      try {
+        const o = await aiCall(env, model, sys, say);
+        aiGood = model; aiLast = model;
+        return { draft: aiDraft(o, u), model };
+      } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
+    }
   }
   throw new Error("AI 没理解成功，换个说法再试试，或者手动填（" + errText(lastErr).slice(0, 60) + "）");
+}
+async function transcribe(env, b64) {
+  if (!env.AI) throw new Error("语音要用 Cloudflare 的 Workers AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」，变量名填 AI");
+  let r;
+  try {
+    r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "zh", initial_prompt: "以下是普通话，请用简体中文。" });
+  } catch (e) {
+    console.log("whisper turbo", errText(e));
+    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    r = await env.AI.run("@cf/openai/whisper", { audio: [...bin] });
+  }
+  return String(r?.text || "").trim();
 }
 function aiDraft(o, u) {
   const hm = t => { const m = String(t).match(/(\d{1,2})[:：点](\d{0,2})/); if (!m) return null; const h = +m[1], mi = +(m[2] || 0); return h < 24 && mi < 60 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : null; };
