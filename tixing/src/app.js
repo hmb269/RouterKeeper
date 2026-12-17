@@ -136,6 +136,20 @@ function backRefresh() {
   userLoad(true, !air);
 }
 document.addEventListener("visibilitychange", backRefresh);
+// 页面一直开着的时候（比如在这个页面上叫 Siri 加了一条），每 15 秒看一眼，有变化才重画
+setInterval(async () => {
+  const busy = () => E || SEL || REC || document.querySelector(".mask") || document.activeElement?.id === "say";
+  if (MODE !== "user" || document.hidden || !S || busy()) return;
+  let j;
+  try { j = await api(UB + "?poll=1"); } catch { return; }
+  if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
+  if (busy() || JSON.stringify(j.reminders) === JSON.stringify(S.reminders)) return;
+  const old = new Set(S.reminders.map(r => r.id)), added = j.reminders.find(r => !old.has(r.id));
+  S = j;
+  if (added) { CURTAB = added.kind === "bday" ? "bday" : "rem"; window.__hl = added.id; }
+  renderList();
+  if (added) toast(`✅ 新加了一条：${added.kind === "bday" ? added.who + "的生日" : added.name}`);
+}, 15000);
 addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
 addEventListener("focus", backRefresh);
 // 下拉刷新：在页面最上面往下拉，松手就重新载入

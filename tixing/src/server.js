@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.3";
+const VERSION = "5.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -175,7 +175,7 @@ async function route(req, env, ctx) {
       if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
     }
     // 记一下谁、用什么设备打开的（你自己用管理员身份打开不记）
-    if (!realAdmin && act === "") await track(env, u, req, ip, "open").catch(() => {});
+    if (!realAdmin && act === "" && !url.searchParams.has("poll")) await track(env, u, req, ip, "open").catch(() => {});
     return userApi(act, body, env, u, admin);
   }
   return json({ error: "找不到" }, 404);
