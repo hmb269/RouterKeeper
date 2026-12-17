@@ -926,10 +926,12 @@ function passSheet(u) {
 }
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
+    <label class="who" style="cursor:pointer"><input type="checkbox" id="usync" ${u.sync ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">这是我自己的页面（能把生日同步给别人）</div><div class="h">只能有一个，勾了这个，其他人的页面就不能同步</div></div></label>
     <button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
     <div class="help">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>
     <button class="btn del" id="du">删除这个用户（连同他们的提醒）</button>`, (m, close) => {
     m.querySelector("#uair").onchange = e => act("useropt", { id: u.id, air: e.target.checked }, e.target.checked ? "已打开：他们页面上会显示家里空气" : "已关闭家里空气");
+    m.querySelector("#usync").onchange = e => act("useropt", { id: u.id, sync: e.target.checked }, e.target.checked ? `已设好：只有「${u.name}」的页面能同步生日` : "已取消");
     m.querySelector("#rn").onclick = () => { close(); userSheet(u); };
     m.querySelector("#rl").onclick = () => confirm("旧链接会失效，确定换？") && act("relink", { id: u.id }, "换好了，新链接复制给他们", close);
     m.querySelector("#du").onclick = () => confirm(`删除「${u.name}」和他们的 ${u.count} 条提醒？删了找不回来。`) && act("deluser", { id: u.id }, "已删除", close);

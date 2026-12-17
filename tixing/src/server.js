@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.2";
+const VERSION = "4.3";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -157,7 +157,10 @@ async function userApi(act, b, env, u, admin) {
     const rs = await getJ(env, key, []);
     const cfg = await getCfg(env);
     // 管理员打开时，附上其他用户，用来把生日同步过去
-    const others = admin ? (await getUsers(env)).filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
+    // 只有「同步来源」那一页（你自己的）才能同步；还没定过的话，第一次同步的那一页就是
+    const all = admin ? await getUsers(env) : [];
+    const canSync = admin && (u.sync || !all.some(x => x.sync));
+    const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
     return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "", others });
   }
   if (act === "save") {
@@ -188,6 +191,11 @@ async function userApi(act, b, env, u, admin) {
   }
   if (act === "sync") {
     if (!admin) return json({ error: "只有管理员能同步" }, 403);
+    {
+      const all = await getUsers(env);
+      if (all.some(x => x.sync) && !u.sync) return json({ error: "只能从你自己的页面同步生日" }, 403);
+      if (!u.sync) { all.forEach(x => { x.sync = x.id === u.id; if (!x.sync) delete x.sync; }); await putJ(env, "users", all); }
+    }
     const ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(String));
     const rs = await getJ(env, key, []);
     const src = rs.filter(x => ids.has(x.id) && x.kind === "bday");
@@ -353,7 +361,7 @@ async function adminApi(act, b, env, ip) {
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
@@ -445,6 +453,7 @@ async function adminApi(act, b, env, ip) {
     case "useropt": {
       const u = findU();
       if ("air" in b) u.air = !!b.air;
+      if ("sync" in b) { for (const x of users) delete x.sync; if (b.sync) u.sync = true; }
       await saveUsers();
       return json({ ok: true });
     }
