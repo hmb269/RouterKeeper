@@ -216,6 +216,14 @@ body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(sa
 .selbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 16px);width:min(508px,calc(100% - 32px));display:flex;gap:10px}
 .selbar button{flex:1;height:56px;border:0;border-radius:28px;font-size:17px;font-weight:600;cursor:pointer;background:#fff;color:var(--ink);box-shadow:0 8px 20px rgba(30,36,64,.15)}
 .selbar button.danger{flex:2;background:#EF4444;color:#fff}
+.selbar button.sync{flex:2;background:linear-gradient(135deg,#6C5CE7,#A855F7);color:#fff}
+.selbar:has(.sync) button.danger{flex:1.4}
+.syrow{padding:12px 0;border-top:1px solid rgba(30,36,64,.08)}
+.syrow:first-of-type{border-top:0}
+.sychk{display:flex;align-items:center;gap:8px;font-size:17px;margin-bottom:8px}
+.sychk input{width:22px;height:22px;accent-color:#6C5CE7}
+.sytag{font-size:12px;font-weight:500;color:#6C5CE7;background:rgba(108,92,231,.1);padding:2px 8px;border-radius:10px}
+.sysel{height:44px}
 .rem.picked{box-shadow:0 0 0 3px #EF4444,0 8px 22px rgba(239,68,68,.25)}
 .rem.picked .ico{background:#EF4444!important;font-size:0}
 .rem.picked .ico:after{content:"✓";font-size:22px;color:#fff;font-weight:700}

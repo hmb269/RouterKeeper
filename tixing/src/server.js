@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.1";
+const VERSION = "4.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -156,18 +156,63 @@ async function userApi(act, b, env, u, admin) {
   if (act === "") {
     const rs = await getJ(env, key, []);
     const cfg = await getCfg(env);
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "" });
+    // 管理员打开时，附上其他用户，用来把生日同步过去
+    const others = admin ? (await getUsers(env)).filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "", others });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
     const r = cleanRem(b.r || {}, u);
     const i = rs.findIndex(x => x.id === r.id);
-    if (i >= 0) rs[i] = { ...r, at: rs[i].at }; else {
+    if (i >= 0) {
+      rs[i] = { ...r, at: rs[i].at, ...(rs[i].synced ? { synced: rs[i].synced } : {}), ...(rs[i].src ? { src: rs[i].src } : {}) };
+    } else {
       if (rs.length >= MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
       rs.push(r);
     }
     await putJ(env, key, rs);
+    // 同步过的生日：改了这边，对方那边也跟着改（对方删掉的不会再加回去）
+    if (i >= 0 && rs[i].synced && rs[i].synced.length) {
+      const users = await getUsers(env);
+      for (const uid of rs[i].synced) {
+        const tu = users.find(x => x.id === uid);
+        if (!tu) continue;
+        const tk = "r:" + uid, trs = await getJ(env, tk, []);
+        const j = trs.findIndex(x => x.src === u.id + ":" + rs[i].id);
+        if (j < 0) continue;
+        trs[j] = { ...syncFields(rs[i]), id: trs[j].id, to: trs[j].to, on: trs[j].on, at: trs[j].at, src: trs[j].src };
+        await putJ(env, tk, trs);
+      }
+    }
     return json({ ok: true, reminders: rs });
+  }
+  if (act === "sync") {
+    if (!admin) return json({ error: "只有管理员能同步" }, 403);
+    const ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(String));
+    const rs = await getJ(env, key, []);
+    const src = rs.filter(x => ids.has(x.id) && x.kind === "bday");
+    if (!src.length) return json({ error: "先点选要同步的生日" }, 400);
+    const users = await getUsers(env), report = [];
+    for (const t of Array.isArray(b.targets) ? b.targets : []) {
+      const tu = users.find(x => x.id === t.uid && x.id !== u.id);
+      if (!tu) continue;
+      if (!tu.ch.length) { report.push(`${tu.name}：还没有推送方式，先在管理页给 TA 加一个`); continue; }
+      const ch = tu.ch.some(c => c.id === t.ch) ? t.ch : tu.ch[0].id;
+      const tk = "r:" + tu.id, trs = await getJ(env, tk, []);
+      let add = 0, upd = 0, full = 0;
+      for (const r of src) {
+        const tag = u.id + ":" + r.id, j = trs.findIndex(x => x.src === tag);
+        if (j >= 0) { trs[j] = { ...syncFields(r), id: trs[j].id, to: [ch], on: trs[j].on, at: trs[j].at, src: tag }; upd++; }
+        else if (trs.length >= MAX_REM) { full++; continue; }
+        else { trs.push({ ...syncFields(r), id: rid(10), to: [ch], on: true, at: Date.now(), src: tag }); add++; }
+        r.synced = [...new Set([...(r.synced || []), tu.id])];
+      }
+      await putJ(env, tk, trs);
+      report.push(`${tu.name}：${add ? `新加 ${add} 个` : ""}${add && upd ? "，" : ""}${upd ? `更新 ${upd} 个` : ""}${full ? `，${full} 个没加（TA 已经满 ${MAX_REM} 条）` : ""}` || `${tu.name}：没有变化`);
+    }
+    if (!report.length) return json({ error: "先勾选同步给谁" }, 400);
+    await putJ(env, key, rs);
+    return json({ ok: true, reminders: rs, report });
   }
   if (act === "air") {
     if (!u.air) return json({ error: "没开家里空气" }, 403);
@@ -246,6 +291,11 @@ function testOk(id) {
   return true;
 }
 
+// 同步时要带过去的内容（不含 id、推给谁、开关这些各人自己的设置）
+function syncFields(r) {
+  const { id, to, on, at, synced, src, ...rest } = r;
+  return rest;
+}
 function cleanRem(r, u) {
   const t = v => String(v ?? "").trim();
   const times = [...new Set((r.times || []).map(t).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].sort().slice(0, MAX_TIMES);

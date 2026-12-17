@@ -192,7 +192,7 @@ function renderList() {
     ${next ? `<div class="nextcard">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.kind === "bday" ? (next.r.who || "") + "生日" : next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
     <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
     ${rs.length ? (SEL ? `<div class="lhd"><span>已选 ${[...SEL].filter(id => rs.some(x => x.r.id === id)).length} 条</span><button class="link" id="selall">${rs.every(x => SEL.has(x.r.id)) ? "全不选" : "全选"}</button></div>`
-      : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">多选删除</button></div>`) : ""}
+      : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">${canSync() && TAB === "bday" ? "多选 · 同步" : "多选删除"}</button></div>`) : ""}
     ${TAB === "bday" ? (rs.length ? rs.map(x => bdayCard(x, now)).join("") : `<div class="empty card"><div style="font-size:44px">🎂</div>还没有生日<br>加上后，到日子前几天会每天提醒</div>`) :
     rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
@@ -208,7 +208,7 @@ function renderList() {
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
-    ${SEL ? `<div class="selbar"><button id="selx">取消</button><button id="seld" class="danger">删除选中（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
+    ${SEL ? `<div class="selbar"><button id="selx">取消</button>${canSync() && TAB === "bday" ? `<button id="sels" class="sync">同步给…</button>` : ""}<button id="seld" class="danger">删除${canSync() && TAB === "bday" ? "" : "选中"}（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
       : `<div class="dock"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="1" maxlength="300" placeholder="${TAB === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒"}"></textarea><button id="aigo"></button></div>`}`;
   const ac = $("#air");
   if (ac) ac.onclick = () => loadAir(true);
@@ -221,6 +221,11 @@ function renderList() {
     if (!ids.length) return toast("先点选要删的");
     if (!confirm(`删除选中的 ${ids.length} 条？删了找不回来。`)) return;
     try { const j = await api(UB + "/delmany", { ids }); S.reminders = j.reminders; SEL = null; renderList(); toast(`已删除 ${ids.length} 条`); } catch (e) { fail(e); }
+  };
+  if ($("#sels")) $("#sels").onclick = () => {
+    const ids = [...SEL].filter(id => rs.some(x => x.r.id === id));
+    if (!ids.length) return toast("先点选要同步的生日");
+    syncSheet(ids);
   };
   if (SEL) app.querySelectorAll(".rw").forEach(rw => { if (SEL.has(rw.dataset.id)) rw.querySelector(".rem").classList.add("picked"); });
   app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); if (SEL) SEL = new Set(); renderList(); }));
@@ -465,7 +470,8 @@ function bdayDate(r) { return r.ycal === "lunar" ? `农历${LM[r.ym - 1]}月${LD
 function bdayCard({ r }, now) {
   const off = r.on === false, nd = nextDay(r, now), age = nd ? ageAt(r, nd.p) : 0;
   const left = !nd ? "" : nd.i === 0 ? "就是今天 🎉" : nd.i === 1 ? "明天" : nd.i === 2 ? "后天" : `还有 ${nd.i} 天`;
-  const sub = [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : ""].filter(Boolean).join(" · ");
+  const syn = S.admin && S.others && r.synced ? r.synced.map(id => (S.others.find(o => o.id === id) || {}).name).filter(Boolean) : [];
+  const sub = [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : "", syn.length ? "↗ " + syn.join("、") : ""].filter(Boolean).join(" · ");
   const c = PAL.pink;
   return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
     <div class="rem ${off ? "off" : ""}">
@@ -473,6 +479,31 @@ function bdayCard({ r }, now) {
       <div class="mid"><div class="title">${esc(r.who || r.name)}${r.who ? "的生日" : ""}</div><div class="when" style="color:${c[1]}">${esc(sub)}${off ? " · 已暂停" : ""}</div></div>
       <div class="tm"><div class="time" style="font-size:${nd && nd.i < 3 ? 20 : 18}px">${left}</div>${nd ? `<div class="more">${nd.p.y !== localParts(now).y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日</div>` : ""}</div>
       <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
+}
+function canSync() { return !!(S && S.admin && S.others && S.others.length); }
+function syncSheet(ids) {
+  const picked = S.reminders.filter(r => ids.includes(r.id));
+  const names = picked.map(r => (r.who || r.name) + "的生日").join("、");
+  const rows = S.others.map(o => {
+    const had = picked.some(r => (r.synced || []).includes(o.id));
+    return `<div class="syrow">
+      <label class="sychk"><input type="checkbox" data-uid="${o.id}" ${o.ch.length ? "" : "disabled"}> <b>${esc(o.name)}</b>${had ? ` <span class="sytag">同步过</span>` : ""}</label>
+      ${o.ch.length ? `<select class="field sysel" data-ch="${o.id}">${o.ch.map(c => `<option value="${c.id}">推给：${esc(c.name)}</option>`).join("")}</select>`
+        : `<div class="help">TA 还没有推送方式，先在管理页给 TA 加一个</div>`}
+    </div>`;
+  }).join("");
+  sheet("同步生日", `<div class="help" style="margin:-4px 0 12px">把 <b>${esc(names)}</b> 复制到下面勾选的人那里。<br>以后在这里改了这些生日，对方那边会跟着改；对方自己删掉的不会再加回去。</div>
+    ${rows}<button class="btn pri" id="syok">同步 ${picked.length} 个生日</button>`, (m, close) => {
+    m.querySelector("#syok").onclick = async () => {
+      const targets = [...m.querySelectorAll("[data-uid]:checked")].map(x => ({ uid: x.dataset.uid, ch: (m.querySelector(`[data-ch="${x.dataset.uid}"]`) || {}).value }));
+      if (!targets.length) return toast("先勾选同步给谁");
+      try {
+        const j = await api(UB + "/sync", { ids, targets });
+        S.reminders = j.reminders; SEL = null; close(); renderList();
+        toast("✅ 同步好了\n" + j.report.join("\n"));
+      } catch (e) { fail(e); }
+    };
+  });
 }
 function openBday(r) {
   const p = localParts(Date.now()), L = lunarOf(p.y, p.m, p.d);
