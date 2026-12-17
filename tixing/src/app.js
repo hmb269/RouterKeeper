@@ -347,12 +347,15 @@ function openEdit(r, draft) {
 function preview() {
   const rr = { ...E, pre: E.pre | 0 };
   const out = [];
-  let from = Date.now();
-  for (let n = 0; n < Math.min(8, (rr.pre | 0) + 1) * Math.max(1, (E.times || []).length); n++) {
+  let from = Date.now(), ev = null;
+  const cap = Math.min(31, (rr.pre | 0) + 1) * Math.max(1, (E.times || []).length);
+  for (let n = 0; n < cap; n++) {
     const nx = nextRun(rr, from);
     if (!nx) break;
     const p = localParts(nx), L = leadOf(rr, p) || { k: 0, q: p };
-    out.push({ nx, p, body: renderText(E.text || E.name, L.q, p.hm, L.k, rr) });
+    if (ev && L.q.ymd !== ev) break;          // 只列这一次正日子前后的
+    ev = L.q.ymd;
+    out.push({ nx, p, L, body: renderText(E.text || E.name, L.q, p.hm, L.k, rr) });
     if (!(rr.pre > 0)) break;
     from = nx;
   }
@@ -361,13 +364,18 @@ function preview() {
     const body = renderText(E.text || E.name, p, p.hm, 0, rr);
     return `<div class="k">收到的是</div><div class="v">${esc(body || "（还没写内容）")}</div>`;
   }
+  const thisY = localParts(Date.now()).y;
+  const md = p => `${p.y !== thisY ? p.y + "年" : ""}${p.m}月${p.d}日`;
   const head = x => `${x.p.ymd} ${x.p.hm}:00 星期${WK[x.p.dow - 1]}`;
-  if (out.length === 1) {
+  if (out.length === 1 && !(rr.pre > 0)) {
     const x = out[0];
-    const k = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== localParts(Date.now()).y ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
+    const k = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== thisY ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
     return `<div class="k">${esc(k)}</div><div class="v">${esc(x.body ? head(x) + "\n" + x.body : "（还没写内容）")}</div>`;
   }
-  return `<div class="k">接下来会收到（提前 ${rr.pre} 天开始）</div>` + out.map(x => `<div class="v pl"><b>${x.p.m}月${x.p.d}日 ${x.p.hm}</b>　${esc(x.body || "（还没写内容）")}</div>`).join("");
+  const q = out[0].L.q, Lq = lunarOf(q.y, q.m, q.d), ln = Lq ? lunarName(Lq) : null;
+  const skipped = out[0].L.k < (rr.pre | 0) ? `（今天已经在提前的日子里了，前面几天的不会补发）` : "";
+  return `<div class="k">下一次正日子：${md(q)}${ln ? "（农历" + ln.m + ln.d + "）" : ""}，会收到 ${out.length} 条${skipped}</div>` +
+    out.map(x => `<div class="v pl"><b>${md(x.p)} ${x.p.hm}</b>　${esc(x.body || "（还没写内容）")}</div>`).join("");
 }
 function lunarDatesText(dates) {
   const out = [];
