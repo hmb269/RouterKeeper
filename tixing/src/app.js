@@ -21,7 +21,7 @@ function lookOf(r, i) {
   const keys = Object.keys(PAL);
   return { e: "🔔", c: PAL[keys[i % keys.length]] };
 }
-let S = null, E = null, A = null;
+let S = null, E = null, A = null, SEL = null;
 
 function toast(msg, bad) {
   const t = $("#toast");
@@ -160,7 +160,8 @@ function renderList() {
     <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每天早上 8 点提醒吃药；妈妈农历腊月初九生日，提前 3 天提醒"></textarea>
       <button id="aigo">✨ 帮我加好</button></div>
     <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
-    ${rs.length ? `<div class="lhd">向左滑可以删除，点开可以修改</div>` : ""}
+    ${rs.length ? (SEL ? `<div class="lhd"><span>已选 ${[...SEL].filter(id => rs.some(x => x.r.id === id)).length} 条</span><button class="link" id="selall">${rs.every(x => SEL.has(x.r.id)) ? "全不选" : "全选"}</button></div>`
+      : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">多选删除</button></div>`) : ""}
     ${TAB === "bday" ? (rs.length ? rs.map(x => bdayCard(x, now)).join("") : `<div class="empty card"><div style="font-size:44px">🎂</div>还没有生日<br>加上后，到日子前几天会每天提醒</div>`) :
     rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
@@ -176,9 +177,20 @@ function renderList() {
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
-    <button class="fab" id="add">${TAB === "bday" ? "＋ 加一个生日" : "＋ 加一条提醒"}</button>`;
-  $("#add").onclick = () => (TAB === "bday" ? openBday(null) : openEdit(null));
-  app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); renderList(); }));
+    ${SEL ? `<div class="selbar"><button id="selx">取消</button><button id="seld" class="danger">删除选中（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
+      : `<button class="fab" id="add">${TAB === "bday" ? "＋ 加一个生日" : "＋ 加一条提醒"}</button>`}`;
+  if ($("#add")) $("#add").onclick = () => (TAB === "bday" ? openBday(null) : openEdit(null));
+  if ($("#selm")) $("#selm").onclick = () => { SEL = new Set(); renderList(); };
+  if ($("#selx")) $("#selx").onclick = () => { SEL = null; renderList(); };
+  if ($("#selall")) $("#selall").onclick = () => { const all = rs.every(x => SEL.has(x.r.id)); rs.forEach(x => all ? SEL.delete(x.r.id) : SEL.add(x.r.id)); renderList(); };
+  if ($("#seld")) $("#seld").onclick = async () => {
+    const ids = [...SEL].filter(id => rs.some(x => x.r.id === id));
+    if (!ids.length) return toast("先点选要删的");
+    if (!confirm(`删除选中的 ${ids.length} 条？删了找不回来。`)) return;
+    try { const j = await api(UB + "/delmany", { ids }); S.reminders = j.reminders; SEL = null; renderList(); toast(`已删除 ${ids.length} 条`); } catch (e) { fail(e); }
+  };
+  if (SEL) app.querySelectorAll(".rw").forEach(rw => { if (SEL.has(rw.dataset.id)) rw.querySelector(".rem").classList.add("picked"); });
+  app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); if (SEL) SEL = new Set(); renderList(); }));
   if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); } window.__hl = null; }
   const say = $("#say");
   say.value = store("tx_say") || "";
@@ -190,7 +202,7 @@ function renderList() {
   app.querySelectorAll(".rw").forEach(rw => {
     const el = rw.querySelector(".rem");
     let sx = null, sy = 0, base = 0, dx = 0, moved = false, skip = false;
-    el.addEventListener("pointerdown", e => { if (e.target.closest("[data-sw]")) return; sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -88 : 0; });
+    el.addEventListener("pointerdown", e => { if (SEL || e.target.closest("[data-sw]")) return; sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -88 : 0; });
     el.addEventListener("pointermove", e => {
       if (sx === null) return;
       dx = e.clientX - sx;
@@ -210,6 +222,7 @@ function renderList() {
     el.addEventListener("pointercancel", up);
     el.addEventListener("click", e => {
       if (skip) { skip = false; return; }
+      if (SEL) { const id = rw.dataset.id; SEL.has(id) ? SEL.delete(id) : SEL.add(id); renderList(); return; }
       const sw = e.target.closest("[data-sw]");
       if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
       if (rw.classList.contains("open")) return rw.classList.remove("open");
@@ -408,6 +421,7 @@ async function toggle(id, on) {
   try { const j = await api(UB + "/toggle", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? "已打开" : "已关闭，不会再发"); } catch (e) { fail(e); }
 }
 function openEdit(r, draft) {
+  SEL = null;
   const p = localParts(Date.now());
   E = r ? JSON.parse(JSON.stringify(r)) : {
     name: "", text: "", times: ["08:00"], mode: "daily", days: [], mdays: [], dates: [], ycal: "lunar",

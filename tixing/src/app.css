@@ -3,7 +3,7 @@ html.dark_unused{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;font-size:17px;line-height:1.45}
 button,input,textarea,select{font:inherit;color:inherit}
-#app{max-width:540px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 110px)}
+#app{max-width:540px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 130px)}
 .boot{padding:80px 0;text-align:center;color:var(--sub)}
 .kicker{font-size:13px;color:var(--sub)}
 h1{font-size:32px;margin:2px 0 16px;letter-spacing:.5px}
@@ -208,3 +208,14 @@ h1{margin-bottom:10px}
 .tabs button.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 4px rgba(30,36,64,.08)}
 .rem.hl{animation:hl 1.6s ease 2}
 @keyframes hl{0%,100%{box-shadow:0 6px 18px rgba(80,60,160,.10)}50%{box-shadow:0 0 0 3px #6C5CE7,0 10px 30px rgba(108,92,231,.35)}}
+
+.fab,.selbar{z-index:30}
+body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(safe-area-inset-bottom) + 96px);z-index:25;pointer-events:none;background:linear-gradient(rgba(238,240,255,0),rgba(238,240,255,.92) 45%)}
+.lhd{display:flex;justify-content:space-between;align-items:center}
+.lhd .link{font-size:14px;padding:2px 0}
+.selbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 16px);width:min(508px,calc(100% - 32px));display:flex;gap:10px}
+.selbar button{flex:1;height:56px;border:0;border-radius:28px;font-size:17px;font-weight:600;cursor:pointer;background:#fff;color:var(--ink);box-shadow:0 8px 20px rgba(30,36,64,.15)}
+.selbar button.danger{flex:2;background:#EF4444;color:#fff}
+.rem.picked{box-shadow:0 0 0 3px #EF4444,0 8px 22px rgba(239,68,68,.25)}
+.rem.picked .ico{background:#EF4444!important;font-size:0}
+.rem.picked .ico:after{content:"✓";font-size:22px;color:#fff;font-weight:700}
