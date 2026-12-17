@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.0";
+const VERSION = "2.1";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -428,7 +428,7 @@ async function sendTo(env, cfg, u, ids, title, body, retry = true) {
   for (const { a, chs } of groups.values()) {
     const ids = [...new Set(chs.flatMap(c => c.users.split("|")).filter(Boolean))];
     const to = ids.includes("@all") ? "@all" : ids.join("|");
-    tasks.push(attempt(() => sendWxApp(env, a, to, joinTitle(title, body)), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
+    tasks.push(attempt(() => sendWxApp(env, a, to, body || title), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
   }
   for (const c of chs.filter(c => c.type !== "wxapp")) {
     tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
@@ -490,7 +490,8 @@ function joinTitle(title, body) {
   return title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
 }
 async function sendHook(c, title, body) {
-  const full = stamp() + "\n" + joinTitle(title, body);
+  const full = stamp() + "\n" + (body || title);
+  const head = String(body || title).split("\n")[0].slice(0, 30) || "定时提醒";
   switch (c.type) {
     case "wxbot": {
       const r = await postJSON(c.url, { msgtype: "text", text: { content: full } });
@@ -516,12 +517,12 @@ async function sendHook(c, title, body) {
       return;
     }
     case "bark": {
-      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: title || "定时提醒", body: stamp() + "\n" + (body || title), group: "定时提醒", level: "timeSensitive" });
+      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: head, body: stamp() + "\n" + (body || title), group: "定时提醒", level: "timeSensitive" });
       if (r.code !== 200) throw new Error(`Bark 报错：${r.code} ${r.message || ""}`);
       return;
     }
     case "pushplus": {
-      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: title || "定时提醒", content: (stamp() + "\n" + (body || title)).replace(/\n/g, "<br>"), template: "html" });
+      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: head, content: (stamp() + "\n" + (body || title)).replace(/\n/g, "<br>"), template: "html" });
       if (r.code !== 200) throw new Error(`PushPlus 报错：${r.code} ${r.msg || ""}`);
       return;
     }

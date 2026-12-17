@@ -182,8 +182,12 @@ function openEdit(r) {
   const p = localParts(Date.now());
   E = r ? JSON.parse(JSON.stringify(r)) : {
     name: "", text: "", times: ["08:00"], mode: "daily", days: [], mdays: [], dates: [], ycal: "lunar",
-    to: S.channels.length === 1 ? [S.channels[0].id] : [], on: true,
+    to: [], on: true,
   };
+  if (!r) {
+    const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
+    E.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
+  }
   E.isNew = !r;
   if (!E.ym) { const L = lunarOf(p.y, p.m, p.d); E.ycal = E.ycal || "lunar"; E.ym = E.ycal === "lunar" && L ? L.m : p.m; E.yd = E.ycal === "lunar" && L ? L.d : p.d; }
   const first = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;
@@ -196,7 +200,7 @@ function preview() {
   const p = localParts(nx || Date.now());
   const body = renderText(E.text || E.name, p, nx ? p.hm : undefined);
   const head = `${p.ymd} ${nx ? p.hm : localParts(Date.now()).hm}:00 星期${WK[p.dow - 1]}`;
-  const txt = body ? [head, E.name && !body.startsWith(E.name) ? E.name : "", body].filter(Boolean).join("\n") : "（还没写内容）";
+  const txt = body ? head + "\n" + body : "（还没写内容）";
   let k = "收到的是";
   if (nx) k = E.mode === "dates" ? `${p.d} 号那天收到的是` : `${relDay(nx).replace(/^(\d+月\d+日)/, (p.y !== localParts(Date.now()).y ? p.y + "年" : "") + "$1")} ${p.hm} 收到的是`;
   return `<div class="k">${esc(k)}</div><div class="v">${esc(txt)}</div>`;
@@ -324,6 +328,7 @@ function renderEdit() {
     try {
       const { isNew, cal, sel, ...r } = E;
       const j = await api(UB + "/save", { r });
+      store("tx_to_" + CODE, r.to.join(","));
       S.reminders = j.reminders;
       E = null;
       history.back();
