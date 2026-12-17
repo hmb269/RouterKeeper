@@ -90,7 +90,9 @@ function userLogin() {
     <input id="pw" class="field" type="password" placeholder="输入密码" autocomplete="current-password">
     <button class="btn pri" id="go">进入</button></div>`;
   const go = async () => {
-    try { await api(UB + "/login", { pass: $("#pw").value }); userLoad(); } catch (e) { toast(e.message, true); }
+    try { await api(UB + "/login", { pass: $("#pw").value }); } catch (e) { return toast(e.message, true); }
+    try { S = await api(UB); route(); }
+    catch (e) { toast(e.login ? "密码对了，但浏览器没保存登录状态。请确认地址是 https:// 开头，并允许这个网站的 Cookie" : e.message, true); }
   };
   $("#go").onclick = go;
   $("#pw").onkeydown = e => e.key === "Enter" && go();
@@ -296,7 +298,11 @@ function adminLogin() {
   app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>管理页</h1>
     <input id="pw" class="field" type="password" placeholder="管理密码" autocomplete="current-password">
     <button class="btn pri" id="go">登录</button></div>`;
-  const go = async () => { try { await api("/api/admin/login", { pass: $("#pw").value }); adminLoad(); } catch (e) { toast(e.message, true); } };
+  const go = async () => {
+    try { await api("/api/admin/login", { pass: $("#pw").value }); } catch (e) { return toast(e.message, true); }
+    try { A = await api("/api/admin/state"); renderAdmin(); }
+    catch (e) { toast(e.login ? "密码对了，但浏览器没保存登录状态。请确认地址是 https:// 开头，并允许这个网站的 Cookie" : e.message, true); }
+  };
   $("#go").onclick = go;
   $("#pw").onkeydown = e => e.key === "Enter" && go();
 }

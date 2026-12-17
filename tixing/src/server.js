@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.1";
+const VERSION = "1.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -51,6 +51,10 @@ function renderText(s, p, hm) {
 /* ---------- 路由 ---------- */
 async function route(req, env, ctx) {
   const url = new URL(req.url);
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname)) {
+    url.protocol = "https:";
+    return Response.redirect(url.toString(), 301);
+  }
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const method = req.method;
 
