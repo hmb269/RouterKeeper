@@ -5,7 +5,8 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const WK = "一二三四五六日";
 const DAY = 864e5;
 const TOKENS = [["几号", "{几号}"], ["几月几日", "{月日}"], ["星期几", "{星期}"], ["几点", "{时间}"], ["农历日期", "{农历}"], ["还有几天", "{倒数}"], ["几岁", "{几岁}"]];
-const MODES = [["daily", "每天"], ["workday", "工作日"], ["weekly", "每周几"], ["monthly", "每月"], ["yearly", "每年"], ["dates", "指定日期"]];
+const MODES = [["daily", "每天"], ["workday", "工作日"], ["weekly", "每周几"], ["every", "每隔几天"], ["monthly", "每月"], ["yearly", "每年"], ["dates", "指定日期"]];
+const everyName = n => n === 2 ? "隔一天" : `每 ${n} 天`;
 const LM = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
 const LD = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
 const PAL = { blue: ["#E8EFFF", "#2F5BD3"], orange: ["#FFF1E6", "#C25E14"], yellow: ["#FFF8DB", "#8A6A00"], pink: ["#FDE7F3", "#B0306E"], green: ["#E5F6EE", "#1E7F50"], purple: ["#EFEAFF", "#6440C8"] };
@@ -92,6 +93,7 @@ function modeText0(r) {
     case "workday": return "工作日（周一到周五）";
     case "weekly": return r.days.length === 7 ? "每天" : "每周" + r.days.map(d => WK[d - 1]).join("、");
     case "monthly": return "每月 " + r.mdays.join("、") + " 号";
+    case "every": return everyName(r.every | 0);
     case "dates": return r.dcal === "lunar" ? lunarDatesText(r.dates) : datesText(r.dates);
     case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
   }
@@ -233,7 +235,7 @@ function renderList() {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
       const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
       const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
-      const when = esc(modeText(r)) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly"].includes(r.mode) || dd === 0 ? " · " + rel : "");
+      const when = esc(modeText(r)) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly", "every"].includes(r.mode) || dd === 0 ? " · " + rel : "");
       const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
       const isNext = next && next.r === r;
       return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
@@ -676,6 +678,17 @@ function dayPart() {
         <div class="note gray">${lunar ? "比如生日、忌日、节日。闰月不会重复发；碰上小月没有三十，就在廿九发" : "公历 2 月 29 日这种，平年会在 2 月 28 日发"}</div>`;
     }
     case "workday": return `<div class="note gray">周一到周五发，节假日调休不会自动跳过</div>`;
+    case "every": {
+      const n = E.every | 0, opts = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 20, 21, 28, 30, 45, 60, 90];
+      if (!opts.includes(n)) opts.push(n), opts.sort((a, b) => a - b);
+      const nxt = [];
+      let from = Date.now();
+      for (let k = 0; k < 4; k++) { const ms = nextRun({ ...E, times: E.times.slice(0, 1) }, from); if (!ms) break; nxt.push(localParts(ms)); from = ms; }
+      const gap = x => x - 1 <= 10 ? ["", "一", "两", "三", "四", "五", "六", "七", "八", "九", "十"][x - 1] : ` ${x - 1} `;
+      return `<div class="f" style="margin-top:12px"><div class="lbl">多久一次</div><select class="field" id="every">${opts.map(x => `<option value="${x}" ${x === n ? "selected" : ""}>每 ${x} 天一次（中间隔${gap(x)}天）</option>`).join("")}</select></div>
+        <div class="f" style="margin-top:10px"><div class="lbl">从哪天开始</div><input class="field" type="date" id="efrom" value="${E.from}"></div>
+        <div class="note gray">接下来：${nxt.map(p => `${p.m}月${p.d}日`).join("、")}…</div>`;
+    }
   }
   return "";
 }
@@ -689,7 +702,7 @@ function renderEdit() {
       <div class="times">${E.times.map((t, i) => `<div class="tchip"><span>${t}</span><input type="time" value="${t}" data-ti="${i}" aria-label="改时间">${E.times.length > 1 ? `<button class="x" data-tx="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
       ${E.times.length < 12 ? `<button class="addt" id="addt">＋ 加时间</button>` : ""}</div></div>
     ${BD ? `<div class="card"><div class="lbl">生日是哪天</div>${dayPart()}${preHtml()}</div>` : `<div class="card"><div class="lbl">哪几天</div>
-      <div class="seg">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
+      <div class="seg" style="grid-template-columns:repeat(4,1fr)">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
       ${dayPart()}${["monthly", "yearly", "dates"].includes(E.mode) ? preHtml() : ""}</div>`}
     <div class="card"><div class="lbl">发什么</div>
       <textarea id="tx" class="field" maxlength="1500" placeholder="比如：记得吃降压药，饭后吃">${esc(E.text)}</textarea>
@@ -741,7 +754,13 @@ function renderEdit() {
     const inps = app.querySelectorAll("[data-ti]"), el = inps[inps.length - 1];
     try { el.focus(); el.showPicker && el.showPicker(); } catch {}
   };
-  app.querySelectorAll("[data-mode]").forEach(b => (b.onclick = () => { E.mode = b.dataset.mode; renderEdit(); }));
+  app.querySelectorAll("[data-mode]").forEach(b => (b.onclick = () => {
+    E.mode = b.dataset.mode;
+    if (E.mode === "every") { if (!((E.every | 0) >= 2)) E.every = 2; if (!E.from) E.from = localParts(Date.now()).ymd; }
+    renderEdit();
+  }));
+  const evS = $("#every"); if (evS) evS.onchange = () => { E.every = +evS.value; renderEdit(); };
+  const efI = $("#efrom"); if (efI) efI.onchange = () => { if (/^\d{4}-\d\d-\d\d$/.test(efI.value)) E.from = efI.value; renderEdit(); };
   app.querySelectorAll("[data-ycal]").forEach(b => (b.onclick = () => {
     if (E.ycal === b.dataset.ycal) return;
     const p = localParts(Date.now()), L = lunarOf(p.y, p.m, p.d);

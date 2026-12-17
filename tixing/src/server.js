@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.5";
+const VERSION = "4.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -38,6 +38,12 @@ function dayMatch(r, p) {
     case "weekly": return (r.days || []).includes(p.dow);
     case "monthly": { const md = r.mdays || []; return md.includes(p.d) || (p.d === p.last && md.some(x => x > p.last)); }
     case "dates": return (r.dates || []).includes(p.ymd);
+    case "every": {
+      const n = r.every | 0, f = String(r.from || "");
+      if (n < 1 || !/^\d{4}-\d\d-\d\d$/.test(f)) return false;
+      const k = Math.round((Date.UTC(p.y, p.m - 1, p.d) - Date.UTC(+f.slice(0, 4), +f.slice(5, 7) - 1, +f.slice(8, 10))) / 864e5);
+      return k >= 0 && k % n === 0;
+    }
     case "yearly": {
       if (r.ycal === "lunar") { const L = lunarOf(p.y, p.m, p.d); return !!L && !L.leap && L.m === r.ym && (L.d === r.yd || (L.d === L.len && r.yd > L.len)); }
       return p.m === r.ym && (p.d === r.yd || (p.d === p.last && r.yd > p.last));
@@ -313,7 +319,10 @@ function cleanRem(r, u) {
   if (!times.length) throw new Error("至少要有一个时间");
   const bday = r.kind === "bday";
   if (bday) r.mode = "yearly";
-  const mode = ["daily", "workday", "weekly", "monthly", "dates", "yearly"].includes(r.mode) ? r.mode : "daily";
+  const mode = ["daily", "workday", "weekly", "every", "monthly", "dates", "yearly"].includes(r.mode) ? r.mode : "daily";
+  const every = Math.floor(Number(r.every)), from = t(r.from);
+  if (mode === "every" && !(every >= 2 && every <= 365)) throw new Error("选一下每几天一次");
+  if (mode === "every" && !/^\d{4}-\d\d-\d\d$/.test(from)) throw new Error("选一下从哪天开始");
   const ycal = r.ycal === "solar" ? "solar" : "lunar", ym = Number(r.ym), yd = Number(r.yd);
   if (mode === "yearly" && !(ym >= 1 && ym <= 12 && yd >= 1 && yd <= (ycal === "lunar" ? 30 : 31))) throw new Error("选一下每年几月几号");
   const days = [...new Set((r.days || []).map(Number).filter(n => n >= 1 && n <= 7))].sort();
@@ -333,6 +342,7 @@ function cleanRem(r, u) {
     days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
     ...(mode === "dates" && r.dcal === "lunar" ? { dcal: "lunar" } : {}),
     ...(mode === "yearly" ? { ycal, ym, yd } : {}),
+    ...(mode === "every" ? { every, from } : {}),
     ...(["monthly", "yearly", "dates"].includes(mode) && (r.pre | 0) > 0 ? { pre: Math.min(30, r.pre | 0) } : {}),
     ...(Number(r.byear) >= 1900 && Number(r.byear) <= 2100 ? { byear: Number(r.byear) } : {}),
     ...(bday ? { kind: "bday", who: t(r.who).slice(0, 20) } : {}),
@@ -955,6 +965,7 @@ JSON 字段：
 - mode：下面之一
   "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，必须是数字数组，1=周一…7=周日，比如每周三 → [3]，每周一三五 → [1,3,5]）；
   "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日）；
+  "every" 每隔几天一次（填 every：几天一次，比如「隔一天」「隔天」= 2，「隔两天」= 3，「每三天」= 3；from：从哪天开始，"YYYY-MM-DD"，没说就是今天）；
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
 - pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
 - age：如果用户说了是几岁生日（比如 60 岁），填这个数字。
@@ -968,6 +979,7 @@ JSON 字段：
 「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
 「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
 「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"kind":"bday","who":"妈妈","name":"妈妈生日","text":"{倒数}是{谁}{几岁}生日啵 🎂","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
+「隔一天晚上8点提醒我泡脚」→ {"name":"泡脚","text":"该泡脚啦","times":["20:00"],"mode":"every","every":2,"from":"${localParts(now).ymd}","to":[]}
 「每个月10号上午10点交电费」→ {"name":"交电费","text":"今天记得交电费","times":["10:00"],"mode":"monthly","mdays":[10],"to":[]}`;
 }
 function aiText(r) {
@@ -1062,7 +1074,9 @@ function quickParse(say, u) {
   let s = String(say).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/[\s，。！？,.!?]+/g, " ").trim();
   // 带条件、间隔、节假日、提前之类的复杂说法交给 AI
   const rel = /([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)\s*(?:以后|之后|后)|过\s*([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)/g;
-  if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(s.replace(rel, ""))) return null;
+  const ev0 = everyOf(s);
+  const sb = ev0 ? ev0.used.reduce((a, x) => a.split(x).join(" "), s) : s;
+  if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(sb.replace(rel, ""))) return null;
   s = s.replace(/[一二两三四五六七八九十廿]+(?=[点时号日月]|个月)/g, t => { const n = cnNum(t); return isNaN(n) ? t : String(n); });
   const used = [];
   // 时间
@@ -1086,7 +1100,8 @@ function quickParse(say, u) {
   let m;
   const hasRange = /\d{1,2}[号日](?:到|至|-)\d{1,2}[号日]/.test(s);
   if (hasRange) { const e = s.match(/每天|天天|每日/); if (e) used.push(e[0]); }
-  if (!hasRange && (m = s.match(/每天|天天|每日|每晚|每早/))) { d.mode = "daily"; used.push(m[0]); }
+  if (ev0) { d.mode = "every"; d.every = ev0.n; d.from = ev0.from; used.push(...ev0.used); }
+  else if (!hasRange && (m = s.match(/每天|天天|每日|每晚|每早/))) { d.mode = "daily"; used.push(m[0]); }
   else if ((m = s.match(/(?:每个?)?工作日/))) { d.mode = "workday"; used.push(m[0]); }
   else if ((m = s.match(/每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:[、和跟及与]?(?:周|星期|礼拜)?[一二三四五六日天1-7])*)(?:到(?:周|星期|礼拜)?([一二三四五六日天1-7]))?/))) {
     const set = new Set([...m[1].matchAll(/[一二三四五六日天1-7]/g)].map(x => W[x[0]]));
@@ -1175,9 +1190,27 @@ async function transcribe(env, cfg, b64) {
   return { text: JUNK.test(t) ? "" : t, by: "Whisper" };
 }
 // AI 有时把「每周三」听成每天：按原话再核对一遍
+// 「隔一天」「隔天」= 每 2 天；「隔两天」「每隔两天」= 每 3 天；「每三天」「每3天」= 每 3 天。「从明天开始」定起始日
+function everyOf(say) {
+  const s = String(say).replace(/\s/g, "");
+  let m = s.match(/(?:每)?隔天/), n = 0, used = [];
+  if (m) { n = 2; used.push(m[0]); }
+  else if ((m = s.match(/(?:每)?隔([0-9一二两三四五六七八九十]+)(?:个)?天/))) { n = CNUM(m[1]) + 1; used.push(m[0]); }
+  else if ((m = s.match(/每([0-9一二两三四五六七八九十]+)(?:个)?天/))) { n = CNUM(m[1]); used.push(m[0]); }
+  if (!(n >= 2 && n <= 365)) return null;
+  let from = localParts(Date.now()).ymd;
+  const f = s.match(/从(.{1,8}?)(?:开始|起)/);
+  if (f) { const od = oneOffDates(f[1]); if (od) { from = od.dates[0]; used.push(f[0]); } }
+  return { n, from, used };
+}
 function aiHints(d, say) {
   const s = String(say).replace(/\s/g, "");
   const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
+  // 「隔一天」「每三天」：AI 弄错了也改回「每隔几天」
+  if (d.kind !== "bday" && !/农历|阴历|每(?:个)?月|每年|每周|每星期/.test(s)) {
+    const ev = everyOf(s);
+    if (ev) { d.mode = "every"; d.every = ev.n; d.from = ev.from; d.days = []; d.mdays = []; d.dates = []; delete d.pre; return d; }
+  }
   // 「5天后」「明天」「下周二」这种只响一次的，AI 说成每天也改回指定日期
   if (d.kind !== "bday" && d.mode !== "yearly" && d.dcal !== "lunar" && !/每|天天|逢|工作日|农历|阴历/.test(s)) {
     const od = oneOffDates(s);
@@ -1203,7 +1236,12 @@ function aiDraft(o, u) {
   const d = { name: String(o.name || "").slice(0, 60), text: String(o.text || "").slice(0, MAX_TEXT), on: true };
   d.times = [...new Set((Array.isArray(o.times) ? o.times : [o.times]).map(hm).filter(Boolean))].sort();
   if (!d.times.length) d.times = ["08:00"];
-  d.mode = ["daily", "workday", "weekly", "monthly", "yearly", "dates"].includes(o.mode) ? o.mode : "daily";
+  d.mode = ["daily", "workday", "weekly", "every", "monthly", "yearly", "dates"].includes(o.mode) ? o.mode : "daily";
+  if (d.mode === "every") {
+    const today = localParts(Date.now()).ymd;
+    d.every = Math.floor(Number(o.every)); d.from = /^\d{4}-\d\d-\d\d$/.test(o.from || "") && o.from >= today ? o.from : today;
+    if (!(d.every >= 2 && d.every <= 365)) { d.mode = "daily"; delete d.every; delete d.from; }
+  }
   const WD = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7 };
   const dayNum = x => typeof x === "number" ? x : WD[String(x).replace(/周|星期|礼拜/g, "").trim()] || Number(x);
   d.days = nums((Array.isArray(o.days) ? o.days : []).map(dayNum), 1, 7); d.mdays = nums(o.mdays, 1, 31); d.dates = [];
