@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.3";
+const VERSION = "3.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -92,7 +92,7 @@ async function route(req, env, ctx) {
     m = path.match(/^\/m\/([A-Za-z0-9]{6,20})\.json$/);
     if (m) return new Response(JSON.stringify({
       name: "定时提醒", short_name: "定时提醒", start_url: `/u/${m[1]}`, scope: `/u/${m[1]}`, display: "standalone",
-      background_color: "#F3F5F8", theme_color: "#F3F5F8",
+      background_color: "#CCD7FB", theme_color: "#CCD7FB",
       icons: [{ src: "/icon180.png", sizes: "180x180", type: "image/png" }, { src: "/icon512.png", sizes: "512x512", type: "image/png" }],
     }), { headers: { "content-type": "application/manifest+json" } });
   }

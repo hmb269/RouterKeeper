@@ -145,8 +145,8 @@ html.admin h1{margin-bottom:14px}
 
 /* ===== 毛玻璃渐变主题 ===== */
 :root{--bg:#F1F0FF;--ink:#1E2440;--sub:#5A6080;--faint:#9097B0;--line:rgba(30,36,64,.08);--acc:#6C5CE7;--acc2:#ECEAFE;--chip:rgba(255,255,255,.6);--card:rgba(255,255,255,.7)}
-html{background:#EEF0FF}body{background:transparent!important}
-body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(circle at 12% 6%,#9CC3FF 0,rgba(156,195,255,0) 42%),radial-gradient(circle at 95% 22%,#F7A8D8 0,rgba(247,168,216,0) 45%),radial-gradient(circle at 15% 68%,#B8F0D8 0,rgba(184,240,216,0) 45%),radial-gradient(circle at 92% 96%,#C9B8FF 0,rgba(201,184,255,0) 45%),#EEF0FF}
+html{background:#CCD7FB}body{background:transparent!important}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(180deg,#CCD7FB 0,#CCD7FB env(safe-area-inset-top),rgba(204,215,251,0) calc(env(safe-area-inset-top) + 180px)),radial-gradient(circle at 12% 6%,#9CC3FF 0,rgba(156,195,255,0) 42%),radial-gradient(circle at 95% 22%,#F7A8D8 0,rgba(247,168,216,0) 45%),radial-gradient(circle at 15% 68%,#B8F0D8 0,rgba(184,240,216,0) 45%),radial-gradient(circle at 92% 96%,#C9B8FF 0,rgba(201,184,255,0) 45%),#EEF0FF}
 .card,.stat,.rem,.adm,html.admin .ucard{background:rgba(255,255,255,.6);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.85);box-shadow:0 6px 18px rgba(80,60,160,.10)}
 html.admin .stat:nth-child(n){background:rgba(255,255,255,.6)}
 .stat:nth-child(1) .v{color:#2F6BEA}.stat:nth-child(2) .v{color:#E0601F}
@@ -219,3 +219,6 @@ body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(sa
 .rem.picked{box-shadow:0 0 0 3px #EF4444,0 8px 22px rgba(239,68,68,.25)}
 .rem.picked .ico{background:#EF4444!important;font-size:0}
 .rem.picked .ico:after{content:"✓";font-size:22px;color:#fff;font-weight:700}
+
+.krow{display:flex;justify-content:space-between;align-items:center}
+.admlink{font-size:18px;color:var(--sub);text-decoration:none;opacity:.55;padding:0 2px;line-height:1}

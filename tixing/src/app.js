@@ -152,9 +152,8 @@ function renderList() {
   const next = [...all].filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
   const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
   app.innerHTML = `
-    ${S.admin ? `<div class="adm"><span>你正在以管理员身份查看</span><a href="/admin">返回管理页</a></div>` : ""}
     ${homeTip()}
-    <div class="kicker">${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</div>
+    <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
     <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每天早上 8 点提醒吃药；妈妈农历腊月初九生日，提前 3 天提醒"></textarea>
