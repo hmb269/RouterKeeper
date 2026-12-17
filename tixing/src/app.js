@@ -318,7 +318,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && !RE
 function micUI(on, busy) {
   const m = $("#mic"), say = $("#say");
   if (m) { m.classList.toggle("on", !!on); m.textContent = busy ? "⏳" : on ? "■" : "🎤"; m.disabled = !!busy; }
-  if (say) say.placeholder = on ? "正在听…说完点加好" : busy ? "正在听写…" : store("tx_tab") === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒";
+  if (say) say.placeholder = on ? (REC && REC.mr ? "🔴 正在录音 0 秒…" : "正在听…说完点加好") : busy ? "⏳ 正在转成文字…" : store("tx_tab") === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒";
   aigoLabel(busy);
 }
 function startRec() {
@@ -373,26 +373,29 @@ function startSR(SR) {
 async function startMR() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast("这个浏览器不能录音，可以点输入框，用键盘上的话筒说", true);
   if (REC) return;
-  clearTimeout(MIC.idle);
-  let stream = MIC.stream && MIC.stream.getAudioTracks().some(t => t.readyState === "live") ? MIC.stream : null;
-  if (!stream) {
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch { return toast("没有麦克风权限。点地址栏左边的「大小」或设置，允许这个网站用麦克风", true); }
-    MIC.stream = stream;
-  }
+  stopMic();
+  // 每次都重新开麦克风、用完马上关：iPhone 上同一个麦克风录第二次会录不到声音
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { return toast("没有麦克风权限。点地址栏左边的「大小」或设置，允许这个网站用麦克风", true); }
+  MIC.stream = stream;
   let mr;
   try { mr = new MediaRecorder(stream); }
   catch { stopMic(); return toast("录音没开起来，再点一次 🎤", true); }
   const chunks = [];
   mr.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
   mr.onstop = () => {
-    // 麦克风留 1 分钟，接着说下一句不用再等权限；1 分钟没用就关掉
-    MIC.idle = setTimeout(stopMic, 60000);
+    stopMic();   // 马上关麦克风，灵动岛的话筒也会消失
     sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" }));
   };
   mr.onerror = () => { stopMic(); };
   try { mr.start(); } catch { stopMic(); return toast("录音没开起来，再点一次 🎤", true); }
   REC = { mr, t0: Date.now(), timer: setTimeout(stopRec, 30000) };
+  // 录音时没法边说边出字：输入框里显示已经录了几秒
+  REC.tick = setInterval(() => {
+    const say = $("#say"), sec = Math.floor((Date.now() - REC.t0) / 1000);
+    if (say && REC && REC.mr === mr) say.placeholder = `🔴 正在录音 ${sec} 秒…`;
+  }, 250);
   const say = $("#say");
   if (say) say.value = "";
   micUI(true);
@@ -409,7 +412,8 @@ function stopRec() {
     return;
   }
   REC = null;
-  if (r.mr.state !== "inactive") r.mr.stop();
+  clearInterval(r.tick);
+  if (r.mr.state !== "inactive") r.mr.stop(); else stopMic();
   micUI(false, true);
 }
 async function toWav16k(blob) {
