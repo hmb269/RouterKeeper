@@ -262,3 +262,6 @@ body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(sa
 .nextcard+.tabs{margin-top:10px}
 .nextcard{min-height:50px;display:flex!important;align-items:center;white-space:nowrap;overflow:hidden}
 .nextcard b{margin:0 2px;overflow:hidden;text-overflow:ellipsis}
+
+#ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 4px);transform:translateX(-50%);z-index:60;background:rgba(255,255,255,.92);color:#4B4FB8;font-size:14px;font-weight:600;padding:8px 16px;border-radius:18px;box-shadow:0 6px 18px rgba(30,36,64,.15);pointer-events:none;opacity:0;transition:opacity .15s}
+html,body{overscroll-behavior-y:contain}

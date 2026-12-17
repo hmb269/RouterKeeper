@@ -100,11 +100,46 @@ function modeText0(r) {
 
 /* ======================= 用户页 ======================= */
 const UB = "/api/u/" + CODE;
-async function userLoad() {
-  try { S = await api(UB); } catch (e) { return fail(e); }
+async function userLoad(quiet) {
+  let j;
+  try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
+  // 服务器上换了新版本，页面自动换成新的
+  if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
+  S = j;
+  if (quiet && (E || SEL || REC || document.querySelector(".mask"))) return;   // 正在编辑就先不动页面
   route();
-  if (S.air) loadAir(false);
+  if (S.air) loadAir(quiet);
 }
+// 从后台切回来：刷新一下（超过 1 分钟才刷，免得来回切太频繁）
+let LASTLOAD = Date.now();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || MODE !== "user" || Date.now() - LASTLOAD < 60000) return;
+  LASTLOAD = Date.now(); userLoad(true);
+});
+// 下拉刷新：在页面最上面往下拉，松手就重新载入
+(function pullToRefresh() {
+  let y0 = null, dy = 0, el = null;
+  const ok = e => !(E || SEL || REC || document.querySelector(".mask")) && (document.scrollingElement || document.documentElement).scrollTop <= 0 && !e.target.closest("textarea,input,select,.dock,.selbar");
+  addEventListener("touchstart", e => { if (e.touches.length === 1 && ok(e)) { y0 = e.touches[0].clientY; dy = 0; } else y0 = null; }, { passive: true });
+  addEventListener("touchmove", e => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0) { if (el) el.style.opacity = 0; return; }
+    if (!el) { el = document.createElement("div"); el.id = "ptr"; document.body.appendChild(el); }
+    const d = Math.min(dy * 0.5, 90);
+    el.style.opacity = Math.min(1, d / 40);
+    el.style.transform = `translateX(-50%) translateY(${d}px)`;
+    el.textContent = d >= 60 ? "↻ 松手刷新" : "↓ 下拉刷新";
+  }, { passive: true });
+  addEventListener("touchend", () => {
+    if (y0 == null) return;
+    const go = Math.min(dy * 0.5, 90) >= 60;
+    y0 = null;
+    if (!el) return;
+    if (go) { el.textContent = "刷新中…"; setTimeout(() => location.reload(), 150); }
+    else { el.style.opacity = 0; el.style.transform = "translateX(-50%) translateY(0)"; }
+  });
+})();
 let AIR = null, AIRBUSY = false;
 const AIRK = [["co2", "CO₂", "ppm"], ["pm25", "PM2.5", ""], ["temp", "温度", "°"], ["hum", "湿度", "%"], ["tvoc", "TVOC", ""]];
 function airLv(k, v) {
