@@ -189,9 +189,7 @@ function renderList() {
     <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${S.air ? `<div class="aircard" id="air">${airHtml()}</div>` : ""}
-    ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
-    <div class="aibox"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="2" maxlength="300" placeholder="点 🎤 直接说，或者打字，比如：每天早上 8 点提醒吃药；妈妈农历腊月初九生日，提前 3 天提醒"></textarea>
-      <button id="aigo">✨ 帮我加好</button></div>
+    ${next ? `<div class="nextcard"><div class="nl">⏭ 下一条</div><div class="nm"><b>${esc(next.r.kind === "bday" ? (next.r.who || "") + "生日" : next.r.name || next.r.text.slice(0, 16))}</b><span>${relDay(next.nx)} ${localParts(next.nx).hm}</span></div><div class="nr">${leftText(next.nx).replace("还有 ", "")}后</div></div>` : ""}
     <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
     ${rs.length ? (SEL ? `<div class="lhd"><span>已选 ${[...SEL].filter(id => rs.some(x => x.r.id === id)).length} 条</span><button class="link" id="selall">${rs.every(x => SEL.has(x.r.id)) ? "全不选" : "全选"}</button></div>`
       : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">多选删除</button></div>`) : ""}
@@ -211,10 +209,10 @@ function renderList() {
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
     ${SEL ? `<div class="selbar"><button id="selx">取消</button><button id="seld" class="danger">删除选中（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
-      : `<button class="fab" id="add">${TAB === "bday" ? "＋ 加一个生日" : "＋ 加一条提醒"}</button>`}`;
+      : `<div class="dock"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="1" maxlength="300" placeholder="${TAB === "bday" ? "说一句，比如：妈妈农历腊月初九生日" : "说一句或打字，比如：每天 8 点吃药"}"></textarea><button id="aigo"></button></div>`}`;
   const ac = $("#air");
   if (ac) ac.onclick = () => loadAir(true);
-  if ($("#add")) $("#add").onclick = () => (TAB === "bday" ? openBday(null) : openEdit(null));
+
   if ($("#selm")) $("#selm").onclick = () => { SEL = new Set(); renderList(); };
   if ($("#selx")) $("#selx").onclick = () => { SEL = null; renderList(); };
   if ($("#selall")) $("#selall").onclick = () => { const all = rs.every(x => SEL.has(x.r.id)); rs.forEach(x => all ? SEL.delete(x.r.id) : SEL.add(x.r.id)); renderList(); };
@@ -228,10 +226,14 @@ function renderList() {
   app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); if (SEL) SEL = new Set(); renderList(); }));
   if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); } window.__hl = null; }
   const say = $("#say");
-  say.value = store("tx_say") || "";
-  say.oninput = () => store("tx_say", say.value);
-  $("#aigo").onclick = () => runAI();
-  $("#mic").onclick = () => (REC ? stopRec() : startRec());
+  if (say) {
+    say.value = store("tx_say") || "";
+    const grow = () => { say.style.height = "auto"; say.style.height = Math.min(say.scrollHeight, 96) + "px"; };
+    say.oninput = () => { store("tx_say", say.value); grow(); aigoLabel(); };
+    grow(); aigoLabel();
+    $("#aigo").onclick = () => (REC || say.value.trim() ? runAI() : TAB === "bday" ? openBday(null) : openEdit(null));
+    $("#mic").onclick = () => (REC ? stopRec() : startRec());
+  }
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
   app.querySelectorAll(".rw").forEach(rw => {
@@ -268,12 +270,21 @@ function renderList() {
     rw.querySelector("[data-del]").onclick = () => delRem(S.reminders.find(r => r.id === rw.dataset.id));
   });
 }
+function aigoLabel(busy) {
+  const b = $("#aigo"), say = $("#say");
+  if (!b) return;
+  const tab = store("tx_tab") === "bday" ? "bday" : "rem";
+  const has = REC || (say && say.value.trim());
+  b.disabled = !!busy;
+  b.className = has || busy ? "go" : "plus";
+  b.textContent = busy ? "理解中…" : has ? "✨ 加好" : tab === "bday" ? "＋ 生日" : "＋ 提醒";
+}
 async function runAI(heard) {
   if (REC) { stopRec(); return; }   // 正在听：先停下，听完会自动接着加
   const say = $("#say"), b = $("#aigo");
   const v = (say ? say.value : "").trim();
   if (!v) { if (say) say.focus(); return toast("先说一句话或打字，比如：每天早上 8 点提醒吃药"); }
-  if (b) { b.disabled = true; b.textContent = "AI 理解中…"; }
+  aigoLabel(true);
   let d = null;
   try {
     d = (await api(UB + "/ai", { say: v })).draft;
@@ -297,14 +308,15 @@ async function runAI(heard) {
     if (d) { openEdit(null, d); setTimeout(() => toast("AI 填的不完整：" + err.message + "\n补一下再保存", true), 300); }
     else fail(err);
   }
-  if (b) { b.disabled = false; b.textContent = "✨ 帮我加好"; }
+  aigoLabel(false);
 }
 /* ---------- 语音：iPhone 先用系统自带听写，不行再录音上传 ---------- */
 let REC = null, NOSR = false;
 function micUI(on, busy) {
   const m = $("#mic"), say = $("#say");
   if (m) { m.classList.toggle("on", !!on); m.textContent = busy ? "⏳" : on ? "■" : "🎤"; m.disabled = !!busy; }
-  if (say) say.placeholder = on ? "正在听…说完点 ■（最多 30 秒）" : busy ? "正在听写…" : "点 🎤 直接说，或者打字，比如：每年农历三月十二早上九点提醒妈妈生日";
+  if (say) say.placeholder = on ? "正在听…说完点「✨ 加好」" : busy ? "正在听写…" : "说一句或打字，比如：每天 8 点吃药";
+  aigoLabel(busy);
 }
 function startRec() {
   if (REC && REC.mr && REC.mr.state === "inactive") REC = null;

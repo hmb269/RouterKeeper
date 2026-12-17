@@ -232,3 +232,18 @@ body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(env(sa
 .agrid i{display:block;font-style:normal;font-size:11px;color:var(--sub);margin-top:2px;white-space:nowrap}
 .agrid.dim b{color:var(--faint)}
 .aerr{font-size:13px;color:var(--sub);padding:4px 0}
+
+.nextcard{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.6);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.85);box-shadow:0 6px 18px rgba(80,60,160,.10);border-radius:20px;padding:12px 14px;margin:0 0 10px}
+.nextcard .nl{flex:none;font-size:12px;color:var(--sub);background:rgba(108,92,231,.1);color:var(--acc);border-radius:10px;padding:3px 8px;font-weight:600}
+.nextcard .nm{flex:1;min-width:0}
+.nextcard .nm b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nextcard .nm span{display:block;font-size:12.5px;color:var(--sub)}
+.nextcard .nr{flex:none;font-size:13px;color:var(--sub)}
+.dock{position:fixed;z-index:30;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 14px);width:min(508px,calc(100% - 32px));display:flex;align-items:flex-end;gap:8px;padding:8px;border-radius:28px;background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.9);box-shadow:0 10px 28px rgba(30,36,64,.18)}
+.dock .mic{flex:none;width:46px;height:46px;border:0;border-radius:23px;background:linear-gradient(135deg,#34D399,#3B82F6);font-size:20px;padding:0;cursor:pointer}
+.dock .mic.on{background:#EF4444;animation:pulse 1s infinite;color:#fff}
+.dock textarea{flex:1;border:0;background:transparent;resize:none;font-size:16px;line-height:1.4;padding:12px 4px;outline:none;max-height:96px;min-height:46px}
+.dock #aigo{flex:none;height:46px;border:0;border-radius:23px;padding:0 16px;font-size:15px;font-weight:600;color:#fff;cursor:pointer;white-space:nowrap}
+.dock #aigo.plus{background:#1E2440}
+.dock #aigo.go{background:linear-gradient(135deg,#6C5CE7,#C056E0)}
+.dock #aigo:disabled{opacity:.6}
