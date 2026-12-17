@@ -268,7 +268,7 @@ function renderList() {
     <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${S.air ? `<div class="aircard" id="air">${airHtml()}</div>` : ""}
-    ${next ? `<div class="nextcard">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.kind === "bday" ? (next.r.who || "") + "生日" : next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
+    ${next ? nextCard(next) : ""}
     <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
     ${rs.length ? (SEL ? `<div class="lhd"><span>已选 ${[...SEL].filter(id => rs.some(x => x.r.id === id)).length} 条</span><button class="link" id="selall">${rs.every(x => SEL.has(x.r.id)) ? "全不选" : "全选"}</button></div>`
       : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">${canSync() && TAB === "bday" ? "多选 · 同步" : "多选删除"}</button></div>`) : ""}
@@ -559,6 +559,18 @@ function bdayCard({ r }, now) {
       <div class="mid"><div class="title">${esc(r.who || r.name)}${r.who ? "的生日" : ""}</div><div class="when" style="color:${c[1]}">${esc(sub)}${off ? " · 已暂停" : ""}</div></div>
       <div class="tm"><div class="time" style="font-size:${nd && nd.i < 3 ? 20 : 18}px">${left}</div>${nd ? `<div class="more">${nd.p.y !== localParts(now).y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日</div>` : ""}</div>
       <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
+}
+// 「下一条」：如果是提前几天的提醒，以正日子为主（刘宇轩生日 12月23日 · 21日 09:00 开始提醒），免得以为那天就是生日
+function nextCard(next) {
+  const r = next.r, p = localParts(next.nx), L = leadOf(r, p);
+  const what = esc(r.kind === "bday" ? (r.who || "") + "生日" : r.name || (r.text || "").slice(0, 12));
+  if (L && L.k > 0) {
+    const q = L.q, thisY = localParts(Date.now()).y;
+    const day = `${q.y !== thisY ? q.y + "年" : ""}${q.m}月${q.d}日`;
+    const when = p.m === q.m && p.y === q.y ? `${p.d}日` : `${p.m}月${p.d}日`;
+    return `<div class="nextcard">下一条：<b>${what} ${day}</b> · ${when} ${p.hm} ${L.k === (r.pre | 0) ? "开始提醒" : "提醒"}</div>`;
+  }
+  return `<div class="nextcard">下一条：<b>${relDay(next.nx)} ${p.hm} ${what}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>`;
 }
 function canSync() { return !!(S && S.admin && S.others && S.others.length); }
 function syncSheet(ids) {
