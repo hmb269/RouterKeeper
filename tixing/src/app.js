@@ -1,0 +1,452 @@
+"use strict";
+const $ = s => document.querySelector(s);
+const app = $("#app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const WK = "一二三四五六日";
+const DAY = 864e5;
+const TOKENS = [["几号", "{几号}"], ["几月几日", "{月日}"], ["星期几", "{星期}"], ["几点", "{时间}"]];
+const MODES = [["daily", "每天"], ["workday", "工作日"], ["weekly", "每周几"], ["monthly", "每月"], ["dates", "指定日期"]];
+let S = null, E = null, A = null;
+
+function toast(msg, bad) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => (t.className = bad ? "bad" : ""), bad ? 4000 : 2200);
+}
+async function api(path, data) {
+  const opt = data === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
+  let res, j;
+  try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error("网络不通，稍后再试"); }
+  if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
+  if (!res.ok || j.error) throw new Error(j.error || "出错了");
+  return j;
+}
+function fail(e) { if (e.login) return (MODE === "admin" ? adminLogin() : userLogin()); toast(e.message, true); }
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
+
+/* ---------- 时间计算 ---------- */
+function midnight(ms) { return ms - ((ms + 8 * 3600e3) % DAY); }
+function nextRun(r, from) {
+  from = from || Date.now();
+  if (!r.times || !r.times.length) return null;
+  const base = midnight(from);
+  const times = [...r.times].sort();
+  for (let i = 0; i < 800; i++) {
+    const dm = base + i * DAY, p = localParts(dm);
+    if (!dayMatch(r, p)) continue;
+    for (const t of times) {
+      const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
+      if (ms > from) return ms;
+    }
+  }
+  return null;
+}
+function relDay(ms) {
+  const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);
+  if (d === 0) return "今天";
+  if (d === 1) return "明天";
+  if (d === 2) return "后天";
+  return `${p.m}月${p.d}日 周${WK[p.dow - 1]}`;
+}
+function leftText(ms) {
+  const m = Math.round((ms - Date.now()) / 60e3);
+  if (m < 60) return `还有 ${Math.max(1, m)} 分钟`;
+  if (m < 48 * 60) return `还有 ${Math.round(m / 60)} 小时`;
+  return `还有 ${Math.round(m / 1440)} 天`;
+}
+function datesText(dates) {
+  const now = localParts(Date.now());
+  const out = [];
+  let lastYM = "";
+  for (const s of [...dates].sort()) {
+    const [y, m, d] = s.split("-").map(Number), ym = y + "-" + m;
+    out.push(ym === lastYM ? `${d}日` : `${y !== now.y ? y + "年" : ""}${m}月${d}日`);
+    lastYM = ym;
+  }
+  return out.join("、");
+}
+function modeText(r) {
+  switch (r.mode) {
+    case "daily": return "每天";
+    case "workday": return "工作日（周一到周五）";
+    case "weekly": return r.days.length === 7 ? "每天" : "每周" + r.days.map(d => WK[d - 1]).join("、");
+    case "monthly": return "每月 " + r.mdays.join("、") + " 号";
+    case "dates": return datesText(r.dates);
+  }
+  return "";
+}
+
+/* ======================= 用户页 ======================= */
+const UB = "/api/u/" + CODE;
+async function userLoad() {
+  try { S = await api(UB); } catch (e) { return fail(e); }
+  route();
+}
+function userLogin() {
+  app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>定时提醒</h1>
+    <div class="kicker">第一次打开要输一次密码，以后就不用了</div>
+    <input id="pw" class="field" type="password" placeholder="输入密码" autocomplete="current-password">
+    <button class="btn pri" id="go">进入</button></div>`;
+  const go = async () => {
+    try { await api(UB + "/login", { pass: $("#pw").value }); userLoad(); } catch (e) { toast(e.message, true); }
+  };
+  $("#go").onclick = go;
+  $("#pw").onkeydown = e => e.key === "Enter" && go();
+}
+function route() {
+  if (!S) return;
+  if (location.hash === "#edit" && E) renderEdit(); else { E = null; renderList(); }
+}
+window.addEventListener("hashchange", route);
+
+function chNames(r) {
+  const n = r.to.map(id => S.channels.find(c => c.id === id)?.name).filter(Boolean);
+  return n.length ? n.join("、") : "（没有推送对象）";
+}
+function homeTip() {
+  if (S.admin || store("tx_tip") || matchMedia("(display-mode: standalone)").matches || navigator.standalone) return "";
+  const ua = navigator.userAgent;
+  let t;
+  if (/MicroMessenger/i.test(ua)) t = "在微信里打开的：点右上角「···」→「在浏览器打开」，再把它添加到主屏幕，以后点图标就能用。";
+  else if (/iPhone|iPad/i.test(ua)) t = "加到主屏幕更方便：点 Safari 底部的「分享」按钮 →「添加到主屏幕」。";
+  else t = "加到主屏幕更方便：点浏览器菜单 →「添加到主屏幕」。";
+  return `<div class="tip"><div style="flex:1">${t}</div><button id="tipx" aria-label="关闭">✕</button></div>`;
+}
+function renderList() {
+  const now = Date.now();
+  const rs = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
+  rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
+  const next = rs.find(x => x.nx);
+  app.innerHTML = `
+    ${S.admin ? `<div class="adm"><span>你正在以管理员身份查看</span><a href="/admin">返回管理页</a></div>` : ""}
+    ${homeTip()}
+    <div class="kicker">定时提醒</div>
+    <h1>${esc(S.name)}的提醒</h1>
+    ${next ? `<div class="hero"><div class="s">下一条</div>
+      <div class="t">${relDay(next.nx)} ${localParts(next.nx).hm}<small>${leftText(next.nx)}</small></div>
+      <div class="n">${esc(next.r.name || next.r.text.slice(0, 30))}</div></div>` : ""}
+    <h2>全部提醒 · ${rs.length} 条</h2>
+    ${rs.length ? rs.map(({ r, nx }) => {
+      const past = r.on !== false && !nx;
+      return `<div class="rem ${r.on === false ? "off" : ""}" data-id="${r.id}">
+        <div class="top"><div><div class="time">${r.times.join(" ")}</div>
+          <div class="when ${past ? "past" : ""}">${esc(modeText(r))}${past ? " · 已过期" : ""}</div></div>
+          <button class="sw ${r.on !== false ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div>
+        <div class="title">${esc(r.name || r.text.slice(0, 40))}</div>
+        <div class="to">推给 ${esc(chNames(r))}</div></div>`;
+    }).join("") : `<div class="empty">还没有提醒<br>点下面的按钮加一条</div>`}
+    <button class="fab" id="add">＋ 加一条提醒</button>`;
+  $("#add").onclick = () => openEdit(null);
+  const tx = $("#tipx");
+  if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
+  app.querySelectorAll(".rem").forEach(el => (el.onclick = e => {
+    const sw = e.target.closest("[data-sw]");
+    if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
+    openEdit(S.reminders.find(r => r.id === el.dataset.id));
+  }));
+}
+async function toggle(id, on) {
+  try { const j = await api(UB + "/toggle", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? "已打开" : "已关闭，不会再发"); } catch (e) { fail(e); }
+}
+function openEdit(r) {
+  const p = localParts(Date.now());
+  E = r ? JSON.parse(JSON.stringify(r)) : {
+    name: "", text: "", times: ["08:00"], mode: "daily", days: [], mdays: [], dates: [],
+    to: S.channels.length === 1 ? [S.channels[0].id] : [], on: true,
+  };
+  E.isNew = !r;
+  const first = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;
+  E.cal = first ? { y: +first.slice(0, 4), m: +first.slice(5, 7) } : { y: p.y, m: p.m };
+  E.sel = (E.text || "").length;
+  location.hash = "edit";
+}
+function preview() {
+  const nx = nextRun(E);
+  const p = localParts(nx || Date.now());
+  const txt = renderText(E.text || E.name, p, nx ? p.hm : undefined) || "（还没写内容）";
+  let k = "收到的是";
+  if (nx) k = E.mode === "dates" ? `${p.d} 号那天收到的是` : `${relDay(nx)} ${p.hm} 收到的是`;
+  return `<div class="k">${esc(k)}</div><div class="v">${esc(txt)}</div>`;
+}
+function calHtml() {
+  const { y, m } = E.cal, today = localParts(Date.now()).ymd;
+  const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay() || 7, days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let g = [...WK].map(w => `<div class="wk">${w}</div>`).join("");
+  for (let i = 1; i < first; i++) g += `<div class="d"></div>`;
+  for (let d = 1; d <= days; d++) {
+    const s = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const on = E.dates.includes(s);
+    g += `<div class="d"><button data-date="${s}" class="${on ? "on" : ""} ${s === today ? "today" : ""}" ${s < today && !on ? "disabled" : ""}>${d}</button></div>`;
+  }
+  const fut = E.dates.filter(d => d >= today);
+  const cnt = fut.length * E.times.length;
+  return `<div class="cal"><div class="hd"><button data-cal="-1" aria-label="上个月">‹</button><b>${y} 年 ${m} 月</b><button data-cal="1" aria-label="下个月">›</button></div>
+    <div class="g">${g}</div></div>
+    <div class="note ${E.dates.length ? "" : "gray"}">${E.dates.length ? `已选：${esc(datesText(E.dates))}${cnt ? ` · 一共发 ${cnt} 次` : " · 都过去了"}` : "点日期选择，可以选好几天，再点一下取消"}</div>`;
+}
+function dayPart() {
+  switch (E.mode) {
+    case "weekly": return `<div class="chips">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button data-wd="${d}" class="${E.days.includes(d) ? "on" : ""}">${WK[d - 1]}</button>`).join("")}</div>`;
+    case "monthly": return `<div class="mdays">${Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<button data-md="${d}" class="${E.mdays.includes(d) ? "on" : ""}">${d}</button>`).join("")}</div>
+      <div class="note gray">选 29、30、31 号时，没有这一天的月份会在月底最后一天发</div>`;
+    case "dates": return calHtml();
+    case "workday": return `<div class="note gray">周一到周五发，节假日调休不会自动跳过</div>`;
+  }
+  return "";
+}
+function renderEdit() {
+  const y = window.scrollY;
+  app.innerHTML = `
+    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
+    <div class="card"><div class="lbl">名字</div><input id="nm" class="plain" maxlength="60" placeholder="比如：早上吃药" value="${esc(E.name)}"></div>
+    <div class="card"><div class="lbl">几点发</div>
+      <div class="times">${E.times.map((t, i) => `<div class="tchip"><span>${t}</span><input type="time" value="${t}" data-ti="${i}" aria-label="改时间">${E.times.length > 1 ? `<button class="x" data-tx="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
+      ${E.times.length < 12 ? `<button class="addt" id="addt">＋ 加时间</button>` : ""}</div></div>
+    <div class="card"><div class="lbl">哪几天</div>
+      <div class="seg">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
+      ${dayPart()}</div>
+    <div class="card"><div class="lbl">发什么</div>
+      <textarea id="tx" class="field" maxlength="1500" placeholder="比如：记得吃降压药，饭后吃">${esc(E.text)}</textarea>
+      <div class="ins"><span>插入：</span>${TOKENS.map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
+      <div class="prev" id="pv">${preview()}</div></div>
+    <div class="card"><div class="lbl">推给谁</div>
+      ${S.channels.length ? S.channels.map(c => `<div class="who" data-ch="${c.id}"><div class="ck ${E.to.includes(c.id) ? "on" : ""}">${E.to.includes(c.id) ? "✓" : ""}</div><div><div class="n">${esc(c.name)}</div><div class="h">${esc(c.hint)}</div></div></div>`).join("")
+        : `<div class="note gray">还没有可以推送的对象，请让帮你设置的人先加上</div>`}</div>
+    <button class="btn out" id="test">先发一条试试</button>
+    <button class="btn pri" id="save">保存</button>
+    ${E.isNew ? "" : `<button class="btn del" id="del">删除这条提醒</button>`}`;
+  window.scrollTo(0, y);
+
+  $("#cancel").onclick = () => history.back();
+  $("#nm").oninput = e => { E.name = e.target.value; $("#pv").innerHTML = preview(); };
+  const tx = $("#tx");
+  const keep = () => (E.sel = tx.selectionStart);
+  tx.oninput = () => { E.text = tx.value; keep(); $("#pv").innerHTML = preview(); };
+  ["click", "keyup", "select", "blur"].forEach(ev => tx.addEventListener(ev, keep));
+  app.querySelectorAll("[data-tok]").forEach(b => {
+    b.onmousedown = e => e.preventDefault();
+    b.onclick = () => {
+      const t = b.dataset.tok, at = Math.min(E.sel ?? E.text.length, E.text.length);
+      E.text = E.text.slice(0, at) + t + E.text.slice(at);
+      E.sel = at + t.length;
+      tx.value = E.text;
+      tx.focus();
+      tx.setSelectionRange(E.sel, E.sel);
+      $("#pv").innerHTML = preview();
+    };
+  });
+  app.querySelectorAll("[data-ti]").forEach(inp => (inp.onclick = () => { try { inp.showPicker && inp.showPicker(); } catch {} }));
+  app.querySelectorAll("[data-ti]").forEach(inp => (inp.onchange = () => {
+    if (!inp.value) return;
+    E.times[+inp.dataset.ti] = inp.value;
+    renderEdit();
+  }));
+  app.querySelectorAll("[data-tx]").forEach(b => (b.onclick = () => { E.times.splice(+b.dataset.tx, 1); renderEdit(); }));
+  const at = $("#addt");
+  if (at) at.onclick = () => {
+    const last = E.times[E.times.length - 1] || "07:00";
+    let h = (+last.slice(0, 2) + 4) % 24, t;
+    do { t = String(h).padStart(2, "0") + last.slice(2); h = (h + 1) % 24; } while (E.times.includes(t));
+    E.times.push(t);
+    renderEdit();
+    const inps = app.querySelectorAll("[data-ti]"), el = inps[inps.length - 1];
+    try { el.focus(); el.showPicker && el.showPicker(); } catch {}
+  };
+  app.querySelectorAll("[data-mode]").forEach(b => (b.onclick = () => { E.mode = b.dataset.mode; renderEdit(); }));
+  app.querySelectorAll("[data-wd]").forEach(b => (b.onclick = () => { const d = +b.dataset.wd; E.days = E.days.includes(d) ? E.days.filter(x => x !== d) : [...E.days, d].sort(); renderEdit(); }));
+  app.querySelectorAll("[data-md]").forEach(b => (b.onclick = () => { const d = +b.dataset.md; E.mdays = E.mdays.includes(d) ? E.mdays.filter(x => x !== d) : [...E.mdays, d].sort((a, b) => a - b); renderEdit(); }));
+  app.querySelectorAll("[data-date]").forEach(b => (b.onclick = () => { const s = b.dataset.date; E.dates = E.dates.includes(s) ? E.dates.filter(x => x !== s) : [...E.dates, s].sort(); renderEdit(); }));
+  app.querySelectorAll("[data-cal]").forEach(b => (b.onclick = () => { let { y, m } = E.cal; m += +b.dataset.cal; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } E.cal = { y, m }; renderEdit(); }));
+  app.querySelectorAll("[data-ch]").forEach(el => (el.onclick = () => { const id = el.dataset.ch; E.to = E.to.includes(id) ? E.to.filter(x => x !== id) : [...E.to, id]; renderEdit(); }));
+  $("#test").onclick = async e => {
+    const b = e.target; b.disabled = true; b.textContent = "发送中…";
+    try {
+      const j = await api(UB + "/test", { name: E.name, text: E.text, to: E.to, at: nextRun(E) || 0 });
+      const bad = j.results.filter(x => !x.ok);
+      toast(bad.length ? bad.map(x => `${x.ch}：${x.err}`).join("\n") : "发出去了，看看手机收到没有", bad.length > 0);
+    } catch (e) { fail(e); }
+    b.disabled = false; b.textContent = "先发一条试试";
+  };
+  $("#save").onclick = async e => {
+    const b = e.target; b.disabled = true;
+    try {
+      const { isNew, cal, sel, ...r } = E;
+      const j = await api(UB + "/save", { r });
+      S.reminders = j.reminders;
+      E = null;
+      history.back();
+      toast("保存好了");
+    } catch (err) { fail(err); b.disabled = false; }
+  };
+  const d = $("#del");
+  if (d) d.onclick = async () => {
+    if (!confirm("确定删除这条提醒？")) return;
+    try { const j = await api(UB + "/del", { id: E.id }); S.reminders = j.reminders; E = null; history.back(); toast("已删除"); } catch (e) { fail(e); }
+  };
+}
+
+/* ======================= 管理页 ======================= */
+async function adminLoad() {
+  try { A = await api("/api/admin/state"); } catch (e) { return fail(e); }
+  renderAdmin();
+}
+function adminLogin() {
+  app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>管理页</h1>
+    <input id="pw" class="field" type="password" placeholder="管理密码" autocomplete="current-password">
+    <button class="btn pri" id="go">登录</button></div>`;
+  const go = async () => { try { await api("/api/admin/login", { pass: $("#pw").value }); adminLoad(); } catch (e) { toast(e.message, true); } };
+  $("#go").onclick = go;
+  $("#pw").onkeydown = e => e.key === "Enter" && go();
+}
+const linkOf = u => `${location.origin}/u/${u.code}`;
+function fmtT(t) { const p = localParts(t); return `${relDay(t).replace(/ 周.$/, "")} ${p.hm}`; }
+function renderAdmin() {
+  const c = A.cfg;
+  app.innerHTML = `
+    <div class="kicker">只有你能进 · 管理页</div>
+    <h1>定时提醒</h1>
+    <div class="stats"><div class="stat"><div class="k">用户</div><div class="v">${A.users.length}</div></div>
+      <div class="stat"><div class="k">提醒</div><div class="v">${A.total}</div></div>
+      <div class="stat"><div class="k">今天已发</div><div class="v g">${A.sentToday}</div></div></div>
+    ${!c.corpid || !c.hasSecret ? `<div class="tip" style="margin-top:12px"><div>还没填企业微信应用，推到微信会发不出去。先到最下面填好。</div></div>` : ""}
+    <h2>用户 <button class="pill" id="addu">＋ 加用户</button></h2>
+    ${A.users.length ? A.users.map(u => `<div class="card">
+      <div class="uhd"><b>${esc(u.name)}</b><span>${u.count} 条提醒</span></div>
+      <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
+      <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
+      <div class="chl"><div class="lbl" style="margin-top:4px">他们能推给</div>
+        ${u.ch.length ? u.ch.map(ch => `<div class="chrow" data-u="${u.id}" data-c="${ch.id}"><div class="n">${esc(ch.name)}</div><div class="t">${esc(ch.label)}</div></div>`).join("") : `<div class="sm">还没有，点「加推送对象」</div>`}</div>
+      <div class="acts"><button data-addch="${u.id}">加推送对象</button><button data-view="${u.id}">看他们的提醒</button><button data-pass="${u.id}">${u.hasPass ? "换密码" : "设密码"}</button><button data-more="${u.id}">更多</button></div>
+    </div>`).join("") : `<div class="card empty">还没有用户，点右上角「加用户」</div>`}
+    <h2>最近发送 ${A.log.length ? `<button class="link" id="clr" style="font-size:14px">清空</button>` : ""}</h2>
+    <div class="card">${A.log.length ? A.log.map(l => `<div class="log"><div class="s ${l.ok ? (l.test ? "tst" : "") : "bad"}">${l.ok ? (l.test ? "试发" : "成功") : "失败"}</div>
+      <div><div class="a">${esc(l.r)}</div><div class="b">${fmtT(l.t)} · ${esc(l.u)} → ${esc(l.ch)}${l.re ? (l.ok ? " · 重试后成功" : " · 重试也失败") : ""}${l.ok ? "" : `<br>${esc(l.err)}`}</div></div></div>`).join("") : `<div class="sm">还没有发送记录</div>`}</div>
+    <h2>企业微信应用</h2>
+    <div class="card">
+      <div class="sm" style="margin-top:0">推到微信用的。在这里填一次，给每个用户加「企业微信成员」类的推送对象就行。</div>
+      <div class="f"><div class="lbl">企业ID（corpid）</div><input class="field" id="corpid" value="${esc(c.corpid)}" autocomplete="off"></div>
+      <div class="row2"><div class="f"><div class="lbl">AgentId</div><input class="field" id="agentid" inputmode="numeric" value="${esc(c.agentid)}"></div>
+        <div class="f"><div class="lbl">失败通知谁（账号）</div><input class="field" id="notify" value="${esc(c.notify)}" placeholder="可不填" autocomplete="off"></div></div>
+      <div class="f" style="margin-top:12px"><div class="lbl">Secret</div><input class="field" id="secret" type="password" placeholder="${c.hasSecret ? "已填写，不改就留空" : "应用详情页里的 Secret"}" autocomplete="new-password"></div>
+      <div class="row2"><button class="btn out" id="wxt">发条测试</button><button class="btn pri" id="wxs">保存</button></div>
+    </div>
+    <button class="btn del" id="out">退出登录</button>
+    <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
+
+  $("#addu").onclick = () => userSheet();
+  $("#out").onclick = async () => { await api("/api/logout", {}).catch(() => {}); adminLogin(); };
+  const clr = $("#clr");
+  if (clr) clr.onclick = async () => { if (confirm("清空发送记录？")) { await api("/api/admin/clearlog", {}).catch(fail); adminLoad(); } };
+  const U = id => A.users.find(u => u.id === id);
+  app.querySelectorAll("[data-copy]").forEach(b => (b.onclick = () => copy(linkOf(U(b.dataset.copy)))));
+  app.querySelectorAll("[data-view]").forEach(b => (b.onclick = () => (location.href = "/u/" + U(b.dataset.view).code)));
+  app.querySelectorAll("[data-pass]").forEach(b => (b.onclick = () => passSheet(U(b.dataset.pass))));
+  app.querySelectorAll("[data-more]").forEach(b => (b.onclick = () => moreSheet(U(b.dataset.more))));
+  app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
+  app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
+  $("#wxs").onclick = async () => {
+    try { await api("/api/admin/cfg", { corpid: $("#corpid").value, agentid: $("#agentid").value, secret: $("#secret").value, notify: $("#notify").value }); toast("保存好了"); adminLoad(); } catch (e) { fail(e); }
+  };
+  $("#wxt").onclick = async () => {
+    const to = $("#notify").value.trim() || prompt("发给哪个成员账号？（企业微信后台 → 通讯录 → 成员的「账号」）");
+    if (!to) return;
+    try { await api("/api/admin/wxtest", { touser: to }); toast("发出去了，看看微信收到没有"); } catch (e) { fail(e); }
+  };
+}
+async function copy(s) {
+  try { await navigator.clipboard.writeText(s); toast("链接已复制"); }
+  catch { prompt("复制这个链接：", s); }
+}
+function sheet(title, body, mount) {
+  const m = document.createElement("div");
+  m.className = "mask";
+  m.innerHTML = `<div class="sheet"><h3><span>${title}</span><button class="link" data-close>关闭</button></h3>${body}</div>`;
+  document.body.appendChild(m);
+  const close = () => m.remove();
+  m.onclick = e => { if (e.target === m || e.target.hasAttribute("data-close")) close(); };
+  mount && mount(m, close);
+  const f = m.querySelector("input,textarea");
+  if (f && !("ontouchstart" in window)) f.focus();
+  return m;
+}
+async function act(path, data, okMsg, close) {
+  try { const j = await api("/api/admin/" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }
+}
+function userSheet(u) {
+  sheet(u ? "改名字" : "加用户", `<div class="f"><div class="lbl">名字（他们页面上会显示「XX的提醒」）</div><input class="field" id="un" value="${esc(u?.name || "")}" placeholder="比如：爸妈"></div>
+    <button class="btn pri" id="ok">${u ? "保存" : "加上"}</button>`, (m, close) => {
+    m.querySelector("#ok").onclick = () => act("user", { id: u?.id, name: m.querySelector("#un").value }, u ? "改好了" : "加好了，接着给他们加推送对象和密码", close);
+  });
+}
+function passSheet(u) {
+  sheet(`${esc(u.name)} 的密码`, `<div class="f"><div class="lbl">新密码</div><input class="field" id="pw" autocomplete="off" placeholder="比如 6 位数字，方便老人记"></div>
+    <div class="help">他们第一次打开链接时输一次，以后同一台手机就不用再输。改了密码，之前登录过的手机要重新输。<br>留空保存 = 不要密码（知道链接就能打开，不建议）。</div>
+    <button class="btn pri" id="ok">保存</button>`, (m, close) => {
+    m.querySelector("#ok").onclick = () => {
+      const pw = m.querySelector("#pw").value.trim();
+      if (!pw && !confirm("不设密码，知道链接的人都能打开。确定？")) return;
+      act("pass", { id: u.id, pass: pw }, pw ? `密码改好了：${pw}（记得告诉他们）` : "已取消密码", close);
+    };
+  });
+}
+function moreSheet(u) {
+  sheet(esc(u.name), `<button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
+    <div class="help">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>
+    <button class="btn del" id="du">删除这个用户（连同他们的提醒）</button>`, (m, close) => {
+    m.querySelector("#rn").onclick = () => { close(); userSheet(u); };
+    m.querySelector("#rl").onclick = () => confirm("旧链接会失效，确定换？") && act("relink", { id: u.id }, "换好了，新链接复制给他们", close);
+    m.querySelector("#du").onclick = () => confirm(`删除「${u.name}」和他们的 ${u.count} 条提醒？删了找不回来。`) && act("deluser", { id: u.id }, "已删除", close);
+  });
+}
+const CH_TYPES = [
+  ["wxapp", "企业微信成员（在微信里收）"], ["wxbot", "企业微信群机器人"], ["ding", "钉钉群机器人"],
+  ["feishu", "飞书群机器人"], ["bark", "Bark（苹果手机 App）"], ["pushplus", "PushPlus（微信公众号）"],
+];
+function chFields(type, ch) {
+  const same = ch && ch.type === type;
+  const keepPh = v => (same && v ? `已填写：${v}，不改就留空` : "");
+  switch (type) {
+    case "wxapp": return `<div class="f"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
+      <div class="help">企业微信管理后台 → 通讯录 → 点开成员 → 「账号」那一栏。成员要在这个应用的「可见范围」里；家人想在普通微信里收，要先用微信扫码关注你企业的「微信插件」。</div></div>`;
+    case "wxbot": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
+      <div class="help">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。</div></div>`;
+    case "ding": case "feishu": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://…"}" autocomplete="off"></div>
+      <div class="f"><div class="lbl">加签密钥（安全设置选了「加签」才填）</div><input class="field" id="f_secret" placeholder="${same && ch.hasSecret ? "已填写，不改就留空" : "没有就不填"}" autocomplete="off">
+      ${same && ch.hasSecret ? `<label class="help"><input type="checkbox" id="f_clr"> 去掉加签密钥</label>` : ""}
+      <div class="help">${type === "ding" ? "钉钉群 → 设置 → 机器人 → 添加自定义机器人。如果安全设置用的是「自定义关键词」，提醒内容里要带上那个词。" : "飞书群 → 设置 → 群机器人 → 添加自定义机器人。"}</div></div>`;
+    case "bark": return `<div class="f"><div class="lbl">Bark 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://api.day.app/你的key"}" autocomplete="off">
+      <div class="help">对方 iPhone 装 Bark App，首页会显示一个地址（https://api.day.app/…），复制过来。</div></div>`;
+    case "pushplus": return `<div class="f"><div class="lbl">Token</div><input class="field" id="f_token" placeholder="${keepPh(ch?.token) || "PushPlus 网站上的 token"}" autocomplete="off">
+      <div class="help">对方微信关注「pushplus 推送加」公众号，在 pushplus.plus 网站登录后复制 token。</div></div>`;
+  }
+  return "";
+}
+function chSheet(u, ch) {
+  let type = ch?.type || "wxapp";
+  const body = () => `<div class="f"><div class="lbl">名字（他们看到的）</div><input class="field" id="f_name" value="${esc(ch?.name || "")}" placeholder="比如：妈妈的微信"></div>
+    <div class="f"><div class="lbl">推送方式</div><select class="field" id="f_type">${CH_TYPES.map(([k, v]) => `<option value="${k}" ${k === type ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+    <div id="ff">${chFields(type, ch)}</div>
+    ${ch ? `<button class="btn out" id="tst">发条测试</button>` : ""}
+    <button class="btn pri" id="ok">保存</button>
+    ${ch ? `<button class="btn del" id="dl">删除这个推送对象</button>` : ""}`;
+  sheet(`${esc(u.name)} · ${ch ? "推送对象" : "加推送对象"}`, body(), (m, close) => {
+    const q = s => m.querySelector(s);
+    q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); };
+    const val = id => (q("#" + id) ? q("#" + id).value : "");
+    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
+    if (ch) {
+      q("#tst").onclick = async e => {
+        e.target.disabled = true;
+        try { const j = await api("/api/admin/chtest", { uid: u.id, id: ch.id }); toast(j.ok ? "发出去了，看看收到没有" : "没发出去：" + j.error, !j.ok); } catch (err) { fail(err); }
+        e.target.disabled = false;
+      };
+      q("#dl").onclick = () => confirm(`删除「${ch.name}」？用到它的提醒会不再推给它。`) && act("delch", { uid: u.id, id: ch.id }, "已删除", close);
+    }
+  });
+}
+
+/* ---------- 启动 ---------- */
+if (MODE === "admin") { document.body.classList.add("dark"); document.querySelector('meta[name="theme-color"]').content = "#14202E"; adminLoad(); }
+else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }

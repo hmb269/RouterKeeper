@@ -1,0 +1,585 @@
+// 定时提醒 — Cloudflare Worker
+// 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
+// 管理页 /admin ；每个用户的页面 /u/<随机码>
+
+const VERSION = "1.0";
+const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
+
+export default {
+  async fetch(req, env, ctx) {
+    try {
+      if (!env.DB) return text("还没绑定 KV：到 Worker 的「设置 → 绑定」添加 KV 命名空间，变量名填 DB", 500);
+      return await route(req, env, ctx);
+    } catch (e) {
+      return json({ error: errText(e) }, 500);
+    }
+  },
+  async scheduled(ev, env, ctx) {
+    ctx.waitUntil(runMinute(env, ev.scheduledTime).catch(e => console.log("cron", errText(e))));
+  },
+};
+
+/* ---------- 前后端共用的函数（会原样放进网页） ---------- */
+function localParts(ms) {
+  const t = new Date(ms + 8 * 3600e3);
+  const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1, d = t.getUTCDate();
+  const dow = t.getUTCDay() || 7, hh = t.getUTCHours(), mi = t.getUTCMinutes();
+  const p2 = n => String(n).padStart(2, "0");
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { y, m, d, dow, last, ymd: `${y}-${p2(m)}-${p2(d)}`, hm: `${p2(hh)}:${p2(mi)}` };
+}
+function dayMatch(r, p) {
+  switch (r.mode) {
+    case "daily": return true;
+    case "workday": return p.dow <= 5;
+    case "weekly": return (r.days || []).includes(p.dow);
+    case "monthly": { const md = r.mdays || []; return md.includes(p.d) || (p.d === p.last && md.some(x => x > p.last)); }
+    case "dates": return (r.dates || []).includes(p.ymd);
+  }
+  return false;
+}
+function renderText(s, p, hm) {
+  const W = "一二三四五六日";
+  return String(s || "")
+    .replace(/\{几号\}/g, String(p.d))
+    .replace(/\{月日\}/g, `${p.m}月${p.d}日`)
+    .replace(/\{星期\}/g, "星期" + W[p.dow - 1])
+    .replace(/\{时间\}/g, hm || p.hm)
+    .replace(/\{日期\}/g, p.ymd);
+}
+
+/* ---------- 路由 ---------- */
+async function route(req, env, ctx) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = req.method;
+
+  if (method === "GET") {
+    if (path === "/") return html(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>定时提醒</title><body style="font-family:system-ui;padding:40px;color:#667">这是一个私人提醒工具。请打开别人发给你的专属链接。</body>`);
+    if (path === "/admin") return page("admin", "", "定时提醒 · 管理");
+    if (path === "/icon180.png") return png(ICON180);
+    if (path === "/icon512.png") return png(ICON512);
+    let m = path.match(/^\/u\/([A-Za-z0-9]{6,20})$/);
+    if (m) return page("user", m[1], "定时提醒");
+    m = path.match(/^\/m\/([A-Za-z0-9]{6,20})\.json$/);
+    if (m) return new Response(JSON.stringify({
+      name: "定时提醒", short_name: "定时提醒", start_url: `/u/${m[1]}`, scope: `/u/${m[1]}`, display: "standalone",
+      background_color: "#F3F5F8", theme_color: "#F3F5F8",
+      icons: [{ src: "/icon180.png", sizes: "180x180", type: "image/png" }, { src: "/icon512.png", sizes: "512x512", type: "image/png" }],
+    }), { headers: { "content-type": "application/manifest+json" } });
+  }
+
+  if (!path.startsWith("/api/")) return text("找不到这个页面", 404);
+  if (method !== "GET" && method !== "POST") return json({ error: "不支持" }, 405);
+  let body = {};
+  if (method === "POST") {
+    if (!(req.headers.get("content-type") || "").includes("application/json")) return json({ error: "格式不对" }, 400);
+    body = await req.json().catch(() => ({}));
+  }
+  const ip = req.headers.get("CF-Connecting-IP") || "?";
+
+  if (path === "/api/logout") {
+    return json({ ok: true }, 200, [clearCookie("tx_a"), clearCookie("tx_u")]);
+  }
+
+  /* ----- 管理员 ----- */
+  if (path === "/api/admin/login") {
+    if (!env.ADMIN_PASSWORD) return json({ error: "还没设置管理密码：到 Worker 的「设置 → 变量和机密」添加机密 ADMIN_PASSWORD" }, 400);
+    const lock = await checkLock(env, ip);
+    if (lock) return json({ error: lock }, 429);
+    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, ip) }, 401);
+    await clearFail(env, ip);
+    const tok = await sign(env, { k: "a", exp: Date.now() + 30 * 864e5 });
+    return json({ ok: true }, 200, [cookie("tx_a", tok, 30 * 86400)]);
+  }
+  if (path.startsWith("/api/admin/")) {
+    if (!(await isAdmin(env, req))) return json({ error: "login" }, 401);
+    return adminApi(path.slice(11), body, env, ip);
+  }
+
+  /* ----- 用户 ----- */
+  const m = path.match(/^\/api\/u\/([A-Za-z0-9]{6,20})(?:\/(\w+))?$/);
+  if (m) {
+    const users = await getUsers(env);
+    const u = users.find(x => x.code === m[1]);
+    if (!u) return json({ error: "链接无效，可能已经换了新链接，问问帮你设置的人" }, 404);
+    const act = m[2] || "";
+    if (act === "login") {
+      const lock = await checkLock(env, ip);
+      if (lock) return json({ error: lock }, 429);
+      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) return json({ error: await addFail(env, ip) }, 401);
+      await clearFail(env, ip);
+      const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
+      return json({ ok: true }, 200, [cookie("tx_u", tok, 400 * 86400)]);
+    }
+    const admin = await isAdmin(env, req);
+    if (!admin && u.ph) {
+      const s = await verify(env, getCookie(req, "tx_u"));
+      if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
+    }
+    return userApi(act, body, env, u, admin);
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+/* ---------- 用户接口 ---------- */
+async function userApi(act, b, env, u, admin) {
+  const key = "r:" + u.id;
+  if (act === "") {
+    const rs = await getJ(env, key, []);
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs });
+  }
+  if (act === "save") {
+    const rs = await getJ(env, key, []);
+    const r = cleanRem(b.r || {}, u);
+    const i = rs.findIndex(x => x.id === r.id);
+    if (i >= 0) rs[i] = { ...r, at: rs[i].at }; else {
+      if (rs.length >= MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
+      rs.push(r);
+    }
+    await putJ(env, key, rs);
+    return json({ ok: true, reminders: rs });
+  }
+  if (act === "del" || act === "toggle") {
+    const rs = await getJ(env, key, []);
+    const i = rs.findIndex(x => x.id === b.id);
+    if (i < 0) return json({ error: "这条提醒不存在了，刷新一下" }, 404);
+    if (act === "del") rs.splice(i, 1); else rs[i].on = !!b.on;
+    await putJ(env, key, rs);
+    return json({ ok: true, reminders: rs });
+  }
+  if (act === "test") {
+    if (!testOk(u.id)) return json({ error: "发得太快了，等十秒再试" }, 429);
+    const to = (b.to || []).filter(id => u.ch.some(c => c.id === id));
+    if (!to.length) return json({ error: "先勾选推给谁" }, 400);
+    const at = Number(b.at) > 0 ? Number(b.at) : Date.now();
+    const p = localParts(at);
+    const name = String(b.name || "").slice(0, 60);
+    const body = renderText(String(b.text || "").slice(0, MAX_TEXT) || name, p) + "\n（这是试发的一条）";
+    const cfg = await getJ(env, "cfg", {});
+    const res = await sendTo(env, cfg, u, to, name || "定时提醒", body);
+    await appendLog(env, res.map(x => ({ t: Date.now(), uid: u.id, u: u.name, r: name || "试发", ...x, test: 1 })));
+    return json({ ok: res.every(x => x.ok), results: res });
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+const testSeen = new Map();
+function testOk(id) {
+  const now = Date.now(), last = testSeen.get(id) || 0;
+  if (now - last < 10000) return false;
+  testSeen.set(id, now);
+  return true;
+}
+
+function cleanRem(r, u) {
+  const t = v => String(v ?? "").trim();
+  const times = [...new Set((r.times || []).map(t).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].sort().slice(0, MAX_TIMES);
+  if (!times.length) throw new Error("至少要有一个时间");
+  const mode = ["daily", "workday", "weekly", "monthly", "dates"].includes(r.mode) ? r.mode : "daily";
+  const days = [...new Set((r.days || []).map(Number).filter(n => n >= 1 && n <= 7))].sort();
+  const mdays = [...new Set((r.mdays || []).map(Number).filter(n => n >= 1 && n <= 31))].sort((a, b) => a - b);
+  const dates = [...new Set((r.dates || []).map(t).filter(x => /^\d{4}-\d\d-\d\d$/.test(x)))].sort().slice(-MAX_DATES);
+  if (mode === "weekly" && !days.length) throw new Error("选一下每周哪几天");
+  if (mode === "monthly" && !mdays.length) throw new Error("选一下每月几号");
+  if (mode === "dates" && !dates.length) throw new Error("在日历上点选日期");
+  const to = [...new Set((r.to || []).filter(id => u.ch.some(c => c.id === id)))];
+  if (!to.length) throw new Error("至少勾选一个推给谁");
+  const name = t(r.name).slice(0, 60), body = String(r.text ?? "").slice(0, MAX_TEXT);
+  if (!name && !body.trim()) throw new Error("写一下名字或者内容");
+  return {
+    id: /^[a-z0-9]{6,16}$/.test(r.id || "") ? r.id : rid(10),
+    name, text: body, times, mode,
+    days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
+    to, on: r.on !== false, at: Date.now(),
+  };
+}
+
+/* ---------- 管理接口 ---------- */
+async function adminApi(act, b, env, ip) {
+  const users = await getUsers(env);
+  const findU = () => {
+    const u = users.find(x => x.id === b.uid || x.id === b.id);
+    if (!u) throw new Error("用户不存在了，刷新一下");
+    return u;
+  };
+  const saveUsers = () => putJ(env, "users", users);
+
+  switch (act) {
+    case "state": {
+      const cfg = await getJ(env, "cfg", {});
+      const log = await getJ(env, "log", []);
+      const counts = {};
+      let total = 0;
+      for (const u of users) { const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n; }
+      const today = localParts(Date.now()).ymd;
+      const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
+      return json({
+        version: VERSION,
+        cfg: { corpid: cfg.corpid || "", agentid: cfg.agentid || "", hasSecret: !!cfg.secret, notify: cfg.notify || "" },
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(adminCh) })),
+        total, sentToday, log: log.slice(0, 60),
+      });
+    }
+    case "cfg": {
+      const cfg = await getJ(env, "cfg", {});
+      cfg.corpid = String(b.corpid || "").trim();
+      cfg.agentid = String(b.agentid || "").trim();
+      if (b.secret) cfg.secret = String(b.secret).trim();
+      cfg.notify = String(b.notify || "").trim();
+      await putJ(env, "cfg", cfg);
+      await env.DB.delete("tok");
+      wxTok = null;
+      return json({ ok: true });
+    }
+    case "wxtest": {
+      const cfg = await getJ(env, "cfg", {});
+      const to = String(b.touser || cfg.notify || "").trim();
+      if (!to) return json({ error: "填一个成员账号来接收测试消息" }, 400);
+      await sendWxApp(env, cfg, to, "定时提醒：企业微信应用配置正常 ✅");
+      return json({ ok: true });
+    }
+    case "user": {
+      const name = String(b.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「爸妈」" }, 400);
+      if (b.id) { findU().name = name; }
+      else {
+        if (users.length >= 50) return json({ error: "用户太多了" }, 400);
+        users.push({ id: rid(8), name, code: rid(10, true), salt: rid(12), ph: "", ver: 1, ch: [], at: Date.now() });
+      }
+      await saveUsers();
+      return json({ ok: true });
+    }
+    case "pass": {
+      const u = findU(), pass = String(b.pass || "").trim();
+      u.salt = rid(12);
+      u.ph = pass ? await hashPass(u.salt, pass) : "";
+      u.ver = (u.ver || 1) + 1;
+      await saveUsers();
+      return json({ ok: true });
+    }
+    case "relink": {
+      const u = findU();
+      u.code = rid(10, true);
+      u.ver = (u.ver || 1) + 1;
+      await saveUsers();
+      return json({ ok: true, code: u.code });
+    }
+    case "deluser": {
+      const u = findU();
+      users.splice(users.indexOf(u), 1);
+      await saveUsers();
+      await env.DB.delete("r:" + u.id);
+      return json({ ok: true });
+    }
+    case "ch": {
+      const u = findU(), c = b.ch || {};
+      const type = ["wxapp", "wxbot", "ding", "feishu", "bark", "pushplus"].includes(c.type) ? c.type : null;
+      if (!type) return json({ error: "选一个推送方式" }, 400);
+      const name = String(c.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「妈妈的微信」" }, 400);
+      let ch = u.ch.find(x => x.id === c.id);
+      if (!ch) {
+        if (u.ch.length >= 30) return json({ error: "推送对象太多了" }, 400);
+        ch = { id: rid(8) };
+        u.ch.push(ch);
+      }
+      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token"]) delete ch[k];
+      ch.type = type; ch.name = name;
+      const keep = (k, v) => { v = String(v || "").trim(); if (v) ch[k] = v; };
+      if (type === "wxapp") ch.users = String(c.users || "").trim().replace(/[,，、\s]+/g, "|");
+      else if (type === "pushplus") keep("token", c.token);
+      else { keep("url", c.url); if (type === "ding" || type === "feishu") { if (c.clearSecret) delete ch.secret; else keep("secret", c.secret); } }
+      const need = type === "wxapp" ? ch.users : type === "pushplus" ? ch.token : ch.url;
+      if (!need) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: type === "wxapp" ? "填一下成员账号" : type === "pushplus" ? "填一下 token" : "填一下地址" }, 400); }
+      if (ch.url && !/^https:\/\//.test(ch.url)) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "地址要以 https:// 开头" }, 400); }
+      await saveUsers();
+      return json({ ok: true, id: ch.id });
+    }
+    case "delch": {
+      const u = findU();
+      u.ch = u.ch.filter(x => x.id !== b.id);
+      await saveUsers();
+      const key = "r:" + u.id, rs = await getJ(env, key, []);
+      let changed = false;
+      for (const r of rs) { const n = r.to.filter(x => x !== b.id); if (n.length !== r.to.length) { r.to = n; changed = true; } }
+      if (changed) await putJ(env, key, rs);
+      return json({ ok: true });
+    }
+    case "chtest": {
+      const u = findU();
+      const cfg = await getJ(env, "cfg", {});
+      const res = await sendTo(env, cfg, u, [b.id], "定时提醒", "这是一条测试消息，能收到就说明设置好了 ✅", false);
+      return json({ ok: res[0]?.ok, error: res[0]?.err });
+    }
+    case "clearlog": {
+      await putJ(env, "log", []);
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+const TYPE_LABEL = { wxapp: "企业微信成员", wxbot: "企业微信群机器人", ding: "钉钉群机器人", feishu: "飞书群机器人", bark: "Bark（苹果手机）", pushplus: "PushPlus（微信）" };
+const TYPE_HINT = { wxapp: "企业微信 · 在微信里收", wxbot: "企业微信群机器人", ding: "钉钉群机器人", feishu: "飞书群机器人", bark: "Bark · 苹果手机通知", pushplus: "PushPlus · 微信公众号" };
+function pubCh(c) { return { id: c.id, name: c.name, type: c.type, hint: TYPE_HINT[c.type] || "" }; }
+function mask(s) { s = String(s || ""); return s.length > 12 ? s.slice(0, 8) + "…" + s.slice(-4) : s ? "已填写" : ""; }
+function adminCh(c) {
+  const url = c.url ? c.url.replace(/^https:\/\/([^/?]+).*(.{4})$/, "$1/…$2") : "";
+  return { id: c.id, name: c.name, type: c.type, label: TYPE_LABEL[c.type] || c.type, users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
+}
+
+/* ---------- 每分钟检查 ---------- */
+async function runMinute(env, sched) {
+  const ms = Math.floor((sched || Date.now()) / 60000) * 60000;
+  const p = localParts(ms);
+  const users = await getUsers(env);
+  const jobs = [];
+  for (const u of users) {
+    const rs = await getJ(env, "r:" + u.id, []);
+    for (const r of rs) if (r.on !== false && (r.times || []).includes(p.hm) && dayMatch(r, p)) jobs.push({ u, r });
+  }
+  if (!jobs.length) return 0;
+  const cfg = await getJ(env, "cfg", {});
+  const logs = [], fails = [];
+  await Promise.all(jobs.map(async ({ u, r }) => {
+    const body = renderText(r.text || r.name, p) || r.name;
+    const res = await sendTo(env, cfg, u, r.to || [], r.name || "定时提醒", body);
+    for (const x of res) {
+      logs.push({ t: ms, uid: u.id, u: u.name, r: r.name || body.slice(0, 20), ...x });
+      if (!x.ok) fails.push(`${u.name} · ${r.name || body.slice(0, 20)} → ${x.ch}\n原因：${x.err}`);
+    }
+  }));
+  await appendLog(env, logs);
+  if (fails.length && cfg.notify && cfg.corpid) {
+    await sendWxApp(env, cfg, cfg.notify, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
+  }
+  return jobs.length;
+}
+
+async function appendLog(env, entries) {
+  if (!entries.length) return;
+  const log = await getJ(env, "log", []);
+  log.unshift(...entries);
+  await putJ(env, "log", log.slice(0, MAX_LOG));
+}
+
+/* ---------- 发送 ---------- */
+// 返回每个推送对象的结果 [{ch, ok, err, re}]
+async function sendTo(env, cfg, u, ids, title, body, retry = true) {
+  const chs = ids.map(id => u.ch.find(c => c.id === id)).filter(Boolean);
+  const out = [];
+  const wx = chs.filter(c => c.type === "wxapp");
+  const tasks = [];
+  if (wx.length) {
+    const to = [...new Set(wx.flatMap(c => c.users.split("|")).filter(Boolean))].join("|");
+    tasks.push(attempt(() => sendWxApp(env, cfg, to, body), retry).then(r => wx.forEach(c => out.push({ ch: c.name, ...r }))));
+  }
+  for (const c of chs.filter(c => c.type !== "wxapp")) {
+    tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
+  }
+  await Promise.all(tasks);
+  if (ids.length > chs.length) out.push({ ch: "（已删除的推送对象）", ok: false, err: "这个推送对象已经被删掉了" });
+  return out;
+}
+
+async function attempt(fn, retry) {
+  try { await fn(); return { ok: true }; } catch (e) {
+    if (!retry) return { ok: false, err: errText(e) };
+    await new Promise(r => setTimeout(r, 3000));
+    try { await fn(); return { ok: true, re: 1 }; } catch (e2) { return { ok: false, err: errText(e2), re: 1 }; }
+  }
+}
+
+let wxTok = null;
+async function wxToken(env, cfg, fresh) {
+  if (!cfg.corpid || !cfg.secret || !cfg.agentid) throw new Error("管理页里还没填企业微信应用（企业ID、AgentId、Secret）");
+  const now = Date.now();
+  if (!fresh) {
+    if (wxTok && wxTok.exp > now && wxTok.c === cfg.corpid) return wxTok.t;
+    const k = await getJ(env, "tok", null);
+    if (k && k.exp > now && k.c === cfg.corpid) { wxTok = k; return k.t; }
+  }
+  const r = await getJSON(`https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(cfg.corpid)}&corpsecret=${encodeURIComponent(cfg.secret)}`);
+  if (!r.access_token) throw new Error(`企业微信取 token 失败：${r.errcode} ${r.errmsg || ""}`);
+  wxTok = { t: r.access_token, exp: now + (r.expires_in || 7200) * 1000 - 300e3, c: cfg.corpid };
+  await putJ(env, "tok", wxTok, { expirationTtl: Math.max(60, (r.expires_in || 7200) - 300) });
+  return wxTok.t;
+}
+async function sendWxApp(env, cfg, touser, content) {
+  for (let i = 0; i < 2; i++) {
+    const t = await wxToken(env, cfg, i > 0);
+    const r = await postJSON(`https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${t}`, {
+      touser, msgtype: "text", agentid: Number(cfg.agentid) || cfg.agentid, text: { content },
+    });
+    if (r.errcode === 0) {
+      if (r.invaliduser) throw new Error(`成员账号不存在：${r.invaliduser}`);
+      return;
+    }
+    if (i === 0 && [40014, 42001, 40001].includes(r.errcode)) continue;
+    throw new Error(wxErr(r));
+  }
+}
+function wxErr(r) {
+  const m = { 60020: "企业微信限制了这个IP（可信IP），需要在应用里设置", 81013: "成员账号不对，或成员不在应用可见范围里", 301002: "成员不在应用可见范围里", 40056: "AgentId 不对", 40001: "Secret 不对", 40013: "企业ID 不对" };
+  return `${m[r.errcode] || "企业微信报错"}（${r.errcode} ${String(r.errmsg || "").split(",")[0]}）`;
+}
+
+async function sendHook(c, title, body) {
+  const full = title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
+  switch (c.type) {
+    case "wxbot": {
+      const r = await postJSON(c.url, { msgtype: "text", text: { content: full } });
+      if (r.errcode !== 0) throw new Error(`群机器人报错：${r.errcode} ${r.errmsg || ""}`);
+      return;
+    }
+    case "ding": {
+      let url = c.url;
+      if (c.secret) {
+        const ts = String(Date.now());
+        url += (url.includes("?") ? "&" : "?") + `timestamp=${ts}&sign=${encodeURIComponent(await hmacB64(c.secret, `${ts}\n${c.secret}`))}`;
+      }
+      const r = await postJSON(url, { msgtype: "text", text: { content: full } });
+      if (r.errcode !== 0) throw new Error(`钉钉报错：${r.errcode} ${r.errmsg || ""}（如果设了关键词，内容里要带上它）`);
+      return;
+    }
+    case "feishu": {
+      const b = { msg_type: "text", content: { text: full } };
+      if (c.secret) { const ts = Math.floor(Date.now() / 1000); b.timestamp = String(ts); b.sign = await hmacB64(`${ts}\n${c.secret}`, ""); }
+      const r = await postJSON(c.url, b);
+      const code = r.code ?? r.StatusCode ?? 0;
+      if (code !== 0) throw new Error(`飞书报错：${code} ${r.msg || ""}`);
+      return;
+    }
+    case "bark": {
+      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: title || "定时提醒", body: body || title, group: "定时提醒", level: "timeSensitive" });
+      if (r.code !== 200) throw new Error(`Bark 报错：${r.code} ${r.message || ""}`);
+      return;
+    }
+    case "pushplus": {
+      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: title || "定时提醒", content: (body || title).replace(/\n/g, "<br>"), template: "html" });
+      if (r.code !== 200) throw new Error(`PushPlus 报错：${r.code} ${r.msg || ""}`);
+      return;
+    }
+  }
+  throw new Error("不认识的推送方式");
+}
+
+async function postJSON(url, data) {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data), signal: AbortSignal.timeout(12000) });
+  const t = await res.text();
+  try { return JSON.parse(t); } catch { throw new Error(`HTTP ${res.status} ${t.slice(0, 80)}`); }
+}
+async function getJSON(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  const t = await res.text();
+  try { return JSON.parse(t); } catch { throw new Error(`HTTP ${res.status} ${t.slice(0, 80)}`); }
+}
+
+/* ---------- 登录、加密 ---------- */
+let keyCache = null;
+async function getKey(env) {
+  if (keyCache) return keyCache;
+  let k = await env.DB.get("key");
+  if (!k) { k = rid(40); await env.DB.put("key", k); }
+  keyCache = k;
+  return k;
+}
+async function hmacB64(key, msg) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const s = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
+  return btoa(String.fromCharCode(...new Uint8Array(s)));
+}
+const b64u = s => s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function sign(env, obj) {
+  const p = b64u(btoa(unescape(encodeURIComponent(JSON.stringify(obj)))));
+  return p + "." + b64u(await hmacB64(await getKey(env), p));
+}
+async function verify(env, tok) {
+  if (!tok || !tok.includes(".")) return null;
+  const [p, s] = tok.split(".");
+  if (!safeEq(s, b64u(await hmacB64(await getKey(env), p)))) return null;
+  try {
+    const o = JSON.parse(decodeURIComponent(escape(atob(p.replace(/-/g, "+").replace(/_/g, "/")))));
+    return o.exp > Date.now() ? o : null;
+  } catch { return null; }
+}
+async function isAdmin(env, req) {
+  const s = await verify(env, getCookie(req, "tx_a"));
+  return !!(s && s.k === "a");
+}
+async function hashPass(salt, pass) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pass));
+  return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function safeEq(a, b) {
+  a = String(a); b = String(b);
+  let r = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) r |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return r === 0;
+}
+async function checkLock(env, ip) {
+  const f = await getJ(env, "fail:" + ip, null);
+  if (f && f.until > Date.now()) return `密码错太多次了，${Math.ceil((f.until - Date.now()) / 60000)} 分钟后再试`;
+  return null;
+}
+async function addFail(env, ip) {
+  const f = (await getJ(env, "fail:" + ip, null)) || { n: 0 };
+  f.n++;
+  if (f.n >= 5) { f.until = Date.now() + 15 * 60e3; f.n = 0; }
+  await putJ(env, "fail:" + ip, f, { expirationTtl: 3600 });
+  return f.until ? "密码错了 5 次，锁定 15 分钟" : `密码不对（还能试 ${5 - f.n} 次）`;
+}
+async function clearFail(env, ip) {
+  if (await env.DB.get("fail:" + ip)) await env.DB.delete("fail:" + ip);
+}
+function getCookie(req, name) {
+  const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
+  return m ? m[1] : "";
+}
+const cookie = (n, v, age) => `${n}=${v}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+const clearCookie = n => `${n}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+
+/* ---------- 工具 ---------- */
+async function getUsers(env) {
+  const u = await getJ(env, "users", []);
+  for (const x of u) x.ch = x.ch || [];
+  return u;
+}
+async function getJ(env, k, def) { const v = await env.DB.get(k, "json"); return v ?? def; }
+async function putJ(env, k, v, opt) { await env.DB.put(k, JSON.stringify(v), opt); }
+function rid(n, mixed) {
+  const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";
+  const b = crypto.getRandomValues(new Uint8Array(n));
+  return [...b].map(x => a[x % a.length]).join("");
+}
+function errText(e) { return e?.name === "TimeoutError" ? "超时没回应" : String(e?.message || e); }
+function json(o, status = 200, cookies = []) {
+  const h = new Headers({ "content-type": "application/json;charset=utf-8", "cache-control": "no-store" });
+  for (const c of cookies) h.append("set-cookie", c);
+  return new Response(JSON.stringify(o), { status, headers: h });
+}
+function text(s, status = 200) { return new Response(s, { status, headers: { "content-type": "text/plain;charset=utf-8" } }); }
+function html(s) {
+  return new Response(s, { headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } });
+}
+function png(b64) {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
+}
+function page(mode, code, title) {
+  const shared = [localParts, dayMatch, renderText].map(f => f.toString()).join("\n");
+  return html(PAGE_HTML
+    .replace("__TITLE__", title)
+    .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")
+    .replace("__BOOT__", `<script>window.MODE=${JSON.stringify(mode)};window.CODE=${JSON.stringify(code)};\n${shared}<\/script>`)
+    .replace("__APP__", () => `<script>${APP_JS}<\/script>`)
+    .replace("__CSS__", () => `<style>${APP_CSS}</style>`));
+}
+
+/* ---------- 网页（自动生成，别改这里） ---------- */
+const PAGE_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n<meta name=\"mobile-web-app-capable\" content=\"yes\">\n<meta name=\"apple-mobile-web-app-title\" content=\"定时提醒\">\n<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">\n<meta name=\"theme-color\" content=\"#F3F5F8\">\n<meta name=\"format-detection\" content=\"telephone=no\">\n<link rel=\"apple-touch-icon\" href=\"/icon180.png\">\n__MANIFEST__\n<title>__TITLE__</title>\n__CSS__\n</head>\n<body>\n<div id=\"app\"><div class=\"boot\">加载中…</div></div>\n<div id=\"toast\"></div>\n__BOOT__\n__APP__\n</body>\n</html>\n";
+const APP_CSS = ":root{--bg:#F3F5F8;--card:#fff;--ink:#14202E;--sub:#6B7584;--faint:#98A1AD;--line:#E6E9EE;--acc:#2F5BD3;--acc2:#E8EEFC;--ok:#1E9E62;--bad:#D6453D;--chip:#EEF1F5}\nbody.dark{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint:#7D8A9B;--line:#2A3B4F;--acc:#5B86F0;--acc2:#24375A;--chip:#24354A;--ok:#4CC98A;--bad:#F06A60}\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\nhtml,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,\"PingFang SC\",\"Noto Sans SC\",\"Microsoft YaHei\",sans-serif;font-size:17px;line-height:1.45}\nbutton,input,textarea,select{font:inherit;color:inherit}\n#app{max-width:540px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 110px)}\n.boot{padding:80px 0;text-align:center;color:var(--sub)}\n.kicker{font-size:13px;color:var(--sub)}\nh1{font-size:30px;margin:2px 0 16px;letter-spacing:.5px}\nh2{font-size:15px;color:var(--sub);font-weight:500;margin:22px 4px 8px;display:flex;align-items:center;justify-content:space-between}\n.card{background:var(--card);border-radius:18px;padding:16px;margin-bottom:12px}\n.hero{background:var(--acc);color:#fff;border-radius:20px;padding:18px 20px;margin-bottom:8px}\n.hero .s{font-size:13px;opacity:.85}\n.hero .t{font-size:32px;font-weight:700;letter-spacing:.5px;margin:4px 0}\n.hero .t small{font-size:14px;font-weight:400;opacity:.85;margin-left:8px}\n.hero .n{font-size:17px}\n.rem{background:var(--card);border-radius:18px;padding:14px 16px;margin-bottom:12px;cursor:pointer;position:relative}\n.rem.off{opacity:.55}\n.rem .top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:8px}\n.rem .time{font-size:30px;font-weight:700;line-height:1.15;letter-spacing:.5px;word-break:break-all}\n.rem .when{font-size:15px;color:var(--acc);margin-top:2px}\n.rem .when.past{color:var(--faint)}\n.rem .title{font-size:18px}\n.rem .to{font-size:14px;color:var(--sub);margin-top:2px}\n.sw{flex:none;width:52px;height:32px;border-radius:16px;background:#C9CFD8;position:relative;border:0;padding:0;cursor:pointer;transition:.2s}\n.sw:after{content:\"\";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}\n.sw.on{background:var(--acc)}.sw.on:after{left:23px}\n.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 16px);width:min(508px,calc(100% - 32px));height:58px;border:0;border-radius:29px;background:var(--ink);color:var(--bg);font-size:19px;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(20,32,46,.25)}\n.empty{text-align:center;color:var(--sub);padding:40px 10px}\n.bar{display:flex;align-items:center;justify-content:space-between;margin:-4px 0 14px}\n.bar .ttl{font-size:19px;font-weight:600}\n.link{background:none;border:0;color:var(--acc);font-size:17px;padding:6px 0;cursor:pointer}\n.lbl{font-size:13px;color:var(--sub);margin-bottom:6px}\n.field{width:100%;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:11px 12px;font-size:17px;outline:none}\n.field:focus{border-color:var(--acc)}\n.plain{border:0;padding:4px 0;font-size:18px;width:100%;background:transparent;outline:none}\ntextarea.field{min-height:96px;resize:vertical;line-height:1.5}\n.times{display:flex;flex-wrap:wrap;gap:10px;align-items:center}\n.tchip{position:relative;background:var(--acc2);border-radius:14px;padding:0 4px}\n.tchip span{display:block;font-size:26px;font-weight:700;padding:8px 16px;min-width:100px;text-align:center}\n.tchip input{position:absolute;inset:0;width:100%;height:100%;opacity:0;border:0;padding:0;margin:0;cursor:pointer;font-size:16px}\n.tchip .x{z-index:2;position:absolute;top:-7px;right:-7px;width:22px;height:22px;border-radius:50%;border:0;background:var(--faint);color:#fff;font-size:13px;line-height:22px;padding:0;cursor:pointer}\n.addt{border:1.5px dashed var(--acc);color:var(--acc);background:transparent;border-radius:14px;padding:10px 14px;font-size:16px;cursor:pointer}\n.seg{display:flex;background:var(--chip);border-radius:12px;padding:3px;gap:2px}\n.seg button{flex:1;border:0;background:transparent;padding:9px 0;border-radius:10px;font-size:15px;color:var(--sub);cursor:pointer;white-space:nowrap}\n.seg button.on{background:var(--card);color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}\n.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}\n.chips button{min-width:44px;height:44px;border-radius:22px;border:0;background:var(--chip);font-size:17px;cursor:pointer;padding:0 10px}\n.chips button.on{background:var(--acc);color:#fff;font-weight:600}\n.mdays{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:12px}\n.mdays button{height:42px;border-radius:21px;border:0;background:var(--chip);font-size:16px;cursor:pointer;padding:0}\n.mdays button.on{background:var(--acc);color:#fff;font-weight:600}\n.cal{margin-top:12px}\n.cal .hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}\n.cal .hd b{font-size:17px}\n.cal .hd button{border:0;background:transparent;font-size:24px;width:44px;height:40px;color:var(--sub);cursor:pointer}\n.cal .g{display:grid;grid-template-columns:repeat(7,1fr);gap:4px 0;text-align:center}\n.cal .wk{font-size:12px;color:var(--faint);padding:4px 0}\n.cal .d{height:42px;display:flex;align-items:center;justify-content:center}\n.cal .d button{width:38px;height:38px;border-radius:50%;border:0;background:transparent;font-size:16px;cursor:pointer;padding:0}\n.cal .d button.today{box-shadow:inset 0 0 0 1.5px var(--ink);font-weight:600}\n.cal .d button.on{background:var(--acc);color:#fff;font-weight:700;box-shadow:none}\n.cal .d button:disabled{color:var(--faint);opacity:.7;cursor:default}\n.note{font-size:14px;color:var(--acc);margin-top:10px}\n.note.gray{color:var(--sub)}\n.ins{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}\n.ins span{font-size:14px;color:var(--sub)}\n.ins button{border:1px solid var(--line);background:var(--card);border-radius:16px;padding:5px 12px;font-size:15px;color:var(--acc);cursor:pointer}\n.prev{background:var(--chip);border-radius:12px;padding:10px 12px;margin-top:10px}\n.prev .k{font-size:12px;color:var(--sub)}\n.prev .v{font-size:16px;white-space:pre-wrap;word-break:break-word}\n.who{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer}\n.who:last-child{border-bottom:0}\n.ck{flex:none;width:26px;height:26px;border-radius:50%;border:2px solid #C9CFD8;display:flex;align-items:center;justify-content:center;color:#fff;font-size:15px}\n.ck.on{background:var(--acc);border-color:var(--acc)}\n.who .n{font-size:17px}.who .h{font-size:12px;color:var(--sub)}\n.btn{display:block;width:100%;height:52px;border-radius:26px;border:0;font-size:17px;font-weight:600;cursor:pointer;margin-top:12px}\n.btn.pri{background:var(--ink);color:var(--bg)}\n.btn.out{background:transparent;border:1.5px solid var(--acc);color:var(--acc);font-weight:500}\n.btn.del{background:transparent;color:var(--bad);font-weight:500}\n.btn:disabled{opacity:.5}\n.tip{background:#FFF7E0;color:#7A5B00;border-radius:14px;padding:12px 14px;font-size:15px;margin-bottom:12px;display:flex;gap:10px;align-items:flex-start}\n.tip button{border:0;background:transparent;color:#7A5B00;font-size:18px;padding:0 4px;cursor:pointer}\n.adm{background:var(--acc2);color:var(--acc);border-radius:12px;padding:10px 14px;font-size:14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}\n.adm a{color:var(--acc);font-weight:600;text-decoration:none}\n#toast{opacity:0;pointer-events:none;position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 14px);transform:translateX(-50%) translateY(-120px);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:14px;font-size:15px;transition:.25s;z-index:99;max-width:calc(100% - 40px);text-align:center;white-space:pre-wrap}\n#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}\n#toast.bad{background:var(--bad);color:#fff}\n.login{max-width:360px;margin:12vh auto 0;text-align:center}\n.login .ic{width:72px;height:72px;border-radius:18px;margin:0 auto 14px;display:block}\n.login .field{text-align:center;font-size:20px;margin-top:18px}\n/* 管理页 */\n.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}\n.stat{background:var(--card);border-radius:16px;padding:12px 14px}\n.stat .k{font-size:12px;color:var(--sub)}.stat .v{font-size:26px;font-weight:700}\n.stat .v.g{color:var(--ok)}\n.pill{border:0;background:var(--acc);color:#fff;border-radius:18px;padding:6px 14px;font-size:14px;font-weight:600;cursor:pointer}\n.uhd{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px}\n.uhd b{font-size:20px}.uhd span{font-size:13px;color:var(--sub)}\n.lk{display:flex;align-items:center;gap:8px;background:var(--bg);border-radius:12px;padding:8px 8px 8px 12px}\n.lk code{flex:1;font-size:13px;word-break:break-all;font-family:ui-monospace,Menlo,monospace}\n.lk button{border:0;background:var(--chip);border-radius:10px;padding:6px 12px;font-size:13px;cursor:pointer;flex:none}\n.sm{font-size:12px;color:var(--sub);margin:8px 0 10px}\n.chl{border-top:1px solid var(--line);padding-top:8px}\n.chrow{display:flex;justify-content:space-between;align-items:center;padding:7px 0;cursor:pointer;gap:10px}\n.chrow .n{display:flex;align-items:center;gap:8px;font-size:15px}\n.chrow .n:before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}\n.chrow .t{font-size:12px;color:var(--sub);text-align:right}\n.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}\n.acts button{border:1px solid var(--line);background:transparent;border-radius:16px;padding:6px 12px;font-size:13px;cursor:pointer}\n.log{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}\n.log:last-child{border-bottom:0}\n.log .s{font-size:13px;font-weight:700;color:var(--ok);flex:none;width:34px}\n.log .s.bad{color:var(--bad)}.log .s.tst{color:var(--sub)}\n.log .a{font-size:15px}.log .b{font-size:12px;color:var(--sub);word-break:break-all}\n/* 弹窗 */\n.mask{position:fixed;inset:0;background:rgba(10,16,24,.45);z-index:50;display:flex;align-items:flex-end;justify-content:center}\n.sheet{background:var(--bg);width:100%;max-width:540px;border-radius:22px 22px 0 0;padding:18px 16px calc(env(safe-area-inset-bottom) + 18px);max-height:92vh;overflow:auto}\n.sheet h3{margin:0 0 12px;font-size:19px;display:flex;justify-content:space-between;align-items:center}\n.sheet .f{margin-bottom:12px}\n.sheet .help{font-size:13px;color:var(--sub);margin-top:6px;line-height:1.5}\n.sheet select.field{appearance:none;-webkit-appearance:none}\n.row2{display:flex;gap:10px}.row2>*{flex:1}\n";
+const APP_JS = "\"use strict\";\nconst $ = s => document.querySelector(s);\nconst app = $(\"#app\");\nconst esc = s => String(s ?? \"\").replace(/[&<>\"']/g, c => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" })[c]);\nconst WK = \"一二三四五六日\";\nconst DAY = 864e5;\nconst TOKENS = [[\"几号\", \"{几号}\"], [\"几月几日\", \"{月日}\"], [\"星期几\", \"{星期}\"], [\"几点\", \"{时间}\"]];\nconst MODES = [[\"daily\", \"每天\"], [\"workday\", \"工作日\"], [\"weekly\", \"每周几\"], [\"monthly\", \"每月\"], [\"dates\", \"指定日期\"]];\nlet S = null, E = null, A = null;\n\nfunction toast(msg, bad) {\n  const t = $(\"#toast\");\n  t.textContent = msg;\n  t.className = \"show\" + (bad ? \" bad\" : \"\");\n  clearTimeout(t._h);\n  t._h = setTimeout(() => (t.className = bad ? \"bad\" : \"\"), bad ? 4000 : 2200);\n}\nasync function api(path, data) {\n  const opt = data === undefined ? {} : { method: \"POST\", headers: { \"content-type\": \"application/json\" }, body: JSON.stringify(data) };\n  let res, j;\n  try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error(\"网络不通，稍后再试\"); }\n  if (res.status === 401 && j.error === \"login\") { const e = new Error(\"login\"); e.login = true; throw e; }\n  if (!res.ok || j.error) throw new Error(j.error || \"出错了\");\n  return j;\n}\nfunction fail(e) { if (e.login) return (MODE === \"admin\" ? adminLogin() : userLogin()); toast(e.message, true); }\nfunction store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }\n\n/* ---------- 时间计算 ---------- */\nfunction midnight(ms) { return ms - ((ms + 8 * 3600e3) % DAY); }\nfunction nextRun(r, from) {\n  from = from || Date.now();\n  if (!r.times || !r.times.length) return null;\n  const base = midnight(from);\n  const times = [...r.times].sort();\n  for (let i = 0; i < 800; i++) {\n    const dm = base + i * DAY, p = localParts(dm);\n    if (!dayMatch(r, p)) continue;\n    for (const t of times) {\n      const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;\n      if (ms > from) return ms;\n    }\n  }\n  return null;\n}\nfunction relDay(ms) {\n  const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);\n  if (d === 0) return \"今天\";\n  if (d === 1) return \"明天\";\n  if (d === 2) return \"后天\";\n  return `${p.m}月${p.d}日 周${WK[p.dow - 1]}`;\n}\nfunction leftText(ms) {\n  const m = Math.round((ms - Date.now()) / 60e3);\n  if (m < 60) return `还有 ${Math.max(1, m)} 分钟`;\n  if (m < 48 * 60) return `还有 ${Math.round(m / 60)} 小时`;\n  return `还有 ${Math.round(m / 1440)} 天`;\n}\nfunction datesText(dates) {\n  const now = localParts(Date.now());\n  const out = [];\n  let lastYM = \"\";\n  for (const s of [...dates].sort()) {\n    const [y, m, d] = s.split(\"-\").map(Number), ym = y + \"-\" + m;\n    out.push(ym === lastYM ? `${d}日` : `${y !== now.y ? y + \"年\" : \"\"}${m}月${d}日`);\n    lastYM = ym;\n  }\n  return out.join(\"、\");\n}\nfunction modeText(r) {\n  switch (r.mode) {\n    case \"daily\": return \"每天\";\n    case \"workday\": return \"工作日（周一到周五）\";\n    case \"weekly\": return r.days.length === 7 ? \"每天\" : \"每周\" + r.days.map(d => WK[d - 1]).join(\"、\");\n    case \"monthly\": return \"每月 \" + r.mdays.join(\"、\") + \" 号\";\n    case \"dates\": return datesText(r.dates);\n  }\n  return \"\";\n}\n\n/* ======================= 用户页 ======================= */\nconst UB = \"/api/u/\" + CODE;\nasync function userLoad() {\n  try { S = await api(UB); } catch (e) { return fail(e); }\n  route();\n}\nfunction userLogin() {\n  app.innerHTML = `<div class=\"login\"><img class=\"ic\" src=\"/icon180.png\" alt=\"\"><h1>定时提醒</h1>\n    <div class=\"kicker\">第一次打开要输一次密码，以后就不用了</div>\n    <input id=\"pw\" class=\"field\" type=\"password\" placeholder=\"输入密码\" autocomplete=\"current-password\">\n    <button class=\"btn pri\" id=\"go\">进入</button></div>`;\n  const go = async () => {\n    try { await api(UB + \"/login\", { pass: $(\"#pw\").value }); userLoad(); } catch (e) { toast(e.message, true); }\n  };\n  $(\"#go\").onclick = go;\n  $(\"#pw\").onkeydown = e => e.key === \"Enter\" && go();\n}\nfunction route() {\n  if (!S) return;\n  if (location.hash === \"#edit\" && E) renderEdit(); else { E = null; renderList(); }\n}\nwindow.addEventListener(\"hashchange\", route);\n\nfunction chNames(r) {\n  const n = r.to.map(id => S.channels.find(c => c.id === id)?.name).filter(Boolean);\n  return n.length ? n.join(\"、\") : \"（没有推送对象）\";\n}\nfunction homeTip() {\n  if (S.admin || store(\"tx_tip\") || matchMedia(\"(display-mode: standalone)\").matches || navigator.standalone) return \"\";\n  const ua = navigator.userAgent;\n  let t;\n  if (/MicroMessenger/i.test(ua)) t = \"在微信里打开的：点右上角「···」→「在浏览器打开」，再把它添加到主屏幕，以后点图标就能用。\";\n  else if (/iPhone|iPad/i.test(ua)) t = \"加到主屏幕更方便：点 Safari 底部的「分享」按钮 →「添加到主屏幕」。\";\n  else t = \"加到主屏幕更方便：点浏览器菜单 →「添加到主屏幕」。\";\n  return `<div class=\"tip\"><div style=\"flex:1\">${t}</div><button id=\"tipx\" aria-label=\"关闭\">✕</button></div>`;\n}\nfunction renderList() {\n  const now = Date.now();\n  const rs = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));\n  rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));\n  const next = rs.find(x => x.nx);\n  app.innerHTML = `\n    ${S.admin ? `<div class=\"adm\"><span>你正在以管理员身份查看</span><a href=\"/admin\">返回管理页</a></div>` : \"\"}\n    ${homeTip()}\n    <div class=\"kicker\">定时提醒</div>\n    <h1>${esc(S.name)}的提醒</h1>\n    ${next ? `<div class=\"hero\"><div class=\"s\">下一条</div>\n      <div class=\"t\">${relDay(next.nx)} ${localParts(next.nx).hm}<small>${leftText(next.nx)}</small></div>\n      <div class=\"n\">${esc(next.r.name || next.r.text.slice(0, 30))}</div></div>` : \"\"}\n    <h2>全部提醒 · ${rs.length} 条</h2>\n    ${rs.length ? rs.map(({ r, nx }) => {\n      const past = r.on !== false && !nx;\n      return `<div class=\"rem ${r.on === false ? \"off\" : \"\"}\" data-id=\"${r.id}\">\n        <div class=\"top\"><div><div class=\"time\">${r.times.join(\" \")}</div>\n          <div class=\"when ${past ? \"past\" : \"\"}\">${esc(modeText(r))}${past ? \" · 已过期\" : \"\"}</div></div>\n          <button class=\"sw ${r.on !== false ? \"on\" : \"\"}\" data-sw=\"${r.id}\" aria-label=\"开关\"></button></div>\n        <div class=\"title\">${esc(r.name || r.text.slice(0, 40))}</div>\n        <div class=\"to\">推给 ${esc(chNames(r))}</div></div>`;\n    }).join(\"\") : `<div class=\"empty\">还没有提醒<br>点下面的按钮加一条</div>`}\n    <button class=\"fab\" id=\"add\">＋ 加一条提醒</button>`;\n  $(\"#add\").onclick = () => openEdit(null);\n  const tx = $(\"#tipx\");\n  if (tx) tx.onclick = () => { store(\"tx_tip\", \"1\"); renderList(); };\n  app.querySelectorAll(\".rem\").forEach(el => (el.onclick = e => {\n    const sw = e.target.closest(\"[data-sw]\");\n    if (sw) return toggle(sw.dataset.sw, !sw.classList.contains(\"on\"));\n    openEdit(S.reminders.find(r => r.id === el.dataset.id));\n  }));\n}\nasync function toggle(id, on) {\n  try { const j = await api(UB + \"/toggle\", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? \"已打开\" : \"已关闭，不会再发\"); } catch (e) { fail(e); }\n}\nfunction openEdit(r) {\n  const p = localParts(Date.now());\n  E = r ? JSON.parse(JSON.stringify(r)) : {\n    name: \"\", text: \"\", times: [\"08:00\"], mode: \"daily\", days: [], mdays: [], dates: [],\n    to: S.channels.length === 1 ? [S.channels[0].id] : [], on: true,\n  };\n  E.isNew = !r;\n  const first = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;\n  E.cal = first ? { y: +first.slice(0, 4), m: +first.slice(5, 7) } : { y: p.y, m: p.m };\n  E.sel = (E.text || \"\").length;\n  location.hash = \"edit\";\n}\nfunction preview() {\n  const nx = nextRun(E);\n  const p = localParts(nx || Date.now());\n  const txt = renderText(E.text || E.name, p, nx ? p.hm : undefined) || \"（还没写内容）\";\n  let k = \"收到的是\";\n  if (nx) k = E.mode === \"dates\" ? `${p.d} 号那天收到的是` : `${relDay(nx)} ${p.hm} 收到的是`;\n  return `<div class=\"k\">${esc(k)}</div><div class=\"v\">${esc(txt)}</div>`;\n}\nfunction calHtml() {\n  const { y, m } = E.cal, today = localParts(Date.now()).ymd;\n  const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay() || 7, days = new Date(Date.UTC(y, m, 0)).getUTCDate();\n  let g = [...WK].map(w => `<div class=\"wk\">${w}</div>`).join(\"\");\n  for (let i = 1; i < first; i++) g += `<div class=\"d\"></div>`;\n  for (let d = 1; d <= days; d++) {\n    const s = `${y}-${String(m).padStart(2, \"0\")}-${String(d).padStart(2, \"0\")}`;\n    const on = E.dates.includes(s);\n    g += `<div class=\"d\"><button data-date=\"${s}\" class=\"${on ? \"on\" : \"\"} ${s === today ? \"today\" : \"\"}\" ${s < today && !on ? \"disabled\" : \"\"}>${d}</button></div>`;\n  }\n  const fut = E.dates.filter(d => d >= today);\n  const cnt = fut.length * E.times.length;\n  return `<div class=\"cal\"><div class=\"hd\"><button data-cal=\"-1\" aria-label=\"上个月\">‹</button><b>${y} 年 ${m} 月</b><button data-cal=\"1\" aria-label=\"下个月\">›</button></div>\n    <div class=\"g\">${g}</div></div>\n    <div class=\"note ${E.dates.length ? \"\" : \"gray\"}\">${E.dates.length ? `已选：${esc(datesText(E.dates))}${cnt ? ` · 一共发 ${cnt} 次` : \" · 都过去了\"}` : \"点日期选择，可以选好几天，再点一下取消\"}</div>`;\n}\nfunction dayPart() {\n  switch (E.mode) {\n    case \"weekly\": return `<div class=\"chips\">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button data-wd=\"${d}\" class=\"${E.days.includes(d) ? \"on\" : \"\"}\">${WK[d - 1]}</button>`).join(\"\")}</div>`;\n    case \"monthly\": return `<div class=\"mdays\">${Array.from({ length: 31 }, (_, i) => i + 1).map(d => `<button data-md=\"${d}\" class=\"${E.mdays.includes(d) ? \"on\" : \"\"}\">${d}</button>`).join(\"\")}</div>\n      <div class=\"note gray\">选 29、30、31 号时，没有这一天的月份会在月底最后一天发</div>`;\n    case \"dates\": return calHtml();\n    case \"workday\": return `<div class=\"note gray\">周一到周五发，节假日调休不会自动跳过</div>`;\n  }\n  return \"\";\n}\nfunction renderEdit() {\n  const y = window.scrollY;\n  app.innerHTML = `\n    <div class=\"bar\"><button class=\"link\" id=\"cancel\">取消</button><div class=\"ttl\">${E.isNew ? \"加一条提醒\" : \"改提醒\"}</div><span style=\"width:34px\"></span></div>\n    <div class=\"card\"><div class=\"lbl\">名字</div><input id=\"nm\" class=\"plain\" maxlength=\"60\" placeholder=\"比如：早上吃药\" value=\"${esc(E.name)}\"></div>\n    <div class=\"card\"><div class=\"lbl\">几点发</div>\n      <div class=\"times\">${E.times.map((t, i) => `<div class=\"tchip\"><span>${t}</span><input type=\"time\" value=\"${t}\" data-ti=\"${i}\" aria-label=\"改时间\">${E.times.length > 1 ? `<button class=\"x\" data-tx=\"${i}\" aria-label=\"删掉\">✕</button>` : \"\"}</div>`).join(\"\")}\n      ${E.times.length < 12 ? `<button class=\"addt\" id=\"addt\">＋ 加时间</button>` : \"\"}</div></div>\n    <div class=\"card\"><div class=\"lbl\">哪几天</div>\n      <div class=\"seg\">${MODES.map(([k, v]) => `<button data-mode=\"${k}\" class=\"${E.mode === k ? \"on\" : \"\"}\">${v}</button>`).join(\"\")}</div>\n      ${dayPart()}</div>\n    <div class=\"card\"><div class=\"lbl\">发什么</div>\n      <textarea id=\"tx\" class=\"field\" maxlength=\"1500\" placeholder=\"比如：记得吃降压药，饭后吃\">${esc(E.text)}</textarea>\n      <div class=\"ins\"><span>插入：</span>${TOKENS.map(([k, v]) => `<button data-tok=\"${v}\">${k}</button>`).join(\"\")}</div>\n      <div class=\"prev\" id=\"pv\">${preview()}</div></div>\n    <div class=\"card\"><div class=\"lbl\">推给谁</div>\n      ${S.channels.length ? S.channels.map(c => `<div class=\"who\" data-ch=\"${c.id}\"><div class=\"ck ${E.to.includes(c.id) ? \"on\" : \"\"}\">${E.to.includes(c.id) ? \"✓\" : \"\"}</div><div><div class=\"n\">${esc(c.name)}</div><div class=\"h\">${esc(c.hint)}</div></div></div>`).join(\"\")\n        : `<div class=\"note gray\">还没有可以推送的对象，请让帮你设置的人先加上</div>`}</div>\n    <button class=\"btn out\" id=\"test\">先发一条试试</button>\n    <button class=\"btn pri\" id=\"save\">保存</button>\n    ${E.isNew ? \"\" : `<button class=\"btn del\" id=\"del\">删除这条提醒</button>`}`;\n  window.scrollTo(0, y);\n\n  $(\"#cancel\").onclick = () => history.back();\n  $(\"#nm\").oninput = e => { E.name = e.target.value; $(\"#pv\").innerHTML = preview(); };\n  const tx = $(\"#tx\");\n  const keep = () => (E.sel = tx.selectionStart);\n  tx.oninput = () => { E.text = tx.value; keep(); $(\"#pv\").innerHTML = preview(); };\n  [\"click\", \"keyup\", \"select\", \"blur\"].forEach(ev => tx.addEventListener(ev, keep));\n  app.querySelectorAll(\"[data-tok]\").forEach(b => {\n    b.onmousedown = e => e.preventDefault();\n    b.onclick = () => {\n      const t = b.dataset.tok, at = Math.min(E.sel ?? E.text.length, E.text.length);\n      E.text = E.text.slice(0, at) + t + E.text.slice(at);\n      E.sel = at + t.length;\n      tx.value = E.text;\n      tx.focus();\n      tx.setSelectionRange(E.sel, E.sel);\n      $(\"#pv\").innerHTML = preview();\n    };\n  });\n  app.querySelectorAll(\"[data-ti]\").forEach(inp => (inp.onclick = () => { try { inp.showPicker && inp.showPicker(); } catch {} }));\n  app.querySelectorAll(\"[data-ti]\").forEach(inp => (inp.onchange = () => {\n    if (!inp.value) return;\n    E.times[+inp.dataset.ti] = inp.value;\n    renderEdit();\n  }));\n  app.querySelectorAll(\"[data-tx]\").forEach(b => (b.onclick = () => { E.times.splice(+b.dataset.tx, 1); renderEdit(); }));\n  const at = $(\"#addt\");\n  if (at) at.onclick = () => {\n    const last = E.times[E.times.length - 1] || \"07:00\";\n    let h = (+last.slice(0, 2) + 4) % 24, t;\n    do { t = String(h).padStart(2, \"0\") + last.slice(2); h = (h + 1) % 24; } while (E.times.includes(t));\n    E.times.push(t);\n    renderEdit();\n    const inps = app.querySelectorAll(\"[data-ti]\"), el = inps[inps.length - 1];\n    try { el.focus(); el.showPicker && el.showPicker(); } catch {}\n  };\n  app.querySelectorAll(\"[data-mode]\").forEach(b => (b.onclick = () => { E.mode = b.dataset.mode; renderEdit(); }));\n  app.querySelectorAll(\"[data-wd]\").forEach(b => (b.onclick = () => { const d = +b.dataset.wd; E.days = E.days.includes(d) ? E.days.filter(x => x !== d) : [...E.days, d].sort(); renderEdit(); }));\n  app.querySelectorAll(\"[data-md]\").forEach(b => (b.onclick = () => { const d = +b.dataset.md; E.mdays = E.mdays.includes(d) ? E.mdays.filter(x => x !== d) : [...E.mdays, d].sort((a, b) => a - b); renderEdit(); }));\n  app.querySelectorAll(\"[data-date]\").forEach(b => (b.onclick = () => { const s = b.dataset.date; E.dates = E.dates.includes(s) ? E.dates.filter(x => x !== s) : [...E.dates, s].sort(); renderEdit(); }));\n  app.querySelectorAll(\"[data-cal]\").forEach(b => (b.onclick = () => { let { y, m } = E.cal; m += +b.dataset.cal; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } E.cal = { y, m }; renderEdit(); }));\n  app.querySelectorAll(\"[data-ch]\").forEach(el => (el.onclick = () => { const id = el.dataset.ch; E.to = E.to.includes(id) ? E.to.filter(x => x !== id) : [...E.to, id]; renderEdit(); }));\n  $(\"#test\").onclick = async e => {\n    const b = e.target; b.disabled = true; b.textContent = \"发送中…\";\n    try {\n      const j = await api(UB + \"/test\", { name: E.name, text: E.text, to: E.to, at: nextRun(E) || 0 });\n      const bad = j.results.filter(x => !x.ok);\n      toast(bad.length ? bad.map(x => `${x.ch}：${x.err}`).join(\"\\n\") : \"发出去了，看看手机收到没有\", bad.length > 0);\n    } catch (e) { fail(e); }\n    b.disabled = false; b.textContent = \"先发一条试试\";\n  };\n  $(\"#save\").onclick = async e => {\n    const b = e.target; b.disabled = true;\n    try {\n      const { isNew, cal, sel, ...r } = E;\n      const j = await api(UB + \"/save\", { r });\n      S.reminders = j.reminders;\n      E = null;\n      history.back();\n      toast(\"保存好了\");\n    } catch (err) { fail(err); b.disabled = false; }\n  };\n  const d = $(\"#del\");\n  if (d) d.onclick = async () => {\n    if (!confirm(\"确定删除这条提醒？\")) return;\n    try { const j = await api(UB + \"/del\", { id: E.id }); S.reminders = j.reminders; E = null; history.back(); toast(\"已删除\"); } catch (e) { fail(e); }\n  };\n}\n\n/* ======================= 管理页 ======================= */\nasync function adminLoad() {\n  try { A = await api(\"/api/admin/state\"); } catch (e) { return fail(e); }\n  renderAdmin();\n}\nfunction adminLogin() {\n  app.innerHTML = `<div class=\"login\"><img class=\"ic\" src=\"/icon180.png\" alt=\"\"><h1>管理页</h1>\n    <input id=\"pw\" class=\"field\" type=\"password\" placeholder=\"管理密码\" autocomplete=\"current-password\">\n    <button class=\"btn pri\" id=\"go\">登录</button></div>`;\n  const go = async () => { try { await api(\"/api/admin/login\", { pass: $(\"#pw\").value }); adminLoad(); } catch (e) { toast(e.message, true); } };\n  $(\"#go\").onclick = go;\n  $(\"#pw\").onkeydown = e => e.key === \"Enter\" && go();\n}\nconst linkOf = u => `${location.origin}/u/${u.code}`;\nfunction fmtT(t) { const p = localParts(t); return `${relDay(t).replace(/ 周.$/, \"\")} ${p.hm}`; }\nfunction renderAdmin() {\n  const c = A.cfg;\n  app.innerHTML = `\n    <div class=\"kicker\">只有你能进 · 管理页</div>\n    <h1>定时提醒</h1>\n    <div class=\"stats\"><div class=\"stat\"><div class=\"k\">用户</div><div class=\"v\">${A.users.length}</div></div>\n      <div class=\"stat\"><div class=\"k\">提醒</div><div class=\"v\">${A.total}</div></div>\n      <div class=\"stat\"><div class=\"k\">今天已发</div><div class=\"v g\">${A.sentToday}</div></div></div>\n    ${!c.corpid || !c.hasSecret ? `<div class=\"tip\" style=\"margin-top:12px\"><div>还没填企业微信应用，推到微信会发不出去。先到最下面填好。</div></div>` : \"\"}\n    <h2>用户 <button class=\"pill\" id=\"addu\">＋ 加用户</button></h2>\n    ${A.users.length ? A.users.map(u => `<div class=\"card\">\n      <div class=\"uhd\"><b>${esc(u.name)}</b><span>${u.count} 条提醒</span></div>\n      <div class=\"lk\"><code>${esc(linkOf(u))}</code><button data-copy=\"${u.id}\">复制</button></div>\n      <div class=\"sm\">${u.hasPass ? \"密码已设置\" : \"<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>\"} · 把链接发给他们，添加到主屏幕就像个 App</div>\n      <div class=\"chl\"><div class=\"lbl\" style=\"margin-top:4px\">他们能推给</div>\n        ${u.ch.length ? u.ch.map(ch => `<div class=\"chrow\" data-u=\"${u.id}\" data-c=\"${ch.id}\"><div class=\"n\">${esc(ch.name)}</div><div class=\"t\">${esc(ch.label)}</div></div>`).join(\"\") : `<div class=\"sm\">还没有，点「加推送对象」</div>`}</div>\n      <div class=\"acts\"><button data-addch=\"${u.id}\">加推送对象</button><button data-view=\"${u.id}\">看他们的提醒</button><button data-pass=\"${u.id}\">${u.hasPass ? \"换密码\" : \"设密码\"}</button><button data-more=\"${u.id}\">更多</button></div>\n    </div>`).join(\"\") : `<div class=\"card empty\">还没有用户，点右上角「加用户」</div>`}\n    <h2>最近发送 ${A.log.length ? `<button class=\"link\" id=\"clr\" style=\"font-size:14px\">清空</button>` : \"\"}</h2>\n    <div class=\"card\">${A.log.length ? A.log.map(l => `<div class=\"log\"><div class=\"s ${l.ok ? (l.test ? \"tst\" : \"\") : \"bad\"}\">${l.ok ? (l.test ? \"试发\" : \"成功\") : \"失败\"}</div>\n      <div><div class=\"a\">${esc(l.r)}</div><div class=\"b\">${fmtT(l.t)} · ${esc(l.u)} → ${esc(l.ch)}${l.re ? (l.ok ? \" · 重试后成功\" : \" · 重试也失败\") : \"\"}${l.ok ? \"\" : `<br>${esc(l.err)}`}</div></div></div>`).join(\"\") : `<div class=\"sm\">还没有发送记录</div>`}</div>\n    <h2>企业微信应用</h2>\n    <div class=\"card\">\n      <div class=\"sm\" style=\"margin-top:0\">推到微信用的。在这里填一次，给每个用户加「企业微信成员」类的推送对象就行。</div>\n      <div class=\"f\"><div class=\"lbl\">企业ID（corpid）</div><input class=\"field\" id=\"corpid\" value=\"${esc(c.corpid)}\" autocomplete=\"off\"></div>\n      <div class=\"row2\"><div class=\"f\"><div class=\"lbl\">AgentId</div><input class=\"field\" id=\"agentid\" inputmode=\"numeric\" value=\"${esc(c.agentid)}\"></div>\n        <div class=\"f\"><div class=\"lbl\">失败通知谁（账号）</div><input class=\"field\" id=\"notify\" value=\"${esc(c.notify)}\" placeholder=\"可不填\" autocomplete=\"off\"></div></div>\n      <div class=\"f\" style=\"margin-top:12px\"><div class=\"lbl\">Secret</div><input class=\"field\" id=\"secret\" type=\"password\" placeholder=\"${c.hasSecret ? \"已填写，不改就留空\" : \"应用详情页里的 Secret\"}\" autocomplete=\"new-password\"></div>\n      <div class=\"row2\"><button class=\"btn out\" id=\"wxt\">发条测试</button><button class=\"btn pri\" id=\"wxs\">保存</button></div>\n    </div>\n    <button class=\"btn del\" id=\"out\">退出登录</button>\n    <div class=\"sm\" style=\"text-align:center\">定时提醒 ${esc(A.version)}</div>`;\n\n  $(\"#addu\").onclick = () => userSheet();\n  $(\"#out\").onclick = async () => { await api(\"/api/logout\", {}).catch(() => {}); adminLogin(); };\n  const clr = $(\"#clr\");\n  if (clr) clr.onclick = async () => { if (confirm(\"清空发送记录？\")) { await api(\"/api/admin/clearlog\", {}).catch(fail); adminLoad(); } };\n  const U = id => A.users.find(u => u.id === id);\n  app.querySelectorAll(\"[data-copy]\").forEach(b => (b.onclick = () => copy(linkOf(U(b.dataset.copy)))));\n  app.querySelectorAll(\"[data-view]\").forEach(b => (b.onclick = () => (location.href = \"/u/\" + U(b.dataset.view).code)));\n  app.querySelectorAll(\"[data-pass]\").forEach(b => (b.onclick = () => passSheet(U(b.dataset.pass))));\n  app.querySelectorAll(\"[data-more]\").forEach(b => (b.onclick = () => moreSheet(U(b.dataset.more))));\n  app.querySelectorAll(\"[data-addch]\").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));\n  app.querySelectorAll(\".chrow\").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));\n  $(\"#wxs\").onclick = async () => {\n    try { await api(\"/api/admin/cfg\", { corpid: $(\"#corpid\").value, agentid: $(\"#agentid\").value, secret: $(\"#secret\").value, notify: $(\"#notify\").value }); toast(\"保存好了\"); adminLoad(); } catch (e) { fail(e); }\n  };\n  $(\"#wxt\").onclick = async () => {\n    const to = $(\"#notify\").value.trim() || prompt(\"发给哪个成员账号？（企业微信后台 → 通讯录 → 成员的「账号」）\");\n    if (!to) return;\n    try { await api(\"/api/admin/wxtest\", { touser: to }); toast(\"发出去了，看看微信收到没有\"); } catch (e) { fail(e); }\n  };\n}\nasync function copy(s) {\n  try { await navigator.clipboard.writeText(s); toast(\"链接已复制\"); }\n  catch { prompt(\"复制这个链接：\", s); }\n}\nfunction sheet(title, body, mount) {\n  const m = document.createElement(\"div\");\n  m.className = \"mask\";\n  m.innerHTML = `<div class=\"sheet\"><h3><span>${title}</span><button class=\"link\" data-close>关闭</button></h3>${body}</div>`;\n  document.body.appendChild(m);\n  const close = () => m.remove();\n  m.onclick = e => { if (e.target === m || e.target.hasAttribute(\"data-close\")) close(); };\n  mount && mount(m, close);\n  const f = m.querySelector(\"input,textarea\");\n  if (f && !(\"ontouchstart\" in window)) f.focus();\n  return m;\n}\nasync function act(path, data, okMsg, close) {\n  try { const j = await api(\"/api/admin/\" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }\n}\nfunction userSheet(u) {\n  sheet(u ? \"改名字\" : \"加用户\", `<div class=\"f\"><div class=\"lbl\">名字（他们页面上会显示「XX的提醒」）</div><input class=\"field\" id=\"un\" value=\"${esc(u?.name || \"\")}\" placeholder=\"比如：爸妈\"></div>\n    <button class=\"btn pri\" id=\"ok\">${u ? \"保存\" : \"加上\"}</button>`, (m, close) => {\n    m.querySelector(\"#ok\").onclick = () => act(\"user\", { id: u?.id, name: m.querySelector(\"#un\").value }, u ? \"改好了\" : \"加好了，接着给他们加推送对象和密码\", close);\n  });\n}\nfunction passSheet(u) {\n  sheet(`${esc(u.name)} 的密码`, `<div class=\"f\"><div class=\"lbl\">新密码</div><input class=\"field\" id=\"pw\" autocomplete=\"off\" placeholder=\"比如 6 位数字，方便老人记\"></div>\n    <div class=\"help\">他们第一次打开链接时输一次，以后同一台手机就不用再输。改了密码，之前登录过的手机要重新输。<br>留空保存 = 不要密码（知道链接就能打开，不建议）。</div>\n    <button class=\"btn pri\" id=\"ok\">保存</button>`, (m, close) => {\n    m.querySelector(\"#ok\").onclick = () => {\n      const pw = m.querySelector(\"#pw\").value.trim();\n      if (!pw && !confirm(\"不设密码，知道链接的人都能打开。确定？\")) return;\n      act(\"pass\", { id: u.id, pass: pw }, pw ? `密码改好了：${pw}（记得告诉他们）` : \"已取消密码\", close);\n    };\n  });\n}\nfunction moreSheet(u) {\n  sheet(esc(u.name), `<button class=\"btn out\" id=\"rn\">改名字</button><button class=\"btn out\" id=\"rl\">换一个新链接</button>\n    <div class=\"help\">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>\n    <button class=\"btn del\" id=\"du\">删除这个用户（连同他们的提醒）</button>`, (m, close) => {\n    m.querySelector(\"#rn\").onclick = () => { close(); userSheet(u); };\n    m.querySelector(\"#rl\").onclick = () => confirm(\"旧链接会失效，确定换？\") && act(\"relink\", { id: u.id }, \"换好了，新链接复制给他们\", close);\n    m.querySelector(\"#du\").onclick = () => confirm(`删除「${u.name}」和他们的 ${u.count} 条提醒？删了找不回来。`) && act(\"deluser\", { id: u.id }, \"已删除\", close);\n  });\n}\nconst CH_TYPES = [\n  [\"wxapp\", \"企业微信成员（在微信里收）\"], [\"wxbot\", \"企业微信群机器人\"], [\"ding\", \"钉钉群机器人\"],\n  [\"feishu\", \"飞书群机器人\"], [\"bark\", \"Bark（苹果手机 App）\"], [\"pushplus\", \"PushPlus（微信公众号）\"],\n];\nfunction chFields(type, ch) {\n  const same = ch && ch.type === type;\n  const keepPh = v => (same && v ? `已填写：${v}，不改就留空` : \"\");\n  switch (type) {\n    case \"wxapp\": return `<div class=\"f\"><div class=\"lbl\">成员账号</div><input class=\"field\" id=\"f_users\" value=\"${esc(same ? ch.users : \"\")}\" placeholder=\"比如 BaBa，多个用 | 隔开\" autocomplete=\"off\">\n      <div class=\"help\">企业微信管理后台 → 通讯录 → 点开成员 → 「账号」那一栏。成员要在这个应用的「可见范围」里；家人想在普通微信里收，要先用微信扫码关注你企业的「微信插件」。</div></div>`;\n    case \"wxbot\": return `<div class=\"f\"><div class=\"lbl\">Webhook 地址</div><input class=\"field\" id=\"f_url\" placeholder=\"${keepPh(ch?.url) || \"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…\"}\" autocomplete=\"off\">\n      <div class=\"help\">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。</div></div>`;\n    case \"ding\": case \"feishu\": return `<div class=\"f\"><div class=\"lbl\">Webhook 地址</div><input class=\"field\" id=\"f_url\" placeholder=\"${keepPh(ch?.url) || \"https://…\"}\" autocomplete=\"off\"></div>\n      <div class=\"f\"><div class=\"lbl\">加签密钥（安全设置选了「加签」才填）</div><input class=\"field\" id=\"f_secret\" placeholder=\"${same && ch.hasSecret ? \"已填写，不改就留空\" : \"没有就不填\"}\" autocomplete=\"off\">\n      ${same && ch.hasSecret ? `<label class=\"help\"><input type=\"checkbox\" id=\"f_clr\"> 去掉加签密钥</label>` : \"\"}\n      <div class=\"help\">${type === \"ding\" ? \"钉钉群 → 设置 → 机器人 → 添加自定义机器人。如果安全设置用的是「自定义关键词」，提醒内容里要带上那个词。\" : \"飞书群 → 设置 → 群机器人 → 添加自定义机器人。\"}</div></div>`;\n    case \"bark\": return `<div class=\"f\"><div class=\"lbl\">Bark 地址</div><input class=\"field\" id=\"f_url\" placeholder=\"${keepPh(ch?.url) || \"https://api.day.app/你的key\"}\" autocomplete=\"off\">\n      <div class=\"help\">对方 iPhone 装 Bark App，首页会显示一个地址（https://api.day.app/…），复制过来。</div></div>`;\n    case \"pushplus\": return `<div class=\"f\"><div class=\"lbl\">Token</div><input class=\"field\" id=\"f_token\" placeholder=\"${keepPh(ch?.token) || \"PushPlus 网站上的 token\"}\" autocomplete=\"off\">\n      <div class=\"help\">对方微信关注「pushplus 推送加」公众号，在 pushplus.plus 网站登录后复制 token。</div></div>`;\n  }\n  return \"\";\n}\nfunction chSheet(u, ch) {\n  let type = ch?.type || \"wxapp\";\n  const body = () => `<div class=\"f\"><div class=\"lbl\">名字（他们看到的）</div><input class=\"field\" id=\"f_name\" value=\"${esc(ch?.name || \"\")}\" placeholder=\"比如：妈妈的微信\"></div>\n    <div class=\"f\"><div class=\"lbl\">推送方式</div><select class=\"field\" id=\"f_type\">${CH_TYPES.map(([k, v]) => `<option value=\"${k}\" ${k === type ? \"selected\" : \"\"}>${v}</option>`).join(\"\")}</select></div>\n    <div id=\"ff\">${chFields(type, ch)}</div>\n    ${ch ? `<button class=\"btn out\" id=\"tst\">发条测试</button>` : \"\"}\n    <button class=\"btn pri\" id=\"ok\">保存</button>\n    ${ch ? `<button class=\"btn del\" id=\"dl\">删除这个推送对象</button>` : \"\"}`;\n  sheet(`${esc(u.name)} · ${ch ? \"推送对象\" : \"加推送对象\"}`, body(), (m, close) => {\n    const q = s => m.querySelector(s);\n    q(\"#f_type\").onchange = e => { type = e.target.value; q(\"#ff\").innerHTML = chFields(type, ch); };\n    const val = id => (q(\"#\" + id) ? q(\"#\" + id).value : \"\");\n    q(\"#ok\").onclick = () => act(\"ch\", { uid: u.id, ch: { id: ch?.id, name: val(\"f_name\"), type, users: val(\"f_users\"), url: val(\"f_url\"), secret: val(\"f_secret\"), token: val(\"f_token\"), clearSecret: q(\"#f_clr\")?.checked } }, \"保存好了\", close);\n    if (ch) {\n      q(\"#tst\").onclick = async e => {\n        e.target.disabled = true;\n        try { const j = await api(\"/api/admin/chtest\", { uid: u.id, id: ch.id }); toast(j.ok ? \"发出去了，看看收到没有\" : \"没发出去：\" + j.error, !j.ok); } catch (err) { fail(err); }\n        e.target.disabled = false;\n      };\n      q(\"#dl\").onclick = () => confirm(`删除「${ch.name}」？用到它的提醒会不再推给它。`) && act(\"delch\", { uid: u.id, id: ch.id }, \"已删除\", close);\n    }\n  });\n}\n\n/* ---------- 启动 ---------- */\nif (MODE === \"admin\") { document.body.classList.add(\"dark\"); document.querySelector('meta[name=\"theme-color\"]').content = \"#14202E\"; adminLoad(); }\nelse { if (location.hash) history.replaceState(null, \"\", location.pathname); userLoad(); }\n";
+const ICON180 = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAPrUlEQVR4Xu2de4xcVR3Hz2vu3DuP3Z12tt3tdB/dbkvbbamIYCGAYFErQhEM8Q/UVlrU+EpMjBFrLEEFG1//mqAGBDQmitFEgT8Mvo2Q+IC0klq3BZq2pN1ud3bndec8zO8eWGrptnvZdu65955P+ke77Wx3znzv9/zO7/c75+CNdz6PLJazQeywWObCisNixWEJj3UOi3UOS3isc1isc1jCY53DYp3DEh7rHBbrHJbwWOewWOewhMc6h8U6hyU81jks1jks4bHOYbHOYQmPdQ6LdQ5LeKxzWKxzWMJjncNincMSHuscFusclvBY57DMCbNjgxDCGBGMMYbfK4WkUkrZgUm9OLQsmr5s+YJLEAQjKOsQ1yFWIql2DkJQm6NGSwz3OZeuyq0edBFC+19qPvef+qFjvpclGYZkoJh0kl5xEIJbvvRccs+2yq3XlfLe6+FXrSF/+YfJ7/zkWKMpsw6RMqVzDE7n4S0YozZXhRz9wZdWjK30EEISZpHX4g8C0cfe/zZ23H9wpi4yDKczBEnpakUpcI4H7xkeW+lxDh89IZhS+EUIVghxrsZWeg/eMwx/TKlxpFIclOJqTdz2jtKG0RznijG9THkdjBBjmHO1YTR32ztK1Zqg9Ix/kgrS6BxCwISy/X3lwD/mzg8SMJjt7ysXclSINLpH6sRBCGr6ctVAdqDPQcFsMpc69F8N9DmrBrJNX55DRkkldeJACAuByj2M0fMHE0ohRnG5hwkBL0yqCOZ8PNL2hjVKoXnOEyr4x+kkdeJQSmUYfvkVv91WGJ/rg1cqWPG21cuv+MFqNnUaSaE4kJfFLx3z9443MIYyylyuIBWoZ+9446Vjvuembk6BgCwlhgk1lCCTgTHyOTpZ5fc/dMRvKzx3JIER9tvq6w8dmZjiLR+MgxJMoUCXkjFLQfqcEPiY21w2WpJLlcuS5UucazYW1g57tYYodTE9fZyBXuXWZsQNlxcHlzr/Pdx88Zh/appjDGW5rIMxwiLpafUkp88pwVKpWkNyofoWZ9at8K7ZWLx8bX50edbLhrNMIdTBo/5zB+q//3t133jj0FFfKZT3SIaBRJIajSRTHJRgLtV0TWQd8tZLIMt57WXFpYsys/YgJUSm88l7CqEwxqcnOWoN+cy+mcefnvzzc9Mnp0QxRxyHSJFAhSRNHPpTnJoRXXn6nk3dW68tXX1pQWtCKhAERhA0hI0b9IJWv3xWKAdebv7i95O//tOpF4/5XQXKSNImmkSJg1Jcb0DPzq3XlT5xW+/oAPRn6M6u2UavhaO/4axKJqb4j5+a+MGvjs80ZFeeBBpa+H9iBAkRB8HwcE/NiA2juc/f2XftW4oIISH/70G/4IAVyVfnpgOHm9969Nhvn626DnYyJBmxahLEQQn0+QmpPvvBvo+9v5dRDO1b0P93wfVwFrSR0OA/e+Ivp+774ZETk7y7QHn8a3XhgnYDgfp7XfSW2A+/PPLJDywJlKEI6ZAydHNysCyCIPe9V/f89Oujb1+fP1nlJP4ZkXiLg1I8WeWbxvI/e2DV1ZcWRLBkOEeh9eJBIMkGS5vBpc7Du0e231w+Nc21dOJLjMXBKD5xin/kpvLDu0egcBpM/9F+FpSChRCMv7KjsufTAzMNyM5H/DMtgLiKg1J8/BS/65byvXdXMIaPRM/6kQM/BQYLuWPzoj2fGqjFWR+xFAcLZpO7binv3lnR6wIzhPEqGIF2uVC331Da8+mBeksaIdvwxE8cGYZPTPHbri9pZVzABMaFhVHoQr39htLuHZWJKmcx7EKNmTgogd7gy1bn7t1ZkfL1PYxmAl3KQt25ZfFHbipPTMVPH3ESB7TeBL3B3/zMQDFPEYJ+C8OBVa5Eu7Yvu+yS3ExdGBIYzZM4iYMQPF0TX/xw/+iAK4SKZMkaFmg2Q8rNkgc+OcAyUHwxX9CzxEYcMKHMiHdv6r7jxkVCzKugaghQIhbqkiH3M3csrdZELDStiY04hFQ5j3xpW38cM0t6ctmxtXfDqFdvxEYf8RCH3qN263U9Q/3ZuEwopxN0MitG8c6tS1pBY3MsiIc4uFBdebrjlt74Jhx18nTLVd0bRnO1mJhHDMRBKcShW68rDfVnoTPDqIRXGJSEXRE7t/b6PB7mEQNxCKGKefrRm8sq5pvOaLDHbstV3WMjXr0pzW9jN10chOB6U25clRvuzyoZTcX1AiIC89h8eVezJanpY2++OIJTVja/revcG5Digp4SN1/R7bkx6BYzXb1tobqL9Pq3QttfDKsTZ6KPglk77K4acJst0yMPo8WBMWr5aqgvW+l1YJ0S21D0dKSEmsvGUa/VloYH10aLgxDst+Vlq3OMBW2hCQF6DK4cK5if7TBaHDjYbDIUnLIy7zMTTEdrYmCJ42RgQ57JP67R4pBKOQxfMgSn/SViSgH0Cnawz1nUleFmZ0uNFgcEoQS5Ife1xgKH4QzDhk+V5ooDzkpoq8U9mZFlMK2YnzKaJ7Amlyjn0ZGK4/uwEXeeL+w85opDQwj023V+XC42GMfgfZkuDikTe/q4MHxSMTlDijFuc7V8SSbvwe5kg903NHqRsmrA5dAgHfrlHcNc58AIcYEqvY4udicPvUQ3GYPFAYGbWrcC1rEJOztHu8WaYc91iMmHvpgrDhmcCbl2OFFJDo1eoQz3OT1Fyg3u7TBUHBhD91dPka6sZJO0jn1NHHBwQ96jS0qMw3ZrQzFUHAgutUCLulh3gRo6cgtDKuRk8OpBz+ewaW9h3+xiYag4MMY+VyOVrJslUiZqqaLRUdTKStbknSyGioME04oOOAyvTr05tFmMVLKMmltTNFQcCilGkV6qmGq6C0JPJWsGva68uQdEGSoOIZHrkEpvUFVZ0KdgNOUS6ylCTGrmA2CiOPRdBb2lzMBSOFbW5NLUm0aX39wsGVzqtGE1a+IjYKY4IHE+3O/kXJrIaFQTnI6K1g57bViwvGmZXURMFIfuOF8z5CWj4/zcDPY5xk6cJooDwMGoJRrzk+gmikMo5Tp4TbK6A9+I+Ul048QBiXOuSl1suD9RDWBnE4fpSXQDxQH3Iw0tdboKNGFtHG/E8CS6eeII2jiW9Tr6zOhkY3gS3TxxJLeN46wzi8lJdOPEkeA2jjdieBLdLHEku41jLoxNopsljsS3cZyB4Ul0s8SR+DaOsy1YzE2imyWOxLdxzIWZSXSzxJH4No6zxaTwNTM70c0SR0raOE7H5CS6QeJIQxtHvJLoRokjFW0cMUqiGySOVLVxnI6xSXSDxAGkoI0jRkl0g8SRkjaOGCXRTRFHeto4YpREN0ccKWrjiEsS3RhxpKmNIy5JdGPEkaY2jrgk0U0RR6raOOKSRDdCHOls4zA/iW6EONLWxhGXJLoR4khhG0cskuhGiCO1bRyGJ9GjFwfGCBM4AynBp3HMB73PfmXFdRjGxIhDGaIUB8ZwG6/fVqemuRBqWTk4cGE+A5lEdCf66sEsIWiyyv3gQgUS5eeDWFTjTAhspa83xehyt7IkU8yxFcsSeHBgWPoWZ7Zc1VOd4Ucn2oeOtBRCeZeKiHZ34Y13Ph/2DSwcQnCjJUtF+oUP97/ryu68F+kDYiSNlvzn/vq3Hzv2j/31niIVIoLdfxGIAzq+uCrm6Pd3rRgbCY6EkzCdmHmASefRNqFHY7om7r7/4D/21/MelR33j2geWS7Udz83ODYCh9qo4N4Mq4xZyGvPCQ9uW/7eF4eXLMr4bdn5k6E6LQ5CcK0hN60vbFpfEAJlWOffcmxgFHOueorsjncuqjUiuEqy4+LAyOfq7WMFlaA7/S4ehMAZHpvWFzIZ3PnbATotDg3kNi7eiCYLGKuIhisacZh9Y6ZxRDVc0YiDkuDmXcv8iOqWu06LQynIiv7ncBPD6tXOLedBr173HWpEcpBtp8UhlfKy+G97a0H4ndjL/S4Is7PJb/58ilHc+cml0+lzpVA2Q44cb3/jR0e++vHl0MkhIju/F1IseM6TpZUCKUdlbiCF4HrRx56ceGZfrTtPOp9E77Q4EEJCqu48feSJCUbxro8ui2pCPS9QF4w6C/PIEyfuf+hIwSOR3DMaQfpcQwmeqon1K73bry/p82g79kEohBhF9aZs+erS0VxviZ1xpqX+4/FJ/tyBetbBOZdw0bn4SE8fL7zYePKvU8/sqxU8qNd2fk5BEVZltX+8cKhx74P1DOuoeVOCJ6f5mmHv7lt7HUguncVEVHDN1isn2w/+8vgLhxqlIuuwq7e5YhR356EkG4ky4HGNpCo7C4EMD1YdXNhSgieq/ENbyvds6/ey54/HGy35wMNHH33yxOKujuoDIxgWKElGRwQxx+nAUq2DzwUl+GSVb7upvHtnBaIfoSg9l2kJobwsue9jFUrQj35zoqfQSX1Enwk6/6OTGCjB1ZrYfEXX7p0VIYOMyzmVAYFRsIAUEu3eWdl8RVe1JmiayscpEgeXKu+RXdsrwSIRmvDmQ1DXAHPbtb2S9wjveFNFhKRFHJTi6Zq4+ZqeoX5HCkXCGAAhWAo11O/cfE3PdE2c128SQ1rEgZAiBN14ZbdOLoUmcI8br+wOOn6jjwY6QyrEgTHy26rck1k37EJL9zxnlNPQidR1w265J6P7wtNAKsQR3AANeYucu6D3m3PJXHmRRLKgwYofC5wQFvjyuJEKcSiFGMOTVX74eHv2HvlQ6CTl4ePtySpnLIICaSSkQhxQJiB4ui6f/fdMcKFr6KHWL3n23zPTdcnCrHRiTVrEAdc/O/jx300KAdc/h8rKBnU4LIR6/HeTroOjTWl3ktSIQ6m8R/+1v/7zpycpgbz4/EcZsuwE/fzpyX/pzUWhlBVn0iKOYF+dKnh0zyNH9403GIMtIfP54DhXjOF94409jxwtRLHtLEJSJI4gLEXNlrzrawf3BvoI6iZnL4jP/hVjeO94466vHWy2JGOdrBJGT4rEoTflug6Zrott940/9tQEh/kCsltaClzALy0XfTwEF+qxpya23Tc+XReuQ9ITbWgi7ueIBEIQ56jWFBtGcx/asvjatxSXLoKjQU7nlZPtP/5z+tEnJ54/UM+7lLE09kKnURy6JZFgXG+KVlv1lzOrB9x1I14xR2Fje13sG2/sf7l59EQ7C0lViEBTE4P+HykVh0b3oflcNn0lhJo9+4BS7DrYYUSpV7+YTiLuBIsW3YfGKC7moLCmq2nB18AqOtw0aiCpFodGKb0GmdfKNlWka7ViCYUVh2VOrDgsVhyW8FjnsFjnsITHOofFOoclPNY5LNY5LOGxzmGxzmEJj3UOi3UOS3isc1isc1jCY53DYp3DEh7rHBbrHJbwWOewWOewhMc6h8U6hyU81jks1jks4fkf4t1t/+WqRb8AAAAASUVORK5CYII=";
+const ICON512 = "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";

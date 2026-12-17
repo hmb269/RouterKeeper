@@ -1,0 +1,578 @@
+// 定时提醒 — Cloudflare Worker
+// 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
+// 管理页 /admin ；每个用户的页面 /u/<随机码>
+
+const VERSION = "1.0";
+const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
+
+export default {
+  async fetch(req, env, ctx) {
+    try {
+      if (!env.DB) return text("还没绑定 KV：到 Worker 的「设置 → 绑定」添加 KV 命名空间，变量名填 DB", 500);
+      return await route(req, env, ctx);
+    } catch (e) {
+      return json({ error: errText(e) }, 500);
+    }
+  },
+  async scheduled(ev, env, ctx) {
+    ctx.waitUntil(runMinute(env, ev.scheduledTime).catch(e => console.log("cron", errText(e))));
+  },
+};
+
+/* ---------- 前后端共用的函数（会原样放进网页） ---------- */
+function localParts(ms) {
+  const t = new Date(ms + 8 * 3600e3);
+  const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1, d = t.getUTCDate();
+  const dow = t.getUTCDay() || 7, hh = t.getUTCHours(), mi = t.getUTCMinutes();
+  const p2 = n => String(n).padStart(2, "0");
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { y, m, d, dow, last, ymd: `${y}-${p2(m)}-${p2(d)}`, hm: `${p2(hh)}:${p2(mi)}` };
+}
+function dayMatch(r, p) {
+  switch (r.mode) {
+    case "daily": return true;
+    case "workday": return p.dow <= 5;
+    case "weekly": return (r.days || []).includes(p.dow);
+    case "monthly": { const md = r.mdays || []; return md.includes(p.d) || (p.d === p.last && md.some(x => x > p.last)); }
+    case "dates": return (r.dates || []).includes(p.ymd);
+  }
+  return false;
+}
+function renderText(s, p, hm) {
+  const W = "一二三四五六日";
+  return String(s || "")
+    .replace(/\{几号\}/g, String(p.d))
+    .replace(/\{月日\}/g, `${p.m}月${p.d}日`)
+    .replace(/\{星期\}/g, "星期" + W[p.dow - 1])
+    .replace(/\{时间\}/g, hm || p.hm)
+    .replace(/\{日期\}/g, p.ymd);
+}
+
+/* ---------- 路由 ---------- */
+async function route(req, env, ctx) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = req.method;
+
+  if (method === "GET") {
+    if (path === "/") return html(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>定时提醒</title><body style="font-family:system-ui;padding:40px;color:#667">这是一个私人提醒工具。请打开别人发给你的专属链接。</body>`);
+    if (path === "/admin") return page("admin", "", "定时提醒 · 管理");
+    if (path === "/icon180.png") return png(ICON180);
+    if (path === "/icon512.png") return png(ICON512);
+    let m = path.match(/^\/u\/([A-Za-z0-9]{6,20})$/);
+    if (m) return page("user", m[1], "定时提醒");
+    m = path.match(/^\/m\/([A-Za-z0-9]{6,20})\.json$/);
+    if (m) return new Response(JSON.stringify({
+      name: "定时提醒", short_name: "定时提醒", start_url: `/u/${m[1]}`, scope: `/u/${m[1]}`, display: "standalone",
+      background_color: "#F3F5F8", theme_color: "#F3F5F8",
+      icons: [{ src: "/icon180.png", sizes: "180x180", type: "image/png" }, { src: "/icon512.png", sizes: "512x512", type: "image/png" }],
+    }), { headers: { "content-type": "application/manifest+json" } });
+  }
+
+  if (!path.startsWith("/api/")) return text("找不到这个页面", 404);
+  if (method !== "GET" && method !== "POST") return json({ error: "不支持" }, 405);
+  let body = {};
+  if (method === "POST") {
+    if (!(req.headers.get("content-type") || "").includes("application/json")) return json({ error: "格式不对" }, 400);
+    body = await req.json().catch(() => ({}));
+  }
+  const ip = req.headers.get("CF-Connecting-IP") || "?";
+
+  if (path === "/api/logout") {
+    return json({ ok: true }, 200, [clearCookie("tx_a"), clearCookie("tx_u")]);
+  }
+
+  /* ----- 管理员 ----- */
+  if (path === "/api/admin/login") {
+    if (!env.ADMIN_PASSWORD) return json({ error: "还没设置管理密码：到 Worker 的「设置 → 变量和机密」添加机密 ADMIN_PASSWORD" }, 400);
+    const lock = await checkLock(env, ip);
+    if (lock) return json({ error: lock }, 429);
+    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, ip) }, 401);
+    await clearFail(env, ip);
+    const tok = await sign(env, { k: "a", exp: Date.now() + 30 * 864e5 });
+    return json({ ok: true }, 200, [cookie("tx_a", tok, 30 * 86400)]);
+  }
+  if (path.startsWith("/api/admin/")) {
+    if (!(await isAdmin(env, req))) return json({ error: "login" }, 401);
+    return adminApi(path.slice(11), body, env, ip);
+  }
+
+  /* ----- 用户 ----- */
+  const m = path.match(/^\/api\/u\/([A-Za-z0-9]{6,20})(?:\/(\w+))?$/);
+  if (m) {
+    const users = await getUsers(env);
+    const u = users.find(x => x.code === m[1]);
+    if (!u) return json({ error: "链接无效，可能已经换了新链接，问问帮你设置的人" }, 404);
+    const act = m[2] || "";
+    if (act === "login") {
+      const lock = await checkLock(env, ip);
+      if (lock) return json({ error: lock }, 429);
+      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) return json({ error: await addFail(env, ip) }, 401);
+      await clearFail(env, ip);
+      const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
+      return json({ ok: true }, 200, [cookie("tx_u", tok, 400 * 86400)]);
+    }
+    const admin = await isAdmin(env, req);
+    if (!admin && u.ph) {
+      const s = await verify(env, getCookie(req, "tx_u"));
+      if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
+    }
+    return userApi(act, body, env, u, admin);
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+/* ---------- 用户接口 ---------- */
+async function userApi(act, b, env, u, admin) {
+  const key = "r:" + u.id;
+  if (act === "") {
+    const rs = await getJ(env, key, []);
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs });
+  }
+  if (act === "save") {
+    const rs = await getJ(env, key, []);
+    const r = cleanRem(b.r || {}, u);
+    const i = rs.findIndex(x => x.id === r.id);
+    if (i >= 0) rs[i] = { ...r, at: rs[i].at }; else {
+      if (rs.length >= MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
+      rs.push(r);
+    }
+    await putJ(env, key, rs);
+    return json({ ok: true, reminders: rs });
+  }
+  if (act === "del" || act === "toggle") {
+    const rs = await getJ(env, key, []);
+    const i = rs.findIndex(x => x.id === b.id);
+    if (i < 0) return json({ error: "这条提醒不存在了，刷新一下" }, 404);
+    if (act === "del") rs.splice(i, 1); else rs[i].on = !!b.on;
+    await putJ(env, key, rs);
+    return json({ ok: true, reminders: rs });
+  }
+  if (act === "test") {
+    if (!testOk(u.id)) return json({ error: "发得太快了，等十秒再试" }, 429);
+    const to = (b.to || []).filter(id => u.ch.some(c => c.id === id));
+    if (!to.length) return json({ error: "先勾选推给谁" }, 400);
+    const at = Number(b.at) > 0 ? Number(b.at) : Date.now();
+    const p = localParts(at);
+    const name = String(b.name || "").slice(0, 60);
+    const body = renderText(String(b.text || "").slice(0, MAX_TEXT) || name, p) + "\n（这是试发的一条）";
+    const cfg = await getJ(env, "cfg", {});
+    const res = await sendTo(env, cfg, u, to, name || "定时提醒", body);
+    await appendLog(env, res.map(x => ({ t: Date.now(), uid: u.id, u: u.name, r: name || "试发", ...x, test: 1 })));
+    return json({ ok: res.every(x => x.ok), results: res });
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+const testSeen = new Map();
+function testOk(id) {
+  const now = Date.now(), last = testSeen.get(id) || 0;
+  if (now - last < 10000) return false;
+  testSeen.set(id, now);
+  return true;
+}
+
+function cleanRem(r, u) {
+  const t = v => String(v ?? "").trim();
+  const times = [...new Set((r.times || []).map(t).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].sort().slice(0, MAX_TIMES);
+  if (!times.length) throw new Error("至少要有一个时间");
+  const mode = ["daily", "workday", "weekly", "monthly", "dates"].includes(r.mode) ? r.mode : "daily";
+  const days = [...new Set((r.days || []).map(Number).filter(n => n >= 1 && n <= 7))].sort();
+  const mdays = [...new Set((r.mdays || []).map(Number).filter(n => n >= 1 && n <= 31))].sort((a, b) => a - b);
+  const dates = [...new Set((r.dates || []).map(t).filter(x => /^\d{4}-\d\d-\d\d$/.test(x)))].sort().slice(-MAX_DATES);
+  if (mode === "weekly" && !days.length) throw new Error("选一下每周哪几天");
+  if (mode === "monthly" && !mdays.length) throw new Error("选一下每月几号");
+  if (mode === "dates" && !dates.length) throw new Error("在日历上点选日期");
+  const to = [...new Set((r.to || []).filter(id => u.ch.some(c => c.id === id)))];
+  if (!to.length) throw new Error("至少勾选一个推给谁");
+  const name = t(r.name).slice(0, 60), body = String(r.text ?? "").slice(0, MAX_TEXT);
+  if (!name && !body.trim()) throw new Error("写一下名字或者内容");
+  return {
+    id: /^[a-z0-9]{6,16}$/.test(r.id || "") ? r.id : rid(10),
+    name, text: body, times, mode,
+    days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
+    to, on: r.on !== false, at: Date.now(),
+  };
+}
+
+/* ---------- 管理接口 ---------- */
+async function adminApi(act, b, env, ip) {
+  const users = await getUsers(env);
+  const findU = () => {
+    const u = users.find(x => x.id === b.uid || x.id === b.id);
+    if (!u) throw new Error("用户不存在了，刷新一下");
+    return u;
+  };
+  const saveUsers = () => putJ(env, "users", users);
+
+  switch (act) {
+    case "state": {
+      const cfg = await getJ(env, "cfg", {});
+      const log = await getJ(env, "log", []);
+      const counts = {};
+      let total = 0;
+      for (const u of users) { const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n; }
+      const today = localParts(Date.now()).ymd;
+      const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
+      return json({
+        version: VERSION,
+        cfg: { corpid: cfg.corpid || "", agentid: cfg.agentid || "", hasSecret: !!cfg.secret, notify: cfg.notify || "" },
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(adminCh) })),
+        total, sentToday, log: log.slice(0, 60),
+      });
+    }
+    case "cfg": {
+      const cfg = await getJ(env, "cfg", {});
+      cfg.corpid = String(b.corpid || "").trim();
+      cfg.agentid = String(b.agentid || "").trim();
+      if (b.secret) cfg.secret = String(b.secret).trim();
+      cfg.notify = String(b.notify || "").trim();
+      await putJ(env, "cfg", cfg);
+      await env.DB.delete("tok");
+      wxTok = null;
+      return json({ ok: true });
+    }
+    case "wxtest": {
+      const cfg = await getJ(env, "cfg", {});
+      const to = String(b.touser || cfg.notify || "").trim();
+      if (!to) return json({ error: "填一个成员账号来接收测试消息" }, 400);
+      await sendWxApp(env, cfg, to, "定时提醒：企业微信应用配置正常 ✅");
+      return json({ ok: true });
+    }
+    case "user": {
+      const name = String(b.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「爸妈」" }, 400);
+      if (b.id) { findU().name = name; }
+      else {
+        if (users.length >= 50) return json({ error: "用户太多了" }, 400);
+        users.push({ id: rid(8), name, code: rid(10, true), salt: rid(12), ph: "", ver: 1, ch: [], at: Date.now() });
+      }
+      await saveUsers();
+      return json({ ok: true });
+    }
+    case "pass": {
+      const u = findU(), pass = String(b.pass || "").trim();
+      u.salt = rid(12);
+      u.ph = pass ? await hashPass(u.salt, pass) : "";
+      u.ver = (u.ver || 1) + 1;
+      await saveUsers();
+      return json({ ok: true });
+    }
+    case "relink": {
+      const u = findU();
+      u.code = rid(10, true);
+      u.ver = (u.ver || 1) + 1;
+      await saveUsers();
+      return json({ ok: true, code: u.code });
+    }
+    case "deluser": {
+      const u = findU();
+      users.splice(users.indexOf(u), 1);
+      await saveUsers();
+      await env.DB.delete("r:" + u.id);
+      return json({ ok: true });
+    }
+    case "ch": {
+      const u = findU(), c = b.ch || {};
+      const type = ["wxapp", "wxbot", "ding", "feishu", "bark", "pushplus"].includes(c.type) ? c.type : null;
+      if (!type) return json({ error: "选一个推送方式" }, 400);
+      const name = String(c.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「妈妈的微信」" }, 400);
+      let ch = u.ch.find(x => x.id === c.id);
+      if (!ch) {
+        if (u.ch.length >= 30) return json({ error: "推送对象太多了" }, 400);
+        ch = { id: rid(8) };
+        u.ch.push(ch);
+      }
+      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token"]) delete ch[k];
+      ch.type = type; ch.name = name;
+      const keep = (k, v) => { v = String(v || "").trim(); if (v) ch[k] = v; };
+      if (type === "wxapp") ch.users = String(c.users || "").trim().replace(/[,，、\s]+/g, "|");
+      else if (type === "pushplus") keep("token", c.token);
+      else { keep("url", c.url); if (type === "ding" || type === "feishu") { if (c.clearSecret) delete ch.secret; else keep("secret", c.secret); } }
+      const need = type === "wxapp" ? ch.users : type === "pushplus" ? ch.token : ch.url;
+      if (!need) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: type === "wxapp" ? "填一下成员账号" : type === "pushplus" ? "填一下 token" : "填一下地址" }, 400); }
+      if (ch.url && !/^https:\/\//.test(ch.url)) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "地址要以 https:// 开头" }, 400); }
+      await saveUsers();
+      return json({ ok: true, id: ch.id });
+    }
+    case "delch": {
+      const u = findU();
+      u.ch = u.ch.filter(x => x.id !== b.id);
+      await saveUsers();
+      const key = "r:" + u.id, rs = await getJ(env, key, []);
+      let changed = false;
+      for (const r of rs) { const n = r.to.filter(x => x !== b.id); if (n.length !== r.to.length) { r.to = n; changed = true; } }
+      if (changed) await putJ(env, key, rs);
+      return json({ ok: true });
+    }
+    case "chtest": {
+      const u = findU();
+      const cfg = await getJ(env, "cfg", {});
+      const res = await sendTo(env, cfg, u, [b.id], "定时提醒", "这是一条测试消息，能收到就说明设置好了 ✅", false);
+      return json({ ok: res[0]?.ok, error: res[0]?.err });
+    }
+    case "clearlog": {
+      await putJ(env, "log", []);
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "找不到" }, 404);
+}
+
+const TYPE_LABEL = { wxapp: "企业微信成员", wxbot: "企业微信群机器人", ding: "钉钉群机器人", feishu: "飞书群机器人", bark: "Bark（苹果手机）", pushplus: "PushPlus（微信）" };
+const TYPE_HINT = { wxapp: "企业微信 · 在微信里收", wxbot: "企业微信群机器人", ding: "钉钉群机器人", feishu: "飞书群机器人", bark: "Bark · 苹果手机通知", pushplus: "PushPlus · 微信公众号" };
+function pubCh(c) { return { id: c.id, name: c.name, type: c.type, hint: TYPE_HINT[c.type] || "" }; }
+function mask(s) { s = String(s || ""); return s.length > 12 ? s.slice(0, 8) + "…" + s.slice(-4) : s ? "已填写" : ""; }
+function adminCh(c) {
+  const url = c.url ? c.url.replace(/^https:\/\/([^/?]+).*(.{4})$/, "$1/…$2") : "";
+  return { id: c.id, name: c.name, type: c.type, label: TYPE_LABEL[c.type] || c.type, users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
+}
+
+/* ---------- 每分钟检查 ---------- */
+async function runMinute(env, sched) {
+  const ms = Math.floor((sched || Date.now()) / 60000) * 60000;
+  const p = localParts(ms);
+  const users = await getUsers(env);
+  const jobs = [];
+  for (const u of users) {
+    const rs = await getJ(env, "r:" + u.id, []);
+    for (const r of rs) if (r.on !== false && (r.times || []).includes(p.hm) && dayMatch(r, p)) jobs.push({ u, r });
+  }
+  if (!jobs.length) return 0;
+  const cfg = await getJ(env, "cfg", {});
+  const logs = [], fails = [];
+  await Promise.all(jobs.map(async ({ u, r }) => {
+    const body = renderText(r.text || r.name, p) || r.name;
+    const res = await sendTo(env, cfg, u, r.to || [], r.name || "定时提醒", body);
+    for (const x of res) {
+      logs.push({ t: ms, uid: u.id, u: u.name, r: r.name || body.slice(0, 20), ...x });
+      if (!x.ok) fails.push(`${u.name} · ${r.name || body.slice(0, 20)} → ${x.ch}\n原因：${x.err}`);
+    }
+  }));
+  await appendLog(env, logs);
+  if (fails.length && cfg.notify && cfg.corpid) {
+    await sendWxApp(env, cfg, cfg.notify, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
+  }
+  return jobs.length;
+}
+
+async function appendLog(env, entries) {
+  if (!entries.length) return;
+  const log = await getJ(env, "log", []);
+  log.unshift(...entries);
+  await putJ(env, "log", log.slice(0, MAX_LOG));
+}
+
+/* ---------- 发送 ---------- */
+// 返回每个推送对象的结果 [{ch, ok, err, re}]
+async function sendTo(env, cfg, u, ids, title, body, retry = true) {
+  const chs = ids.map(id => u.ch.find(c => c.id === id)).filter(Boolean);
+  const out = [];
+  const wx = chs.filter(c => c.type === "wxapp");
+  const tasks = [];
+  if (wx.length) {
+    const to = [...new Set(wx.flatMap(c => c.users.split("|")).filter(Boolean))].join("|");
+    tasks.push(attempt(() => sendWxApp(env, cfg, to, body), retry).then(r => wx.forEach(c => out.push({ ch: c.name, ...r }))));
+  }
+  for (const c of chs.filter(c => c.type !== "wxapp")) {
+    tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
+  }
+  await Promise.all(tasks);
+  if (ids.length > chs.length) out.push({ ch: "（已删除的推送对象）", ok: false, err: "这个推送对象已经被删掉了" });
+  return out;
+}
+
+async function attempt(fn, retry) {
+  try { await fn(); return { ok: true }; } catch (e) {
+    if (!retry) return { ok: false, err: errText(e) };
+    await new Promise(r => setTimeout(r, 3000));
+    try { await fn(); return { ok: true, re: 1 }; } catch (e2) { return { ok: false, err: errText(e2), re: 1 }; }
+  }
+}
+
+let wxTok = null;
+async function wxToken(env, cfg, fresh) {
+  if (!cfg.corpid || !cfg.secret || !cfg.agentid) throw new Error("管理页里还没填企业微信应用（企业ID、AgentId、Secret）");
+  const now = Date.now();
+  if (!fresh) {
+    if (wxTok && wxTok.exp > now && wxTok.c === cfg.corpid) return wxTok.t;
+    const k = await getJ(env, "tok", null);
+    if (k && k.exp > now && k.c === cfg.corpid) { wxTok = k; return k.t; }
+  }
+  const r = await getJSON(`https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(cfg.corpid)}&corpsecret=${encodeURIComponent(cfg.secret)}`);
+  if (!r.access_token) throw new Error(`企业微信取 token 失败：${r.errcode} ${r.errmsg || ""}`);
+  wxTok = { t: r.access_token, exp: now + (r.expires_in || 7200) * 1000 - 300e3, c: cfg.corpid };
+  await putJ(env, "tok", wxTok, { expirationTtl: Math.max(60, (r.expires_in || 7200) - 300) });
+  return wxTok.t;
+}
+async function sendWxApp(env, cfg, touser, content) {
+  for (let i = 0; i < 2; i++) {
+    const t = await wxToken(env, cfg, i > 0);
+    const r = await postJSON(`https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${t}`, {
+      touser, msgtype: "text", agentid: Number(cfg.agentid) || cfg.agentid, text: { content },
+    });
+    if (r.errcode === 0) {
+      if (r.invaliduser) throw new Error(`成员账号不存在：${r.invaliduser}`);
+      return;
+    }
+    if (i === 0 && [40014, 42001, 40001].includes(r.errcode)) continue;
+    throw new Error(wxErr(r));
+  }
+}
+function wxErr(r) {
+  const m = { 60020: "企业微信限制了这个IP（可信IP），需要在应用里设置", 81013: "成员账号不对，或成员不在应用可见范围里", 301002: "成员不在应用可见范围里", 40056: "AgentId 不对", 40001: "Secret 不对", 40013: "企业ID 不对" };
+  return `${m[r.errcode] || "企业微信报错"}（${r.errcode} ${String(r.errmsg || "").split(",")[0]}）`;
+}
+
+async function sendHook(c, title, body) {
+  const full = title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
+  switch (c.type) {
+    case "wxbot": {
+      const r = await postJSON(c.url, { msgtype: "text", text: { content: full } });
+      if (r.errcode !== 0) throw new Error(`群机器人报错：${r.errcode} ${r.errmsg || ""}`);
+      return;
+    }
+    case "ding": {
+      let url = c.url;
+      if (c.secret) {
+        const ts = String(Date.now());
+        url += (url.includes("?") ? "&" : "?") + `timestamp=${ts}&sign=${encodeURIComponent(await hmacB64(c.secret, `${ts}\n${c.secret}`))}`;
+      }
+      const r = await postJSON(url, { msgtype: "text", text: { content: full } });
+      if (r.errcode !== 0) throw new Error(`钉钉报错：${r.errcode} ${r.errmsg || ""}（如果设了关键词，内容里要带上它）`);
+      return;
+    }
+    case "feishu": {
+      const b = { msg_type: "text", content: { text: full } };
+      if (c.secret) { const ts = Math.floor(Date.now() / 1000); b.timestamp = String(ts); b.sign = await hmacB64(`${ts}\n${c.secret}`, ""); }
+      const r = await postJSON(c.url, b);
+      const code = r.code ?? r.StatusCode ?? 0;
+      if (code !== 0) throw new Error(`飞书报错：${code} ${r.msg || ""}`);
+      return;
+    }
+    case "bark": {
+      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: title || "定时提醒", body: body || title, group: "定时提醒", level: "timeSensitive" });
+      if (r.code !== 200) throw new Error(`Bark 报错：${r.code} ${r.message || ""}`);
+      return;
+    }
+    case "pushplus": {
+      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: title || "定时提醒", content: (body || title).replace(/\n/g, "<br>"), template: "html" });
+      if (r.code !== 200) throw new Error(`PushPlus 报错：${r.code} ${r.msg || ""}`);
+      return;
+    }
+  }
+  throw new Error("不认识的推送方式");
+}
+
+async function postJSON(url, data) {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data), signal: AbortSignal.timeout(12000) });
+  const t = await res.text();
+  try { return JSON.parse(t); } catch { throw new Error(`HTTP ${res.status} ${t.slice(0, 80)}`); }
+}
+async function getJSON(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  const t = await res.text();
+  try { return JSON.parse(t); } catch { throw new Error(`HTTP ${res.status} ${t.slice(0, 80)}`); }
+}
+
+/* ---------- 登录、加密 ---------- */
+let keyCache = null;
+async function getKey(env) {
+  if (keyCache) return keyCache;
+  let k = await env.DB.get("key");
+  if (!k) { k = rid(40); await env.DB.put("key", k); }
+  keyCache = k;
+  return k;
+}
+async function hmacB64(key, msg) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const s = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
+  return btoa(String.fromCharCode(...new Uint8Array(s)));
+}
+const b64u = s => s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function sign(env, obj) {
+  const p = b64u(btoa(unescape(encodeURIComponent(JSON.stringify(obj)))));
+  return p + "." + b64u(await hmacB64(await getKey(env), p));
+}
+async function verify(env, tok) {
+  if (!tok || !tok.includes(".")) return null;
+  const [p, s] = tok.split(".");
+  if (!safeEq(s, b64u(await hmacB64(await getKey(env), p)))) return null;
+  try {
+    const o = JSON.parse(decodeURIComponent(escape(atob(p.replace(/-/g, "+").replace(/_/g, "/")))));
+    return o.exp > Date.now() ? o : null;
+  } catch { return null; }
+}
+async function isAdmin(env, req) {
+  const s = await verify(env, getCookie(req, "tx_a"));
+  return !!(s && s.k === "a");
+}
+async function hashPass(salt, pass) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pass));
+  return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function safeEq(a, b) {
+  a = String(a); b = String(b);
+  let r = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) r |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return r === 0;
+}
+async function checkLock(env, ip) {
+  const f = await getJ(env, "fail:" + ip, null);
+  if (f && f.until > Date.now()) return `密码错太多次了，${Math.ceil((f.until - Date.now()) / 60000)} 分钟后再试`;
+  return null;
+}
+async function addFail(env, ip) {
+  const f = (await getJ(env, "fail:" + ip, null)) || { n: 0 };
+  f.n++;
+  if (f.n >= 5) { f.until = Date.now() + 15 * 60e3; f.n = 0; }
+  await putJ(env, "fail:" + ip, f, { expirationTtl: 3600 });
+  return f.until ? "密码错了 5 次，锁定 15 分钟" : `密码不对（还能试 ${5 - f.n} 次）`;
+}
+async function clearFail(env, ip) {
+  if (await env.DB.get("fail:" + ip)) await env.DB.delete("fail:" + ip);
+}
+function getCookie(req, name) {
+  const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
+  return m ? m[1] : "";
+}
+const cookie = (n, v, age) => `${n}=${v}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+const clearCookie = n => `${n}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+
+/* ---------- 工具 ---------- */
+async function getUsers(env) {
+  const u = await getJ(env, "users", []);
+  for (const x of u) x.ch = x.ch || [];
+  return u;
+}
+async function getJ(env, k, def) { const v = await env.DB.get(k, "json"); return v ?? def; }
+async function putJ(env, k, v, opt) { await env.DB.put(k, JSON.stringify(v), opt); }
+function rid(n, mixed) {
+  const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";
+  const b = crypto.getRandomValues(new Uint8Array(n));
+  return [...b].map(x => a[x % a.length]).join("");
+}
+function errText(e) { return e?.name === "TimeoutError" ? "超时没回应" : String(e?.message || e); }
+function json(o, status = 200, cookies = []) {
+  const h = new Headers({ "content-type": "application/json;charset=utf-8", "cache-control": "no-store" });
+  for (const c of cookies) h.append("set-cookie", c);
+  return new Response(JSON.stringify(o), { status, headers: h });
+}
+function text(s, status = 200) { return new Response(s, { status, headers: { "content-type": "text/plain;charset=utf-8" } }); }
+function html(s) {
+  return new Response(s, { headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } });
+}
+function png(b64) {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
+}
+function page(mode, code, title) {
+  const shared = [localParts, dayMatch, renderText].map(f => f.toString()).join("\n");
+  return html(PAGE_HTML
+    .replace("__TITLE__", title)
+    .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")
+    .replace("__BOOT__", `<script>window.MODE=${JSON.stringify(mode)};window.CODE=${JSON.stringify(code)};\n${shared}<\/script>`)
+    .replace("__APP__", () => `<script>${APP_JS}<\/script>`)
+    .replace("__CSS__", () => `<style>${APP_CSS}</style>`));
+}
