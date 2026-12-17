@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.5";
+const VERSION = "5.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1245,6 +1245,8 @@ function quickParse(say, u) {
     return t.length === 1 && t in CN ? CN[t] : NaN;
   };
   let s = String(say).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/[\s，。！？,.!?]+/g, " ").trim();
+  // 「明早/明晚/今晚」拆成日子 + 早晚
+  s = s.replace(/明早/g, "明天早上").replace(/明晚/g, "明天晚上").replace(/今早/g, "今天早上").replace(/今晚/g, "今天晚上");
   // 带条件、间隔、节假日、提前之类的复杂说法交给 AI
   const rel = /([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)\s*(?:以后|之后|后)|过\s*([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)/g;
   const ev0 = everyOf(s);
@@ -1299,14 +1301,19 @@ function quickParse(say, u) {
   let rest = s;
   for (const x of used.sort((a, b) => b.length - a.length)) rest = rest.split(x).join(" ");
   rest = rest.replace(/提醒一下|提醒我|提醒|叫我|告诉我|通知我|帮我|记得|请|一下|的时候|推给|发给|发到|推送|到时候|准时/g, " ").replace(/(^|\s)(和|跟|及|与)(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
-  rest = rest.split(" ").map(w => w.replace(/^((给我|帮我|替我|麻烦)(定|设置|设|订|弄|加|建)(一)?(个|下|条)?|(定|设置|设|订|加|建)(一)?(个|条))(的)?/, "").replace(/的?(闹钟|提醒)$/, "")).join(" ").replace(/\s+/g, " ").trim();
+  // 「给我调一个」「帮我搞个」「定个」「来一条」这类开头的客套话去掉（语音常把「定」听成「调」）
+  rest = rest.split(" ").map(w => w
+    .replace(/^(给我|帮我|替我|麻烦你?|你)[\u4e00-\u9fa5]{1,2}?(一)?(个|下|条|次)(的)?/, "")
+    .replace(/^(给我|帮我|替我)?(定|设置|设|订|弄|加|建|调|搞|整|来|安排|添|记)(一)?(个|条|下)(的)?/, "")
+    .replace(/^(给我|帮我|替我)$/, "")
+    .replace(/的?(闹钟|提醒|闹铃)$/, "")).join(" ").replace(/\s+/g, " ").trim();
   rest = rest.replace(/^(我要|我|要|去|在)/, "").trim();
   rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
-  // 只说了时间没说做什么（比如「给我定一个明天早上7点半的闹钟」）：就叫「闹钟」
-  if (!rest && /闹钟|提醒|定|设/.test(s)) rest = "⏰ 闹钟";
+  // 只说了时间没说做什么（比如「给我调一个明天九点钟的提醒」）：就当闹钟
+  if (!rest) { d.name = "闹钟"; d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒"; return d; }
   // 剩下的话里还有时间、数字之类，说明没认全（比如「五点，是早上的」），交给 AI
   if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的/.test(rest)) return null;
-  d.name = rest.slice(0, 12); d.text = rest;
+  d.name = rest.slice(0, 12); d.text = "⏰ " + rest;
   return d;
 }
 
@@ -1410,6 +1417,10 @@ function aiDraft(o, u) {
   const hm = t => { const m = String(t).match(/(\d{1,2})[:：点](\d{0,2})/); if (!m) return null; const h = +m[1], mi = +(m[2] || 0); return h < 24 && mi < 60 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : null; };
   const nums = (a, lo, hi) => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(n => n >= lo && n <= hi))].sort((x, y) => x - y);
   const d = { name: String(o.name || "").slice(0, 60), text: String(o.text || "").slice(0, MAX_TEXT), on: true };
+  // AI 把「给我调一个」这种客套话当成标题时，改叫「闹钟」
+  const FILL = /^(给我|帮我|替我)?(定|设置|设|订|调|搞|来|安排|弄|加|整|建)?(一)?(个|条|下)?(的)?(提醒|闹钟|闹铃)?$/;
+  if (FILL.test(d.name.trim())) d.name = "闹钟";
+  if (!d.text.trim() || FILL.test(d.text.trim()) || d.text.trim() === d.name && d.name === "闹钟") d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒";
   d.times = [...new Set((Array.isArray(o.times) ? o.times : [o.times]).map(hm).filter(Boolean))].sort();
   if (!d.times.length) d.times = ["08:00"];
   d.mode = ["daily", "workday", "weekly", "every", "monthly", "yearly", "dates"].includes(o.mode) ? o.mode : "daily";
