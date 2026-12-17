@@ -860,15 +860,30 @@ function renderAdmin() {
     </div>
     <h2>发送失败通知你</h2>
     <div class="card">
-      <div class="sm" style="margin-top:0">有提醒没发出去时，用这个应用发一条给你。账号不填就不通知。</div>
+      <div class="sm" style="margin-top:0">有提醒没发出去、或者自检发现问题时，用这个应用发一条给你。${A.notifyMe ? `账号不填，就发到「${esc(A.notifyMe)}」页面的推送方式。` : "账号不填就不通知。"}</div>
       <div class="row2"><div class="f"><div class="lbl">用哪个应用</div><select class="field" id="nfa">${A.apps.map(a => `<option value="${a.id}" ${a.id === A.notify.app ? "selected" : ""}>${esc(a.name)}</option>`).join("") || `<option value="">（先加应用）</option>`}</select></div>
         <div class="f"><div class="lbl">你的成员账号</div><input class="field" id="nfu" value="${esc(A.notify.user)}" placeholder="可不填" autocomplete="off"></div></div>
       <button class="btn pri" id="nfs" disabled>已保存</button>
+    </div>
+    <h2>每天自检</h2>
+    <div class="card">
+      <div class="sm" style="margin-top:0">每天检查一遍：企业微信应用能不能连上、推送对象有没有失效、最近有没有发不出去的${A.rk ? "、家里空气" : ""}${A.ai.hasZhipu ? "、智谱" : ""}。发现问题就通知你。</div>
+      ${checkHtml(A.check)}
+      <div class="row2"><div class="f"><div class="lbl">每天几点检查</div><input class="field" type="time" id="ckt" value="${A.checkCfg.time}"></div>
+        <div class="f"><div class="lbl">开关</div><select class="field" id="cko"><option value="1">开</option><option value="0" ${A.checkCfg.off ? "selected" : ""}>关</option></select></div></div>
+      <label class="who" style="cursor:pointer;margin-top:4px"><input type="checkbox" id="ckw" ${A.checkCfg.weekly ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">每周一没问题也发一条「一切正常」</div><div class="h">收到了就说明自检还在正常跑</div></div></label>
+      <div class="row2"><button class="btn out" id="ckn">现在检查一次</button><button class="btn pri" id="cks">保存</button></div>
     </div>
     <button class="btn del" id="out">退出登录</button>
     <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
 
   $("#addu").onclick = () => userSheet();
+  $("#cks").onclick = () => act("checkcfg", { time: $("#ckt").value, weekly: $("#ckw").checked, off: $("#cko").value === "0" }, $("#cko").value === "0" ? "已关闭每天自检" : `保存好了，每天 ${$("#ckt").value} 自检`);
+  $("#ckn").onclick = async () => {
+    const b = $("#ckn"); b.disabled = true; b.textContent = "检查中…";
+    try { const j = await api("/api/admin/checknow", {}); toast(j.check.bad.length ? `发现 ${j.check.bad.length} 个问题` : "✅ 一切正常"); await adminLoad(); }
+    catch (e) { fail(e); b.disabled = false; b.textContent = "现在检查一次"; }
+  };
   $("#out").onclick = async () => { await api("/api/logout", {}).catch(() => {}); adminLogin(); };
   const clr = $("#clr");
   if (clr) clr.onclick = async () => { if (confirm("清空发送记录？")) { await api("/api/admin/clearlog", {}).catch(fail); adminLoad(); } };
@@ -958,6 +973,14 @@ function passSheet(u) {
       act("pass", { id: u.id, pass: pw }, pw ? `密码改好了：${pw}（记得告诉他们）` : "已取消密码", close);
     };
   });
+}
+function checkHtml(c) {
+  if (!c) return `<div class="ckbox">还没检查过</div>`;
+  const q = localParts(c.at);
+  const head = `上次检查：${q.m}月${q.d}日 ${q.hm}${c.why === "manual" ? "（手动）" : ""}`;
+  return `<div class="ckbox ${c.bad.length ? "bad" : "ok"}"><div class="ckh">${head} · ${c.bad.length ? `⚠️ ${c.bad.length} 个问题` : "✅ 一切正常"}</div>
+    ${c.bad.map(x => `<div class="ckl">• ${esc(x)}</div>`).join("")}${(c.tip || []).map(x => `<div class="ckl ckg">提示：${esc(x)}</div>`).join("")}
+    ${c.notifyErr ? `<div class="ckl">⚠️ 通知没发出去：${esc(c.notifyErr)}</div>` : c.sent ? `<div class="ckl ckg">已经发通知给你</div>` : ""}</div>`;
 }
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>

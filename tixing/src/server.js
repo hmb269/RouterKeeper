@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.4";
+const VERSION = "4.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -16,6 +16,7 @@ export default {
   },
   async scheduled(ev, env, ctx) {
     ctx.waitUntil(runMinute(env, ev.scheduledTime).catch(e => console.log("cron", errText(e))));
+    ctx.waitUntil(maybeCheck(env, ev.scheduledTime).catch(e => console.log("check", errText(e))));
   },
 };
 
@@ -360,6 +361,9 @@ async function adminApi(act, b, env, ip) {
         version: VERSION,
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
+        check: await getJ(env, "check", null),
+        checkCfg: { time: cfg.check?.time || "08:30", weekly: cfg.check?.weekly !== false, off: !!cfg.check?.off },
+        notifyMe: (users.find(u => u.sync) || {}).name || "",
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
@@ -417,6 +421,17 @@ async function adminApi(act, b, env, ip) {
       const cfg = await getCfg(env);
       const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] });
       return json({ ok: true, draft, model });
+    }
+    case "checkcfg": {
+      const cfg = await getCfg(env);
+      const t = String(b.time || "");
+      cfg.check = { time: /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : "08:30", weekly: b.weekly !== false, ...(b.off ? { off: true } : {}) };
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "checknow": {
+      if (!testOk("check")) return json({ error: "太快了，等几秒再试" }, 429);
+      return json({ ok: true, check: await selfCheck(env, "manual") });
     }
     case "notify": {
       const cfg = await getCfg(env);
@@ -575,11 +590,90 @@ async function runMinute(env, sched) {
     }
   }));
   await appendLog(env, logs);
-  const na = cfg.apps.find(a => a.id === cfg.notify.app);
-  if (fails.length && na && cfg.notify.user) {
-    await sendWxApp(env, na, cfg.notify.user, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
-  }
+  if (fails.length) await notifyAdmin(env, cfg, `⚠️ 定时提醒有 ${fails.length} 条没发出去\n\n${fails.join("\n\n")}`).catch(() => {});
   return jobs.length;
+}
+
+// 通知你：先用管理页填的成员账号；没填就发到「我自己」那一页的推送方式
+async function notifyAdmin(env, cfg, text) {
+  const na = cfg.apps.find(a => a.id === cfg.notify.app);
+  if (na && cfg.notify.user) { await sendWxApp(env, na, cfg.notify.user, text); return; }
+  const me = (await getUsers(env)).find(u => u.sync);
+  const ch = me && (me.ch.find(c => c.type === "wxapp") || me.ch[0]);
+  if (!ch) throw new Error("没地方通知你：在管理页「发送失败通知你」里填你的成员账号");
+  const r = await sendTo(env, cfg, me, [ch.id], "定时提醒", text, false);
+  if (!r.some(x => x.ok)) throw new Error(r.map(x => x.err).join("；"));
+}
+
+/* ---------- 每天自检 ---------- */
+async function maybeCheck(env, sched) {
+  const p = localParts(Math.floor((sched || Date.now()) / 60000) * 60000);
+  const cfg = await getCfg(env);
+  const ck = cfg.check || {};
+  if (ck.off || p.hm !== (ck.time || "08:30")) return;
+  await selfCheck(env, "cron");
+}
+async function selfCheck(env, why) {
+  const cfg = await getCfg(env), users = await getUsers(env);
+  const now = Date.now(), p = localParts(now), bad = [], tip = [];
+  const when = ms => { const q = localParts(ms); return `${q.m}月${q.d}日 ${q.hm}`; };
+  const prev = await getJ(env, "check", null);
+  // 1. 定时任务有没有停过：自动自检应该每天一次
+  if (why === "cron" && prev && prev.why === "cron" && now - prev.at > 26 * 3600e3) bad.push(`上次自动自检是 ${when(prev.at)}，中间漏了，定时任务（Cron）可能停过，那段时间的提醒可能没发`);
+  // 2. 企业微信应用能不能连上
+  const used = new Set(users.flatMap(u => u.ch.filter(c => c.type === "wxapp").map(c => appOf(cfg, c)?.id)));
+  if (cfg.notify.user) used.add(cfg.notify.app);
+  for (const a of cfg.apps.filter(a => used.has(a.id))) {
+    try { await wxToken(env, a, true); } catch (e) { bad.push(`企业微信应用「${a.name}」连不上：${errText(e)}`); }
+  }
+  // 3. 推送对象、提醒有没有失效的
+  let expired = 0;
+  for (const u of users) {
+    for (const c of u.ch) if (c.type === "wxapp" && !appOf(cfg, c)) bad.push(`${u.name} 的推送对象「${c.name}」用的企业微信应用已经删了`);
+    const rs = await getJ(env, "r:" + u.id, []);
+    for (const r of rs) {
+      if (r.on === false) continue;
+      if (!(r.to || []).some(id => u.ch.some(c => c.id === id))) bad.push(`${u.name} 的「${r.kind === "bday" ? (r.who || "") + "生日" : r.name || "提醒"}」没有能用的推送对象，到时候发不出去`);
+      if (r.mode === "dates" && !(r.dates || []).some(d => d >= p.ymd)) expired++;
+    }
+  }
+  if (expired) tip.push(`有 ${expired} 条指定日期的提醒已经过期，可以删掉`);
+  // 4. 最近 24 小时有没有没发出去的
+  const log = await getJ(env, "log", []);
+  const fl = log.filter(x => !x.test && !x.ok && x.t > now - 864e5);
+  if (fl.length) bad.push(`最近 24 小时有 ${fl.length} 条没发出去，比如：\n${fl.slice(0, 3).map(x => `   ${x.u} · ${x.r} → ${x.ch}：${x.err}`).join("\n")}`);
+  // 5. 家里空气（路由管家）
+  if (users.some(u => u.air) && cfg.rk && cfg.rk.host) {
+    try {
+      const d = await rkCall(cfg.rk, "air.status", {});
+      if (!d.now) bad.push("路由管家连上了，但没有大金传感器的数据");
+      else if (d.now.online === false) bad.push("大金传感器离线了（路由管家那边显示不在线）");
+    } catch (e) { bad.push(`连不上路由管家（家里空气）：${errText(e)}`); }
+  }
+  // 6. 智谱
+  if (cfg.zhipuKey) {
+    try {
+      const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+        method: "POST", signal: AbortSignal.timeout(20000),
+        headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
+        body: JSON.stringify({ model: cfg.zhipuModel || "glm-4-flash", max_tokens: 5, messages: [{ role: "user", content: "回复OK" }] }),
+      });
+      if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(`${res.status} ${j.error?.message || j.msg || ""}`); }
+    } catch (e) { bad.push(`智谱用不了（${errText(e)}），AI 加提醒会改用 Cloudflare，语音转文字可能不行`); }
+  }
+  if (!env.AI && !cfg.zhipuKey) tip.push("AI 一句话加提醒没开（没绑定 Workers AI，也没填智谱 Key）");
+  // 7. 发通知
+  const res = { at: now, why, bad, tip };
+  const weekly = cfg.check?.weekly !== false && p.dow === 1;
+  if (bad.length || why === "manual" || weekly) {
+    const text = bad.length
+      ? `🩺 定时提醒自检发现 ${bad.length} 个问题\n\n${bad.map((x, i) => `${i + 1}. ${x}`).join("\n\n")}${tip.length ? "\n\n另外：" + tip.join("；") : ""}`
+      : `✅ 定时提醒自检正常${why === "manual" ? "（手动）" : "（每周一报个平安）"}\n企业微信、推送对象、发送记录${cfg.rk?.host ? "、家里空气" : ""}${cfg.zhipuKey ? "、智谱" : ""}都没问题${tip.length ? "\n提示：" + tip.join("；") : ""}`;
+    try { await notifyAdmin(env, cfg, text); res.sent = 1; } catch (e) { res.notifyErr = errText(e); }
+  }
+  // 存一下结果，顺便试一下 KV 能不能写
+  try { await putJ(env, "check", res); } catch (e) { res.bad.push("KV 写不进去：" + errText(e) + "（可能是今天的免费写入次数用完了）"); }
+  return res;
 }
 
 async function appendLog(env, entries) {
