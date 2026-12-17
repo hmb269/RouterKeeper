@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.2";
+const VERSION = "5.3";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -60,6 +60,13 @@ function leadOf(r, p) {
     if (dayMatch(r, q)) return { k, q };
   }
   return null;
+}
+// 提前几天每天发的：内容里写死的「明天/后天/今天/3天后」换成 {倒数}，没有就在前面加
+function leadText(t) {
+  t = String(t || "");
+  if (/\{倒数\}|\{还有几天\}/.test(t)) return t;
+  const re = /大后天|后天|明天|今天|[0-9一二两三四五六七八九十]+天(?:以)?后/;
+  return re.test(t) ? t.replace(re, "{倒数}") : (t ? "{倒数}：" + t : "{倒数}");
 }
 function renderText(s, p, hm, k, r) {
   const W = "一二三四五六日";
@@ -1132,6 +1139,7 @@ JSON 字段：
   "every" 每隔几天一次（填 every：几天一次，比如「隔一天」「隔天」= 2，「隔两天」= 3，「每三天」= 3；from：从哪天开始，"YYYY-MM-DD"，没说就是今天）；
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
 - pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
+  有 pre 时 text 里千万不要写死「明天」「后天」「今天」，要用 {倒数}，比如「{倒数}记得去4S店年检哦」，这样每天发的会自动变成 3天后 / 后天 / 明天 / 今天。
 - age：如果用户说了是几岁生日（比如 60 岁），填这个数字。
 - kind / who：如果说的是某个人的生日，加 "kind":"bday" 和 "who":"谁"（比如 "妈妈"），mode 用 "yearly"，没说提前几天就 pre 填 2，text 用 "{倒数}是{谁}{几岁}生日啵 🎂"。
 - text 里可以用这些占位符，发送时会自动换掉：{倒数} = 今天/明天/后天/3天后（离正日子还有几天）；{几岁} = 几岁（要填 age）；{农历} = 农历日期；{月日} = 正日子的几月几日。
@@ -1442,6 +1450,7 @@ function aiDraft(o, u) {
     }
   }
   if (o.kind === "bday" && d.mode === "yearly") { d.kind = "bday"; d.who = String(o.who || "").slice(0, 20) || d.name.replace(/的?生日.*$/, ""); d.name = d.who + "生日"; if (!(d.pre > 0) && o.pre === undefined) d.pre = 2; if (!/\{倒数\}/.test(d.text)) d.text = "{倒数}是{谁}{几岁}生日啵 🎂"; }
+  if (d.pre > 0) d.text = leadText(d.text);
   const names = Array.isArray(o.to) ? o.to.map(String) : [];
   d.to = (u.ch || []).filter(c => names.some(n => n && (c.name.includes(n) || n.includes(c.name)))).map(c => c.id);
   return d;
@@ -1500,7 +1509,7 @@ function png(b64) {
   return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
 }
 function page(mode, code, title) {
-  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, leadOf, renderText, lunarOf, lunarName].map(f => f.toString()).join("\n");
+  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, leadOf, renderText, leadText, lunarOf, lunarName].map(f => f.toString()).join("\n");
   return html(PAGE_HTML
     .replace("__TITLE__", title)
     .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")

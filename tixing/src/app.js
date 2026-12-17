@@ -628,7 +628,9 @@ function preview() {
   }
   const q = out[0].L.q, Lq = lunarOf(q.y, q.m, q.d), ln = Lq ? lunarName(Lq) : null;
   const skipped = out[0].L.k < (rr.pre | 0) ? `（今天已经在提前的日子里了，前面几天的不会补发）` : "";
+  const same = out.length > 1 && out.every(x => x.body === out[0].body);
   return `<div class="k">下一次正日子：${md(q)}${ln ? "（农历" + ln.m + ln.d + "）" : ""}，会收到 ${out.length} 条${skipped}</div>` +
+    (same ? `<div class="note" style="margin:6px 0">⚠️ 这几天发的内容一模一样。<button class="link" id="fixlead">帮我改成自动变「3天后/后天/明天/今天」</button></div>` : "") +
     out.map(x => `<div class="v pl"><b>${md(x.p)} ${x.p.hm}</b>　${esc(x.body || "（还没写内容）")}</div>`).join("");
 }
 function lunarDatesText(dates) {
@@ -790,7 +792,20 @@ function renderEdit() {
     renderEdit();
   }));
   const pre = $("#pre"), by = $("#byear");
-  if (pre) pre.onchange = () => { E.pre = +pre.value; $("#pv").innerHTML = preview(); };
+  if (pre) pre.onchange = () => {
+    E.pre = +pre.value;
+    // 选了提前几天：内容里写死的「明天」等自动换成 {倒数}，不然每天发的都一样
+    const t0 = E.text || "";
+    if (E.pre > 0 && t0 && !/\{倒数\}|\{还有几天\}/.test(t0)) { E.text = leadText(t0); if ($("#tx")) $("#tx").value = E.text; toast("内容里加了「还有几天」，每天发的会自动变成 3天后/后天/明天/今天"); }
+    $("#pv").innerHTML = preview();
+  };
+  const pv = $("#pv");
+  if (pv) pv.onclick = e => {
+    if (e.target.id !== "fixlead") return;
+    E.text = leadText(E.text || E.name || "");
+    if ($("#tx")) $("#tx").value = E.text;
+    pv.innerHTML = preview();
+  };
   if (by) by.oninput = () => { const v = +by.value; E.byear = v >= 1900 && v <= 2100 ? v : undefined; $("#pv").innerHTML = preview(); };
   const ym = $("#ym"), yd = $("#yd");
   if (ym) ym.onchange = () => { E.ym = +ym.value; $("#pv").innerHTML = preview(); };
