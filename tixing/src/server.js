@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.5";
+const VERSION = "1.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -420,7 +420,7 @@ async function sendTo(env, cfg, u, ids, title, body, retry = true) {
   for (const { a, chs } of groups.values()) {
     const ids = [...new Set(chs.flatMap(c => c.users.split("|")).filter(Boolean))];
     const to = ids.includes("@all") ? "@all" : ids.join("|");
-    tasks.push(attempt(() => sendWxApp(env, a, to, body), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
+    tasks.push(attempt(() => sendWxApp(env, a, to, joinTitle(title, body)), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
   }
   for (const c of chs.filter(c => c.type !== "wxapp")) {
     tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
@@ -459,7 +459,7 @@ async function sendWxApp(env, app, touser, content) {
   for (let i = 0; i < 2; i++) {
     const t = await wxToken(env, app, i > 0);
     const r = await postJSON(`https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${t}`, {
-      touser, msgtype: "text", agentid: Number(app.agentid) || app.agentid, text: { content },
+      touser, msgtype: "text", agentid: Number(app.agentid) || app.agentid, text: { content: stamp() + "\n" + content },
     });
     if (r.errcode === 0) {
       if (r.invaliduser) throw new Error(`成员账号不存在或不在「${app.name}」的可见范围：${r.invaliduser}`);
@@ -474,8 +474,15 @@ function wxErr(r) {
   return `${m[r.errcode] || "企业微信报错"}（${r.errcode} ${String(r.errmsg || "").split(",")[0]}）`;
 }
 
+function stamp() {
+  const p = localParts(Date.now()), sec = String(new Date().getUTCSeconds()).padStart(2, "0");
+  return `${p.ymd} ${p.hm}:${sec} 星期${"一二三四五六日"[p.dow - 1]}`;
+}
+function joinTitle(title, body) {
+  return title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
+}
 async function sendHook(c, title, body) {
-  const full = title && body && !body.startsWith(title) ? `${title}\n${body}` : body || title;
+  const full = stamp() + "\n" + joinTitle(title, body);
   switch (c.type) {
     case "wxbot": {
       const r = await postJSON(c.url, { msgtype: "text", text: { content: full } });
@@ -501,12 +508,12 @@ async function sendHook(c, title, body) {
       return;
     }
     case "bark": {
-      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: title || "定时提醒", body: body || title, group: "定时提醒", level: "timeSensitive" });
+      const r = await postJSON(c.url.replace(/\/+$/, ""), { title: title || "定时提醒", body: stamp() + "\n" + (body || title), group: "定时提醒", level: "timeSensitive" });
       if (r.code !== 200) throw new Error(`Bark 报错：${r.code} ${r.message || ""}`);
       return;
     }
     case "pushplus": {
-      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: title || "定时提醒", content: (body || title).replace(/\n/g, "<br>"), template: "html" });
+      const r = await postJSON("https://www.pushplus.plus/send", { token: c.token, title: title || "定时提醒", content: (stamp() + "\n" + (body || title)).replace(/\n/g, "<br>"), template: "html" });
       if (r.code !== 200) throw new Error(`PushPlus 报错：${r.code} ${r.msg || ""}`);
       return;
     }

@@ -167,7 +167,9 @@ function openEdit(r) {
 function preview() {
   const nx = nextRun(E);
   const p = localParts(nx || Date.now());
-  const txt = renderText(E.text || E.name, p, nx ? p.hm : undefined) || "（还没写内容）";
+  const body = renderText(E.text || E.name, p, nx ? p.hm : undefined);
+  const head = `${p.ymd} ${nx ? p.hm : localParts(Date.now()).hm}:00 星期${WK[p.dow - 1]}`;
+  const txt = body ? [head, E.name && !body.startsWith(E.name) ? E.name : "", body].filter(Boolean).join("\n") : "（还没写内容）";
   let k = "收到的是";
   if (nx) k = E.mode === "dates" ? `${p.d} 号那天收到的是` : `${relDay(nx)} ${p.hm} 收到的是`;
   return `<div class="k">${esc(k)}</div><div class="v">${esc(txt)}</div>`;
