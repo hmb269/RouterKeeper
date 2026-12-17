@@ -143,33 +143,63 @@ function renderList() {
   const now = Date.now(), tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
   const rs = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
   rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
+  const next = rs.find(x => x.nx);
   app.innerHTML = `
     ${S.admin ? `<div class="adm"><span>你正在以管理员身份查看</span><a href="/admin">返回管理页</a></div>` : ""}
     ${homeTip()}
     <div class="kicker">${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
+    ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
+    ${rs.length ? `<div class="lhd">全部 ${rs.length} 条 · 向左滑可以删除</div>` : ""}
     ${rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
       const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
       const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
       const when = esc(modeText(r)) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly"].includes(r.mode) || dd === 0 ? " · " + rel : "");
-      return `<div class="rem ${off || past ? "off" : ""}" data-id="${r.id}" style="background:${lk.c[0]}">
-        <div class="rtop"><div class="when" style="color:${lk.c[1]}">${when}</div><div class="emo">${lk.e}</div></div>
-        <div class="time">${r.times.join("  ")}</div>
-        <div class="title">${esc(r.name || r.text.slice(0, 40))}</div>
-        <div class="rbot"><div class="to">推给 ${esc(chNames(r))}</div><button class="rdel" data-del="${r.id}" aria-label="删除">删除</button><button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
-    }).join("") : `<div class="empty"><div class="emo" style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
+      const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
+      const isNext = next && next.r === r;
+      return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
+        <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""}">
+          <div class="ico" style="background:linear-gradient(135deg,#fff,${lk.c[0]})">${lk.e}</div>
+          <div class="mid"><div class="title">${esc(r.name || r.text.slice(0, 40))}</div><div class="when" style="color:${lk.c[1]}">${when}</div></div>
+          <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
+          <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
+    }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
     <button class="fab" id="add">＋ 加一条提醒</button>`;
   $("#add").onclick = () => openEdit(null);
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
-  app.querySelectorAll(".rem").forEach(el => (el.onclick = e => {
-    const sw = e.target.closest("[data-sw]");
-    if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
-    const dl = e.target.closest("[data-del]");
-    if (dl) return delRem(S.reminders.find(r => r.id === dl.dataset.del));
-    openEdit(S.reminders.find(r => r.id === el.dataset.id));
-  }));
+  app.querySelectorAll(".rw").forEach(rw => {
+    const el = rw.querySelector(".rem");
+    let sx = null, sy = 0, base = 0, dx = 0, moved = false, skip = false;
+    el.addEventListener("pointerdown", e => { if (e.target.closest("[data-sw]")) return; sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -88 : 0; });
+    el.addEventListener("pointermove", e => {
+      if (sx === null) return;
+      dx = e.clientX - sx;
+      if (!moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(e.clientY - sy)) {
+        moved = true; rw.classList.add("drag");
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        app.querySelectorAll(".rw.open").forEach(o => o !== rw && o.classList.remove("open"));
+      }
+      if (moved) el.style.transform = `translateX(${Math.max(-110, Math.min(0, base + dx))}px)`;
+    });
+    const up = () => {
+      if (sx === null) return;
+      sx = null;
+      if (moved) { skip = true; rw.classList.remove("drag"); el.style.transform = ""; rw.classList.toggle("open", base + dx < -44); }
+    };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("click", e => {
+      if (skip) { skip = false; return; }
+      const sw = e.target.closest("[data-sw]");
+      if (sw) return toggle(sw.dataset.sw, !sw.classList.contains("on"));
+      if (rw.classList.contains("open")) return rw.classList.remove("open");
+      if (app.querySelector(".rw.open")) { app.querySelectorAll(".rw.open").forEach(o => o.classList.remove("open")); return; }
+      openEdit(S.reminders.find(r => r.id === rw.dataset.id));
+    });
+    rw.querySelector("[data-del]").onclick = () => delRem(S.reminders.find(r => r.id === rw.dataset.id));
+  });
 }
 async function delRem(r) {
   if (!r || !confirm(`删除「${r.name || r.text.slice(0, 20)}」？删了就不会再发，也找不回来。`)) return;
@@ -407,7 +437,7 @@ function renderAdmin() {
       <div class="stat"><div class="k">今天已发</div><div class="v g">${A.sentToday}</div></div></div>
     ${!A.apps.length ? `<div class="tip" style="margin-top:12px"><div>还没加企业微信应用，推到微信会发不出去。先到最下面加一个。</div></div>` : ""}
     <h2>用户 <button class="pill" id="addu">＋ 加用户</button></h2>
-    ${A.users.length ? A.users.map((u, i) => { const c = Object.values(PAL)[i % 6]; return `<div class="card ucard" style="background:${c[0]}">
+    ${A.users.length ? A.users.map((u, i) => { const c = Object.values(PAL)[i % 6]; return `<div class="card ucard">
       <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
       <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
