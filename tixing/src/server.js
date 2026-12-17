@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.1";
+const VERSION = "3.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -702,7 +702,7 @@ JSON 字段：
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
 - pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
 - age：如果用户说了是几岁生日（比如 60 岁），填这个数字。
-- kind / who：如果说的是某个人的生日，加 "kind":"bday" 和 "who":"谁"（比如 "妈妈"），mode 用 "yearly"，没说提前几天就 pre 填 3，text 用 "{倒数}是{谁}{几岁}生日 🎂"。
+- kind / who：如果说的是某个人的生日，加 "kind":"bday" 和 "who":"谁"（比如 "妈妈"），mode 用 "yearly"，没说提前几天就 pre 填 2，text 用 "{倒数}是{谁}{几岁}生日啵 🎂"。
 - text 里可以用这些占位符，发送时会自动换掉：{倒数} = 今天/明天/后天/3天后（离正日子还有几天）；{几岁} = 几岁（要填 age）；{农历} = 农历日期；{月日} = 正日子的几月几日。
 - to：推给谁，从这些名字里选（可多选，没提就给空数组）：${chs}
 
@@ -711,7 +711,7 @@ JSON 字段：
 「每周三早上9点提醒我看NBA」→ {"name":"看NBA","text":"今天有NBA，记得看","times":["09:00"],"mode":"weekly","days":[3],"to":[]}
 「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
 「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
-「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"kind":"bday","who":"妈妈","name":"妈妈生日","text":"{倒数}是{谁}{几岁}生日 🎂","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
+「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"kind":"bday","who":"妈妈","name":"妈妈生日","text":"{倒数}是{谁}{几岁}生日啵 🎂","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
 「每个月10号上午10点交电费」→ {"name":"交电费","text":"今天记得交电费","times":["10:00"],"mode":"monthly","mdays":[10],"to":[]}`;
 }
 function aiText(r) {
@@ -857,7 +857,7 @@ function aiDraft(o, u) {
       if (dayMatch(d, p)) { const L = d.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null; d.byear = (L ? L.y : p.y) - Number(o.age); break; }
     }
   }
-  if (o.kind === "bday" && d.mode === "yearly") { d.kind = "bday"; d.who = String(o.who || "").slice(0, 20) || d.name.replace(/的?生日.*$/, ""); d.name = d.who + "生日"; if (!(d.pre > 0) && o.pre === undefined) d.pre = 3; if (!d.text) d.text = "{倒数}是{谁}{几岁}生日 🎂"; }
+  if (o.kind === "bday" && d.mode === "yearly") { d.kind = "bday"; d.who = String(o.who || "").slice(0, 20) || d.name.replace(/的?生日.*$/, ""); d.name = d.who + "生日"; if (!(d.pre > 0) && o.pre === undefined) d.pre = 2; if (!/\{倒数\}/.test(d.text)) d.text = "{倒数}是{谁}{几岁}生日啵 🎂"; }
   const names = Array.isArray(o.to) ? o.to.map(String) : [];
   d.to = (u.ch || []).filter(c => names.some(n => n && (c.name.includes(n) || n.includes(c.name)))).map(c => c.id);
   return d;

@@ -233,7 +233,7 @@ async function runAI(heard) {
       const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
       d.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
     }
-    if (d.kind === "bday") { d.mode = "yearly"; d.name = (d.who || "") + "生日"; if (!d.text) d.text = "{倒数}是{谁}{几岁}生日 🎂"; }
+    if (d.kind === "bday") { d.mode = "yearly"; d.name = (d.who || "") + "生日"; if (!d.text) d.text = "{倒数}是{谁}{几岁}生日啵 🎂"; }
     const before = new Set(S.reminders.map(r => r.id));
     const j = await api(UB + "/save", { r: d });
     S.reminders = j.reminders;
@@ -397,8 +397,8 @@ function openBday(r) {
   const p = localParts(Date.now()), L = lunarOf(p.y, p.m, p.d);
   const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
   E = r ? JSON.parse(JSON.stringify(r)) : {
-    kind: "bday", who: "", name: "", mode: "yearly", ycal: "lunar", ym: L ? L.m : p.m, yd: L ? L.d : p.d, pre: 3,
-    times: ["09:00"], text: "{倒数}是{谁}{几岁}生日 🎂", days: [], mdays: [], dates: [], on: true,
+    kind: "bday", who: "", name: "", mode: "yearly", ycal: "lunar", ym: L ? L.m : p.m, yd: L ? L.d : p.d, pre: 2,
+    times: ["09:00"], text: "{倒数}是{谁}{几岁}生日啵 🎂", days: [], mdays: [], dates: [], on: true,
     to: last.length ? last : S.channels.length ? [S.channels[0].id] : [],
   };
   E.isNew = !r; E.cal = { y: p.y, m: p.m }; E.lcal = Math.floor(Date.parse(p.ymd + "T00:00:00Z") / DAY); E.sel = (E.text || "").length;
