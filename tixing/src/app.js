@@ -95,7 +95,7 @@ function userLogin() {
     catch (e) { toast(e.login ? "密码对了，但浏览器没保存登录状态。请确认地址是 https:// 开头，并允许这个网站的 Cookie" : e.message, true); }
   };
   $("#go").onclick = go;
-  $("#pw").onkeydown = e => e.key === "Enter" && go();
+  $("#pw").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) go(); });
 }
 function route() {
   if (!S) return;
@@ -304,7 +304,7 @@ function adminLogin() {
     catch (e) { toast(e.login ? "密码对了，但浏览器没保存登录状态。请确认地址是 https:// 开头，并允许这个网站的 Cookie" : e.message, true); }
   };
   $("#go").onclick = go;
-  $("#pw").onkeydown = e => e.key === "Enter" && go();
+  $("#pw").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) go(); });
 }
 const linkOf = u => `${location.origin}/u/${u.code}`;
 function fmtT(t) { const p = localParts(t); return `${relDay(t).replace(/ 周.$/, "")} ${p.hm}`; }
@@ -475,5 +475,5 @@ function chSheet(u, ch) {
 }
 
 /* ---------- 启动 ---------- */
-if (MODE === "admin") { document.body.classList.add("dark"); document.querySelector('meta[name="theme-color"]').content = "#14202E"; adminLoad(); }
+if (MODE === "admin") { document.documentElement.classList.add("dark"); document.querySelector('meta[name="theme-color"]').content = "#14202E"; adminLoad(); }
 else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }

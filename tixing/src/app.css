@@ -1,5 +1,5 @@
 :root{--bg:#F3F5F8;--card:#fff;--ink:#14202E;--sub:#6B7584;--faint:#98A1AD;--line:#E6E9EE;--acc:#2F5BD3;--acc2:#E8EEFC;--ok:#1E9E62;--bad:#D6453D;--chip:#EEF1F5}
-body.dark{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint:#7D8A9B;--line:#2A3B4F;--acc:#5B86F0;--acc2:#24375A;--chip:#24354A;--ok:#4CC98A;--bad:#F06A60}
+html.dark{--bg:#14202E;--card:#1C2B3C;--ink:#F1F4F8;--sub:#A3AFBF;--faint:#7D8A9B;--line:#2A3B4F;--acc:#5B86F0;--acc2:#24375A;--chip:#24354A;--ok:#4CC98A;--bad:#F06A60}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;font-size:17px;line-height:1.45}
 button,input,textarea,select{font:inherit;color:inherit}
