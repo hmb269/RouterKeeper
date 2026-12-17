@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "4.8";
+const VERSION = "4.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -115,6 +115,7 @@ async function route(req, env, ctx) {
   }
   const ip = req.headers.get("CF-Connecting-IP") || "?";
 
+  if (path === "/api/ulogout") return json({ ok: true }, 200, [clearCookie("tx_u")]);
   if (path === "/api/logout") {
     return json({ ok: true }, 200, [clearCookie("tx_a"), clearCookie("tx_u")]);
   }
@@ -141,25 +142,28 @@ async function route(req, env, ctx) {
     const u = users.find(x => x.code === m[1]);
     if (!u) return json({ error: "链接无效，可能已经换了新链接，问问帮你设置的人" }, 404);
     const act = m[2] || "";
+    // 模拟：你用管理员身份打开别人的页面时，完全按他们自己打开处理（要输密码、没有管理功能），只是不记打开记录
+    const realAdmin = await isAdmin(env, req);
+    const sim = realAdmin && !u.sync && users.some(x => x.sync) && req.headers.get("x-tx-sim") === "1";
     if (act === "login") {
       const lock = await checkLock(env, ip);
       if (lock) return json({ error: lock }, 429);
       if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) {
-        await track(env, u, req, ip, "fail").catch(() => {});
+        if (!sim) await track(env, u, req, ip, "fail").catch(() => {});
         return json({ error: await addFail(env, ip) }, 401);
       }
       await clearFail(env, ip);
-      await track(env, u, req, ip, "login").catch(() => {});
+      if (!sim) await track(env, u, req, ip, "login").catch(() => {});
       const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
       return json({ ok: true }, 200, [cookie("tx_u", tok, 400 * 86400)]);
     }
-    const admin = await isAdmin(env, req);
+    const admin = realAdmin && !sim;
     if (!admin && u.ph) {
       const s = await verify(env, getCookie(req, "tx_u"));
       if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
     }
     // 记一下谁、用什么设备打开的（你自己用管理员身份打开不记）
-    if (!admin && act === "") await track(env, u, req, ip, "open").catch(() => {});
+    if (!realAdmin && act === "") await track(env, u, req, ip, "open").catch(() => {});
     return userApi(act, body, env, u, admin);
   }
   return json({ error: "找不到" }, 404);
