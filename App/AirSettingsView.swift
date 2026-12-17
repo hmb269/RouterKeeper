@@ -90,6 +90,21 @@ struct AirSettingsView: View {
             }
 
             Section {
+                Button {
+                    if let c = familyCode {
+                        UIPasteboard.general.string = c
+                        toast = "已复制，发给家人，在「阿波精简版 → 设置 → 空气」里粘贴"
+                    } else {
+                        toast = "还没读到看板密钥，或者 App 还没设置外网连接"
+                    }
+                } label: {
+                    Label("复制给家人的空气连接码", systemImage: "person.2.badge.key")
+                }
+            } footer: {
+                Text("给「阿波精简版」的空气小组件用，在外面也能看。这个码只能看空气读数，不能控制路由器的任何东西。")
+            }
+
+            Section {
                 HStack {
                     TextField("192.168.31.217", text: $host)
                         .keyboardType(.numbersAndPunctuation)
@@ -235,6 +250,15 @@ struct AirSettingsView: View {
         }
         if let r = l.reboots, r > 0 { t += "，期间重启过 \(r) 次" }
         return t + "。"
+    }
+
+    /// 「只看空气」连接码：外网 MQTT 地址/账号 + 看板密钥（路由器只允许它读 air.status）
+    private var familyCode: String? {
+        let c = ConnSettings.load()
+        guard let key = st?.push?.key, !key.isEmpty, !c.host.isEmpty else { return nil }
+        let obj: [String: String] = ["h": c.host, "p": c.port, "u": c.username, "w": c.password, "k": key]
+        guard let d = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+        return "RKAIR:" + d.base64EncodedString()
     }
 
     private func apply(_ s: AirStatus) {

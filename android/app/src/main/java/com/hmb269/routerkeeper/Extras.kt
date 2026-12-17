@@ -206,6 +206,7 @@ private fun airVal(k: String, v: Double?) = if (v == null) "--" else (if (k == "
 @Composable
 fun AirScreen() {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var st by remember { mutableStateOf<JSONObject?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var hostEdit by remember { mutableStateOf(false) }
@@ -242,6 +243,19 @@ fun AirScreen() {
                 LabelRow("推送一份现在的空气报告", onClick = {
                     scope.launch { try { Router.get("air.report", jsonOf("push" to true), timeoutMs = 20_000); Toasts.show("已推送") } catch (e: Exception) { Toasts.show(e.message ?: "推送失败") } }
                 }) { Text("推送", color = RK.accent) }
+            }
+            Section(footer = "给「阿波精简版」的空气小组件用，在外面也能看。这个码只能看空气读数，不能控制路由器的任何东西。") {
+                LabelRow("复制给家人的空气连接码", onClick = {
+                    val c = Router.settings.value
+                    val key = s.obj("push")?.str("key").orEmpty()
+                    if (key.isEmpty() || c.host.isEmpty()) Toasts.show("还没读到看板密钥，或者还没设置外网连接")
+                    else {
+                        val j = jsonOf("h" to c.host, "p" to c.port, "u" to c.username, "w" to c.password, "k" to key).toString()
+                        val code = "RKAIR:" + android.util.Base64.encodeToString(j.toByteArray(), android.util.Base64.NO_WRAP)
+                        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("空气连接码", code))
+                        Toasts.show("已复制，发给家人在「阿波精简版 → 设置 → 空气」里粘贴")
+                    }
+                }) { Text("复制", color = RK.accent) }
             }
             Section("历史") {
                 Segmented(AIR_KEYS.map { it.first to it.second }, metric) { metric = it }

@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.4"
+VERSION = "12.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -10339,9 +10339,21 @@ def handle_request(req: dict, via: str = "mqtt") -> dict:
     """处理一条请求,返回应答(不含 id)。via: mqtt(EMQX,可能来自外网) / lan(内网 HTTP)。"""
     token = str(req.get("token") or "")
     want = str(_g.get("HTTP_TOKEN") or "")
+    action = str(req.get("action") or "")
+    if token.startswith("air:"):
+        # 家人用的「只看空气」连接码(阿波精简版小组件):只能读空气,别的都不行
+        key = str(_board_cfg().get("key") or "")
+        if not key or not hmac.compare_digest(token[4:].encode(), key.encode()):
+            return {"ok": False, "msg": "空气连接码不对或已经换了,请重新复制"}
+        if action != "air.status":
+            return {"ok": False, "msg": "这个连接码只能看空气"}
+        try:
+            st = air_status({"hist": min(int((req.get("data") or {}).get("hist") or 0), 96)})
+            return {"ok": True, "data": {k: st.get(k) for k in ("host", "now", "link", "hist") if k in st} | {"rules": []}}
+        except Exception as e:
+            return {"ok": False, "msg": f"路由器出错: {e}"}
     if not want or not hmac.compare_digest(token.encode(), want.encode()):
         return {"ok": False, "msg": "token 不对,检查 App 设置里的令牌"}
-    action = str(req.get("action") or "")
     fn = ACTIONS.get(action)
     if not fn:
         return {"ok": False, "msg": f"不认识的操作「{action[:30]}」,路由器端可能需要更新"}
