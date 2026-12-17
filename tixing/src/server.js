@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.3";
+const VERSION = "1.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -323,7 +323,7 @@ async function adminApi(act, b, env, ip) {
         const cfg = await getCfg(env);
         if (!cfg.apps.length) { if (!ch.type) u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "先在管理页下面加一个企业微信应用" }, 400); }
         ch.app = cfg.apps.some(a => a.id === c.app) ? c.app : cfg.apps[0].id;
-        ch.users = String(c.users || "").trim().replace(/[,，、\s]+/g, "|");
+        ch.users = c.all ? "@all" : String(c.users || "").trim().replace(/[,，、\s]+/g, "|").replace(/@all/gi, "");
       }
       else if (type === "pushplus") keep("token", c.token);
       else { keep("url", c.url); if (type === "ding" || type === "feishu") { if (c.clearSecret) delete ch.secret; else keep("secret", c.secret); } }
@@ -364,7 +364,7 @@ function mask(s) { s = String(s || ""); return s.length > 12 ? s.slice(0, 8) + "
 function adminCh(c, cfg) {
   const url = c.url ? c.url.replace(/^https:\/\/([^/?]+).*(.{4})$/, "$1/…$2") : "";
   const app = c.type === "wxapp" ? appOf(cfg, c) : null;
-  return { id: c.id, name: c.name, type: c.type, label: (TYPE_LABEL[c.type] || c.type) + (app && cfg.apps.length > 1 ? " · " + app.name : app ? "" : c.type === "wxapp" ? " · 应用已删" : ""), app: app?.id || "", users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
+  return { id: c.id, name: c.name, type: c.type, label: (TYPE_LABEL[c.type] || c.type) + (c.users === "@all" ? "（所有人）" : "") + (app && cfg.apps.length > 1 ? " · " + app.name : app ? "" : c.type === "wxapp" ? " · 应用已删" : ""), app: app?.id || "", users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
 }
 
 /* ---------- 每分钟检查 ---------- */
@@ -418,7 +418,8 @@ async function sendTo(env, cfg, u, ids, title, body, retry = true) {
     groups.get(a.id).chs.push(c);
   }
   for (const { a, chs } of groups.values()) {
-    const to = [...new Set(chs.flatMap(c => c.users.split("|")).filter(Boolean))].join("|");
+    const ids = [...new Set(chs.flatMap(c => c.users.split("|")).filter(Boolean))];
+    const to = ids.includes("@all") ? "@all" : ids.join("|");
     tasks.push(attempt(() => sendWxApp(env, a, to, body), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
   }
   for (const c of chs.filter(c => c.type !== "wxapp")) {

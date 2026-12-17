@@ -435,7 +435,8 @@ function chFields(type, ch) {
   const keepPh = v => (same && v ? `已填写：${v}，不改就留空` : "");
   switch (type) {
     case "wxapp": return `${A.apps.length > 1 ? `<div class="f"><div class="lbl">用哪个企业微信应用</div><select class="field" id="f_app">${A.apps.map(a => `<option value="${a.id}" ${a.id === (same && ch.app) ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>` : !A.apps.length ? `<div class="tip">先在管理页下面加一个企业微信应用</div>` : ""}
-      <div class="f"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
+      <label class="who" style="cursor:pointer"><input type="checkbox" id="f_all" ${same && ch.users === "@all" ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">发给这个应用里的所有人</div><div class="h">应用「可见范围」里的人都会收到，不用填账号</div></div></label>
+      <div class="f" id="f_userbox" style="${same && ch.users === "@all" ? "display:none" : ""}"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same && ch.users !== "@all" ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
       <div class="help">企业微信管理后台 → 通讯录 → 点开成员 → 「账号」那一栏。成员要在这个应用的「可见范围」里；家人想在普通微信里收，要先用微信扫码关注你企业的「微信插件」。</div></div>`;
     case "wxbot": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
       <div class="help">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。</div></div>`;
@@ -460,9 +461,11 @@ function chSheet(u, ch) {
     ${ch ? `<button class="btn del" id="dl">删除这个推送对象</button>` : ""}`;
   sheet(`${esc(u.name)} · ${ch ? "推送对象" : "加推送对象"}`, body(), (m, close) => {
     const q = s => m.querySelector(s);
-    q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); };
+    const bindAll = () => { const a = q("#f_all"); if (a) a.onchange = () => (q("#f_userbox").style.display = a.checked ? "none" : ""); };
+    bindAll();
+    q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); bindAll(); };
     const val = id => (q("#" + id) ? q("#" + id).value : "");
-    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
+    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), all: !!q("#f_all")?.checked, app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
     if (ch) {
       q("#tst").onclick = async e => {
         e.target.disabled = true;
