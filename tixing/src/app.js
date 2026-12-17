@@ -976,9 +976,36 @@ function appSheet(a) {
     }
   });
 }
-async function copy(s) {
-  try { await navigator.clipboard.writeText(s); toast("链接已复制"); }
-  catch { prompt("复制这个链接：", s); }
+async function copy(s, what) {
+  try { await navigator.clipboard.writeText(s); toast((what || "链接") + "已复制"); }
+  catch { prompt("复制这个：", s); }
+}
+async function shortcutSheet(u, reset) {
+  let j;
+  try { j = await api("/api/admin/shortcut", { id: u.id, reset: !!reset }); } catch (e) { return fail(e); }
+  const url = location.origin + "/api/s/" + j.code;
+  sheet(`${esc(u.name)} 的快捷指令 / Siri`, `<div class="help" style="margin:-4px 0 10px">在 iPhone「快捷指令」App 里建一个，以后说「嘿 Siri，加提醒」，说一句话就加好；问「今天有什么提醒」也会念给你听。</div>
+    <div class="lbl">地址</div><div class="lk"><code>${esc(url)}</code><button id="cpu">复制</button></div>
+    <div class="lbl" style="margin-top:10px">密钥（相当于密码，别发到群里）</div><div class="lk"><code>${esc(j.key)}</code><button id="cpk">复制</button></div>
+    <div class="scsteps">
+      <b>在 iPhone 上这样建：</b>
+      <ol>
+        <li>打开「快捷指令」App → 右上角 <b>＋</b> → 名字改成「<b>加提醒</b>」（以后对 Siri 说的就是这个名字）。</li>
+        <li>点「添加操作」，搜「<b>听写文本</b>」加进来，语言选「中文（中国大陆）」。</li>
+        <li>再搜「<b>获取 URL 内容</b>」加进来：
+          <ul><li>URL 粘贴上面的<b>地址</b></li>
+          <li>点「显示更多」：方法选 <b>POST</b>，请求体选 <b>JSON</b></li>
+          <li>点「添加新字段」→「文本」，键填 <b>key</b>，值粘贴上面的<b>密钥</b></li>
+          <li>再加一个「文本」字段，键填 <b>say</b>，值点一下，选上面的「<b>听写的文本</b>」</li></ul></li>
+        <li>最后搜「<b>显示结果</b>」加进来（想让 Siri 念出来就换成「<b>朗读文本</b>」）。</li>
+      </ol>
+      <b>想问今天有什么提醒：</b>再建一个叫「今天的提醒」的快捷指令，不要「听写文本」，say 字段直接填「今天有什么提醒」，其余一样。
+    </div>
+    <button class="btn out" id="scr">换一个新密钥（旧的快捷指令会失效）</button>`, (m, close) => {
+    m.querySelector("#cpu").onclick = () => copy(url, "地址");
+    m.querySelector("#cpk").onclick = () => copy(j.key, "密钥");
+    m.querySelector("#scr").onclick = () => confirm("换了以后，之前建的快捷指令要把密钥改成新的才能用。确定？") && (close(), shortcutSheet(u, true));
+  });
 }
 function sheet(title, body, mount) {
   const m = document.createElement("div");
@@ -1048,12 +1075,14 @@ async function accSheet(u) {
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
     <label class="who" style="cursor:pointer"><input type="checkbox" id="usync" ${u.sync ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">这是我自己的页面（能把生日同步给别人）</div><div class="h">只能有一个，勾了这个，其他人的页面就不能同步</div></div></label>
+    <button class="btn out" id="sc">📲 快捷指令 / Siri 加提醒</button>
     <button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
     <div class="help">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>
     <button class="btn del" id="du">删除这个用户（连同他们的提醒）</button>`, (m, close) => {
     m.querySelector("#uair").onchange = e => act("useropt", { id: u.id, air: e.target.checked }, e.target.checked ? "已打开：他们页面上会显示家里空气" : "已关闭家里空气");
     m.querySelector("#usync").onchange = e => act("useropt", { id: u.id, sync: e.target.checked }, e.target.checked ? `已设好：只有「${u.name}」的页面能同步生日` : "已取消");
     m.querySelector("#rn").onclick = () => { close(); userSheet(u); };
+    m.querySelector("#sc").onclick = () => { close(); shortcutSheet(u); };
     m.querySelector("#rl").onclick = () => confirm("旧链接会失效，确定换？") && act("relink", { id: u.id }, "换好了，新链接复制给他们", close);
     m.querySelector("#du").onclick = () => confirm(`删除「${u.name}」和他们的 ${u.count} 条提醒？删了找不回来。`) && act("deluser", { id: u.id }, "已删除", close);
   });

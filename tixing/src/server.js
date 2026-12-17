@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.0";
+const VERSION = "5.1";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -107,6 +107,11 @@ async function route(req, env, ctx) {
   }
 
   if (!path.startsWith("/api/")) return text("找不到这个页面", 404);
+  // 快捷指令 / Siri 用的接口：/api/s/<链接码>，带 key 和 say，回一句话（纯文字，快捷指令直接朗读或显示）
+  {
+    const sm = path.match(/^\/api\/s\/([A-Za-z0-9]{6,20})$/);
+    if (sm) return shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
+  }
   if (method !== "GET" && method !== "POST") return json({ error: "不支持" }, 405);
   let body = {};
   if (method === "POST") {
@@ -226,6 +231,65 @@ async function track(env, u, req, ip, kind) {
   }
 }
 
+/* ---------- 快捷指令 / Siri ---------- */
+function remDesc(r) {
+  const W = "一二三四五六日", md = x => `${+x.slice(5, 7)}月${+x.slice(8, 10)}日`;
+  const when = {
+    daily: "每天", workday: "工作日", weekly: "每周" + (r.days || []).map(x => W[x - 1]).join("、"),
+    every: r.every === 2 ? "隔一天" : `每 ${r.every} 天`, monthly: "每月 " + (r.mdays || []).join("、") + " 号",
+    yearly: `每年${r.ycal === "lunar" ? "农历" : ""}${r.ym}月${r.yd}日`,
+    dates: (r.dates || []).slice(0, 3).map(md).join("、") + ((r.dates || []).length > 3 ? " 等" : ""),
+  }[r.mode] || "";
+  if (r.kind === "bday") return `${r.who || r.name}的生日，${when}，${r.pre ? `提前 ${r.pre} 天开始` : "当天"}每天 ${(r.times || []).join("、")} 提醒`;
+  return `${when} ${(r.times || []).join("、")}「${r.name}」`;
+}
+async function shortcutApi(req, env, code, url) {
+  let b = {};
+  if (req.method === "POST") {
+    const ct = req.headers.get("content-type") || "";
+    if (ct.includes("json")) b = await req.json().catch(() => ({}));
+    else if (ct.includes("form")) b = Object.fromEntries(await req.formData().catch(() => new FormData()));
+  }
+  const key = String(b.key || url.searchParams.get("key") || ""), say = String(b.say || url.searchParams.get("say") || "").trim().slice(0, 300);
+  const users = await getUsers(env), u = users.find(x => x.code === code);
+  if (!u || !u.sk || !safeEq(key, u.sk)) return text("❌ 快捷指令的地址或密钥不对，问问帮你设置的人要新的", 401);
+  const rkey = "r:" + u.id, rs = await getJ(env, rkey, []);
+  const now = Date.now();
+  // 问「今天/明天有什么提醒」「下一条」
+  if (!say || /^(今天|明天|今明两天)?(都)?(有什么|有啥|有哪些)?(提醒|安排)[吗呢？?]*$|下一条|接下来/.test(say)) {
+    const out = [];
+    for (let d = 0; d < 2; d++) {
+      const p = localParts(now + d * 864e5), cur = localParts(now).hm;
+      const items = [];
+      for (const r of rs) {
+        if (r.on === false) continue;
+        const L = leadOf(r, p);
+        if (!L) continue;
+        for (const t of r.times || []) if (d > 0 || t >= cur) items.push(`${t} ${r.kind === "bday" ? renderText(r.text || "", L.q, t, L.k, r) : r.name}`);
+      }
+      items.sort();
+      out.push(`${d ? "明天" : "今天"}：${items.length ? "\n" + items.join("\n") : "没有了"}`);
+    }
+    return text(out.join("\n\n"));
+  }
+  if (!quickParse(say, u) && !aiOk("s" + u.id, 2500)) return text("太快了，等两秒再说一次", 429);
+  const cfg = await getCfg(env);
+  if (!quickParse(say, u) && !env.AI && !cfg.zhipuKey) return text("没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
+  const { draft } = await aiParse(env, cfg, say, u);
+  // 推给谁：话里说了就用说的；没说就用上次在网页上选的；再没有就第一个
+  const ok = id => u.ch.some(c => c.id === id);
+  let to = (draft.to || []).filter(ok);
+  if (!to.length) to = (u.lastTo || []).filter(ok);
+  if (!to.length && u.ch[0]) to = [u.ch[0].id];
+  let r;
+  try { r = cleanRem({ ...draft, to }, u); } catch (e) { return text(`没加上：${errText(e)}\n听到的是：${say}`); }
+  if (rs.length >= MAX_REM) return text(`没加上：最多 ${MAX_REM} 条提醒，先删掉几条`);
+  rs.push(r);
+  await putJ(env, rkey, rs);
+  const chn = to.map(id => (u.ch.find(c => c.id === id) || {}).name).filter(Boolean).join("、");
+  return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}`);
+}
+
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, admin) {
   const key = "r:" + u.id;
@@ -250,6 +314,11 @@ async function userApi(act, b, env, u, admin) {
       rs.push(r);
     }
     await putJ(env, key, rs);
+    // 记住这次推给谁，快捷指令加提醒时默认用这个
+    if (JSON.stringify(r.to) !== JSON.stringify(u.lastTo || [])) {
+      const us = await getUsers(env), x = us.find(y => y.id === u.id);
+      if (x) { x.lastTo = r.to; await putJ(env, "users", us); }
+    }
     // 同步过的生日：改了这边，对方那边也跟着改（对方删掉的不会再加回去）
     if (i >= 0 && rs[i].synced && rs[i].synced.length) {
       const users = await getUsers(env);
@@ -507,6 +576,11 @@ async function adminApi(act, b, env, ip) {
       const cfg = await getCfg(env);
       const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] });
       return json({ ok: true, draft, model });
+    }
+    case "shortcut": {
+      const u = findU();
+      if (!u.sk || b.reset) { u.sk = rid(24, true); await saveUsers(); }
+      return json({ ok: true, key: u.sk, code: u.code });
     }
     case "access": {
       const u = findU();
