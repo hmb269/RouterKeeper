@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.8";
+const VERSION = "3.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -778,18 +778,19 @@ async function rkCall(rk, action, data) {
 }
 
 /* ---------- AI：一句话加提醒 ---------- */
-const AI_MODELS = ["@cf/zai-org/glm-4.7-flash", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/mistralai/mistral-small-3.1-24b-instruct"];
+// 先用不带「深度思考」的快模型；glm-4.7-flash 会先想一大段再回答，慢，放最后兜底
+const AI_MODELS = ["@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/zai-org/glm-4.7-flash"];
 let aiGood = "", aiLast = "";
 function aiPrompt(u) {
   const now = Date.now(), W = "一二三四五六日", lines = [];
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 40; i++) {
     const p = localParts(now + i * 864e5), L = lunarOf(p.y, p.m, p.d), n = L ? lunarName(L) : null;
     lines.push(`${p.ymd} 周${W[p.dow - 1]}${n ? " 农历" + n.m + n.d : ""}${i === 0 ? "（今天）" : i === 1 ? "（明天）" : i === 2 ? "（后天）" : ""}`);
   }
   const chs = (u.ch || []).map(c => c.name).join("、") || "（无）";
   return `你是一个帮老人设置定时提醒的助手。把用户说的一句话，转成一个 JSON 对象，只输出 JSON，不要任何解释。
 现在是北京时间 ${localParts(now).ymd} ${localParts(now).hm}。
-接下来 60 天的日历（公历 星期 农历）：
+接下来 40 天的日历（公历 星期 农历）：
 ${lines.join("\n")}
 
 JSON 字段：
@@ -847,7 +848,96 @@ async function zhipuCall(cfg, sys, say) {
   if (a < 0 || z <= a) throw new Error("智谱没给出能看懂的结果");
   return { o: JSON.parse(t.slice(a, z + 1)), model: "智谱 " + model };
 }
+// 常见说法直接用规则认，不用等 AI（零点几秒）。认不准就返回 null，交给 AI
+function quickParse(say, u) {
+  const CN = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const cnNum = t => {
+    if (/^\d+$/.test(t)) return +t;
+    let m = t.match(/^([一二两三四五六七八九]?)十([一二三四五六七八九]?)$/);
+    if (m) return (m[1] ? CN[m[1]] : 1) * 10 + (m[2] ? CN[m[2]] : 0);
+    m = t.match(/^廿([一二三四五六七八九]?)$/);
+    if (m) return 20 + (m[1] ? CN[m[1]] : 0);
+    return t.length === 1 && t in CN ? CN[t] : NaN;
+  };
+  let s = String(say).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/[\s，。！？,.!?]+/g, " ").trim();
+  // 带条件、间隔、节假日、提前之类的复杂说法交给 AI
+  if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(s)) return null;
+  s = s.replace(/[一二两三四五六七八九十廿]+(?=[点时号日月]|个月)/g, t => { const n = cnNum(t); return isNaN(n) ? t : String(n); });
+  const used = [];
+  // 时间
+  const times = new Set();
+  const TR = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|夜晚)?(\d{1,2})(?:[:：](\d{1,2})|点(?:钟)?(半|一刻|三刻|\d{1,2}分?)?)/g;
+  for (const m of s.matchAll(TR)) {
+    let h = +m[2], mi = m[3] ? +m[3] : m[4] === "半" ? 30 : m[4] === "一刻" ? 15 : m[4] === "三刻" ? 45 : m[4] ? parseInt(m[4]) : 0;
+    const per = m[1] || "";
+    if (/下午|傍晚|晚上|夜里|夜晚/.test(per) && h < 12) h += 12;
+    if (per === "中午" && h < 11) h += 12;
+    if (per === "凌晨" && h === 12) h = 0;
+    if (h > 23 || mi > 59) return null;
+    times.add(String(h).padStart(2, "0") + ":" + String(mi).padStart(2, "0"));
+    used.push(m[0]);
+  }
+  if (!times.size) return null;
+  const d = { name: "", text: "", times: [...times].sort(), mode: "", days: [], mdays: [], dates: [], on: true, to: [] };
+  const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
+  const today = localParts(Date.now());
+  const ymdAdd = k => localParts(Date.now() + k * 864e5).ymd;
+  let m;
+  const hasRange = /\d{1,2}[号日](?:到|至|-)\d{1,2}[号日]/.test(s);
+  if (hasRange) { const e = s.match(/每天|天天|每日/); if (e) used.push(e[0]); }
+  if (!hasRange && (m = s.match(/每天|天天|每日|每晚|每早/))) { d.mode = "daily"; used.push(m[0]); }
+  else if ((m = s.match(/(?:每个?)?工作日/))) { d.mode = "workday"; used.push(m[0]); }
+  else if ((m = s.match(/每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:[、和跟及与]?(?:周|星期|礼拜)?[一二三四五六日天1-7])*)(?:到(?:周|星期|礼拜)?([一二三四五六日天1-7]))?/))) {
+    const set = new Set([...m[1].matchAll(/[一二三四五六日天1-7]/g)].map(x => W[x[0]]));
+    if (m[2]) for (let i = W[m[1].slice(-1)]; i <= W[m[2]]; i++) set.add(i);
+    d.mode = "weekly"; d.days = [...set].sort((a, b) => a - b); used.push(m[0]);
+  } else if ((m = s.match(/每(?:个)?月(\d{1,2}(?:[、和]\d{1,2})*)[号日]/))) {
+    d.mode = "monthly"; d.mdays = [...new Set(m[1].split(/[、和]/).map(Number))].filter(n => n >= 1 && n <= 31).sort((a, b) => a - b); used.push(m[0]);
+  } else {
+    const dates = new Set();
+    for (const x of s.matchAll(/大后天|后天|明天|今天/g)) { dates.add(ymdAdd({ 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[x[0]])); used.push(x[0]); }
+    for (const x of s.matchAll(/(下下|下个?|这个?|本)?(?:周|星期|礼拜)([一二三四五六日天])/g)) {
+      const want = W[x[2]], base = x[1] && x[1].startsWith("下下") ? 14 : x[1] && x[1].startsWith("下") ? 7 : 0;
+      let k = (want - today.dow + 7) % 7; if (!x[1] && k === 0) k = 7;
+      if (x[1]) k = base + (want - today.dow);
+      if (k < 0) return null;
+      dates.add(ymdAdd(k)); used.push(x[0]);
+    }
+    for (const x of s.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?:到|至|-)(\d{1,2})[号日]/g)) {
+      const mo = x[1] ? +x[1] : today.m;
+      for (let dd = +x[2]; dd <= +x[3]; dd++) { let y = today.y; const t = `${y}-${String(mo).padStart(2, "0")}-${String(dd).padStart(2, "0")}`; dates.add(t < today.ymd ? `${y + 1}${t.slice(4)}` : t); }
+      used.push(x[0]);
+    }
+    for (const x of s.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?![到至-])/g)) {
+      if (used.some(u2 => u2.includes(x[0]))) continue;
+      let y = today.y, mo = x[1] ? +x[1] : today.m;
+      let t = `${y}-${String(mo).padStart(2, "0")}-${String(+x[2]).padStart(2, "0")}`;
+      if (t < today.ymd) { if (x[1]) y++; else { mo++; if (mo > 12) { mo = 1; y++; } } t = `${y}-${String(mo).padStart(2, "0")}-${String(+x[2]).padStart(2, "0")}`; }
+      dates.add(t); used.push(x[0]);
+    }
+    if (!dates.size) return null;
+    d.mode = "dates"; d.dates = [...dates].filter(x => x >= today.ymd).sort();
+    if (!d.dates.length) return null;
+  }
+  if (d.mode === "weekly" && !d.days.length) return null;
+  if (d.mode === "monthly" && !d.mdays.length) return null;
+  // 推给谁
+  let s2 = s;
+  for (const c of [...(u.ch || [])].sort((a, b) => b.name.length - a.name.length)) if (c.name && s2.includes(c.name)) { d.to.push(c.id); used.push(c.name); s2 = s2.split(c.name).join(" "); }
+  // 剩下的就是内容
+  let rest = s;
+  for (const x of used.sort((a, b) => b.length - a.length)) rest = rest.split(x).join(" ");
+  rest = rest.replace(/提醒一下|提醒我|提醒|叫我|告诉我|通知我|帮我|记得|请|一下|的时候|推给|发给|发到|推送|到时候|准时/g, " ").replace(/(^|\s)(和|跟|及|与)(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  rest = rest.replace(/^(我要|我|要|去|在)/, "").trim();
+  rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
+  if (!rest || rest.length > 40) return null;
+  d.name = rest.slice(0, 12); d.text = rest;
+  return d;
+}
+
 async function aiParse(env, cfg, say, u) {
+  const q = quickParse(say, u);
+  if (q) { aiLast = "快速识别（不用 AI）"; return { draft: q, model: "快速识别" }; }
   if (!env.AI && !cfg.zhipuKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱的 API Key");
   const sys = aiPrompt(u);
   let lastErr;
