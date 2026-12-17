@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.3";
+const VERSION = "2.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -157,6 +157,14 @@ async function userApi(act, b, env, u, admin) {
     await putJ(env, key, rs);
     return json({ ok: true, reminders: rs });
   }
+  if (act === "ai") {
+    if (!aiOk(u.id)) return json({ error: "太快了，等几秒再试" }, 429);
+    const say = String(b.say || "").trim().slice(0, 300);
+    if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
+    const cfg = await getCfg(env);
+    const { draft, model } = await aiParse(env, cfg, say, u);
+    return json({ ok: true, draft, model });
+  }
   if (act === "test") {
     if (!testOk(u.id)) return json({ error: "发得太快了，等十秒再试" }, 429);
     const to = (b.to || []).filter(id => u.ch.some(c => c.id === id));
@@ -173,6 +181,13 @@ async function userApi(act, b, env, u, admin) {
   return json({ error: "找不到" }, 404);
 }
 
+const aiSeen = new Map();
+function aiOk(id) {
+  const now = Date.now(), last = aiSeen.get(id) || 0;
+  if (now - last < 4000) return false;
+  aiSeen.set(id, now);
+  return true;
+}
 const testSeen = new Map();
 function testOk(id) {
   const now = Date.now(), last = testSeen.get(id) || 0;
@@ -231,6 +246,7 @@ async function adminApi(act, b, env, ip) {
         version: VERSION,
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
+        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast },
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, ch: u.ch.map(c => adminCh(c, cfg)) })),
         total, sentToday, log: log.slice(0, 60),
       });
@@ -273,6 +289,17 @@ async function adminApi(act, b, env, ip) {
       if (!to) return json({ error: "填一个成员账号来接收测试消息" }, 400);
       await sendWxApp(env, a, to, `定时提醒：企业微信应用「${a.name}」配置正常 ✅`);
       return json({ ok: true });
+    }
+    case "ai": {
+      const cfg = await getCfg(env);
+      cfg.aiModel = String(b.model || "").trim().slice(0, 100);
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "aitest": {
+      const cfg = await getCfg(env);
+      const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] });
+      return json({ ok: true, draft, model });
     }
     case "notify": {
       const cfg = await getCfg(env);
@@ -607,6 +634,104 @@ const cookie = (n, v, age) => `${n}=${v}; Path=/; Max-Age=${age}; HttpOnly; Secu
 const clearCookie = n => `${n}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
 /* ---------- 工具 ---------- */
+/* ---------- AI：一句话加提醒 ---------- */
+const AI_MODELS = ["@cf/zai-org/glm-4.7-flash", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/mistralai/mistral-small-3.1-24b-instruct"];
+let aiGood = "", aiLast = "";
+function aiPrompt(u) {
+  const now = Date.now(), W = "一二三四五六日", lines = [];
+  for (let i = 0; i < 60; i++) {
+    const p = localParts(now + i * 864e5), L = lunarOf(p.y, p.m, p.d), n = L ? lunarName(L) : null;
+    lines.push(`${p.ymd} 周${W[p.dow - 1]}${n ? " 农历" + n.m + n.d : ""}${i === 0 ? "（今天）" : i === 1 ? "（明天）" : i === 2 ? "（后天）" : ""}`);
+  }
+  const chs = (u.ch || []).map(c => c.name).join("、") || "（无）";
+  return `你是一个帮老人设置定时提醒的助手。把用户说的一句话，转成一个 JSON 对象，只输出 JSON，不要任何解释。
+现在是北京时间 ${localParts(now).ymd} ${localParts(now).hm}。
+接下来 60 天的日历（公历 星期 农历）：
+${lines.join("\n")}
+
+JSON 字段：
+- name：简短名字，2 到 8 个字，比如「吃药」「妈妈生日」
+- text：到点推送的内容，一句亲切的提醒，可以直接用用户的话润色；不要写时间。
+- times：时间数组，24 小时制 "HH:MM"。可以有多个。只说早上没说几点用 "08:00"，中午 "12:00"，下午 "15:00"，晚上 "20:00"。
+- mode：下面之一
+  "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，1=周一…7=周日）；
+  "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日）；
+  "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
+- to：推给谁，从这些名字里选（可多选，没提就给空数组）：${chs}
+
+规则：生日、忌日、节日这种每年都有的，用 yearly；说「农历」「阴历」就用 lunar。「明天」「下周三」「25号到27号」这种具体日子用 dates。
+例子：
+「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
+「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
+「每个月10号上午10点交电费」→ {"name":"交电费","text":"今天记得交电费","times":["10:00"],"mode":"monthly","mdays":[10],"to":[]}`;
+}
+function aiText(r) {
+  if (r == null) return "";
+  if (typeof r === "string") return r;
+  if (typeof r.response === "string") return r.response;
+  if (r.response && typeof r.response === "object") return JSON.stringify(r.response);
+  const c = r.choices?.[0]?.message?.content;
+  if (typeof c === "string") return c;
+  if (Array.isArray(r.output)) return r.output.flatMap(o => o.content || []).map(x => x.text || "").join("");
+  return r.output_text || "";
+}
+async function aiCall(env, model, sys, say) {
+  const messages = [{ role: "system", content: sys }, { role: "user", content: say }];
+  const opt = model.includes("glm") ? { messages, max_completion_tokens: 2000, temperature: 0.1 } : { messages, max_tokens: 800, temperature: 0.1 };
+  const r = await env.AI.run(model, opt);
+  let t = aiText(r).replace(/<think>[\s\S]*?<\/think>/g, "");
+  const a = t.indexOf("{"), z = t.lastIndexOf("}");
+  if (a < 0 || z <= a) throw new Error("AI 没给出能看懂的结果");
+  return JSON.parse(t.slice(a, z + 1));
+}
+async function aiParse(env, cfg, say, u) {
+  if (!env.AI) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」，变量名填 AI");
+  const sys = aiPrompt(u);
+  const list = [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))];
+  let lastErr;
+  for (const model of list) {
+    try {
+      const o = await aiCall(env, model, sys, say);
+      aiGood = model; aiLast = model;
+      return { draft: aiDraft(o, u), model };
+    } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
+  }
+  throw new Error("AI 没理解成功，换个说法再试试，或者手动填（" + errText(lastErr).slice(0, 60) + "）");
+}
+function aiDraft(o, u) {
+  const hm = t => { const m = String(t).match(/(\d{1,2})[:：点](\d{0,2})/); if (!m) return null; const h = +m[1], mi = +(m[2] || 0); return h < 24 && mi < 60 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : null; };
+  const nums = (a, lo, hi) => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(n => n >= lo && n <= hi))].sort((x, y) => x - y);
+  const d = { name: String(o.name || "").slice(0, 60), text: String(o.text || "").slice(0, MAX_TEXT), on: true };
+  d.times = [...new Set((Array.isArray(o.times) ? o.times : [o.times]).map(hm).filter(Boolean))].sort();
+  if (!d.times.length) d.times = ["08:00"];
+  d.mode = ["daily", "workday", "weekly", "monthly", "yearly", "dates"].includes(o.mode) ? o.mode : "daily";
+  d.days = nums(o.days, 1, 7); d.mdays = nums(o.mdays, 1, 31); d.dates = [];
+  if (d.mode === "weekly" && !d.days.length) d.mode = "daily";
+  if (d.mode === "monthly" && !d.mdays.length) d.mode = "daily";
+  if (d.mode === "yearly") {
+    d.ycal = o.ycal === "solar" ? "solar" : "lunar"; d.ym = Number(o.ym); d.yd = Number(o.yd);
+    if (!(d.ym >= 1 && d.ym <= 12 && d.yd >= 1 && d.yd <= 31)) d.mode = "daily";
+  }
+  if (d.mode === "dates") {
+    const today = localParts(Date.now()).ymd;
+    if (Array.isArray(o.ldates) && o.ldates.length) {
+      d.dcal = "lunar";
+      for (const x of o.ldates) {
+        for (let i = 0; i < 400; i++) {
+          const p = localParts(Date.now() + i * 864e5), L = lunarOf(p.y, p.m, p.d);
+          if (L && !L.leap && L.m === Number(x.m) && L.d === Number(x.d)) { d.dates.push(p.ymd); break; }
+        }
+      }
+    }
+    for (const s of Array.isArray(o.dates) ? o.dates : []) if (/^\d{4}-\d\d-\d\d$/.test(s) && s >= today) d.dates.push(s);
+    d.dates = [...new Set(d.dates)].sort();
+    if (!d.dates.length) d.mode = "daily";
+  }
+  const names = Array.isArray(o.to) ? o.to.map(String) : [];
+  d.to = (u.ch || []).filter(c => names.some(n => n && (c.name.includes(n) || n.includes(c.name)))).map(c => c.id);
+  return d;
+}
+
 async function getCfg(env) {
   const c = await getJ(env, "cfg", {});
   if (!Array.isArray(c.apps)) {

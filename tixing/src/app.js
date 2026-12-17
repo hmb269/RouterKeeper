@@ -150,6 +150,8 @@ function renderList() {
     <div class="kicker">${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${next ? `<div class="nextpill">下一条：<b>${relDay(next.nx)} ${localParts(next.nx).hm} ${esc(next.r.name || next.r.text.slice(0, 12))}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>` : ""}
+    <div class="aibox"><textarea id="say" rows="2" maxlength="300" placeholder="说一句话就能加提醒，比如：每年农历三月十二早上九点提醒妈妈生日"></textarea>
+      <button id="aigo">✨ 帮我填好</button></div>
     ${rs.length ? `<div class="lhd">全部 ${rs.length} 条 · 向左滑可以删除</div>` : ""}
     ${rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
@@ -167,6 +169,21 @@ function renderList() {
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
     <button class="fab" id="add">＋ 加一条提醒</button>`;
   $("#add").onclick = () => openEdit(null);
+  const say = $("#say");
+  say.value = store("tx_say") || "";
+  say.oninput = () => store("tx_say", say.value);
+  $("#aigo").onclick = async e => {
+    const b = e.currentTarget, v = say.value.trim();
+    if (!v) { say.focus(); return toast("先在框里说一句话，比如：每天早上 8 点提醒吃药"); }
+    b.disabled = true; b.textContent = "AI 正在理解…";
+    try {
+      const j = await api(UB + "/ai", { say: v });
+      store("tx_say", "");
+      openEdit(null, j.draft);
+      setTimeout(() => toast("AI 填好了，看看对不对，再点保存"), 300);
+    } catch (err) { fail(err); }
+    b.disabled = false; b.textContent = "✨ 帮我填好";
+  };
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
   app.querySelectorAll(".rw").forEach(rw => {
@@ -208,7 +225,7 @@ async function delRem(r) {
 async function toggle(id, on) {
   try { const j = await api(UB + "/toggle", { id, on }); S.reminders = j.reminders; renderList(); toast(on ? "已打开" : "已关闭，不会再发"); } catch (e) { fail(e); }
 }
-function openEdit(r) {
+function openEdit(r, draft) {
   const p = localParts(Date.now());
   E = r ? JSON.parse(JSON.stringify(r)) : {
     name: "", text: "", times: ["08:00"], mode: "daily", days: [], mdays: [], dates: [], ycal: "lunar",
@@ -218,11 +235,13 @@ function openEdit(r) {
     const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
     E.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
   }
+  if (draft) { const to = E.to; Object.assign(E, draft); if (!draft.to || !draft.to.length) E.to = to; E.fromAi = true; }
   E.isNew = !r;
   if (!E.ym) { const L = lunarOf(p.y, p.m, p.d); E.ycal = E.ycal || "lunar"; E.ym = E.ycal === "lunar" && L ? L.m : p.m; E.yd = E.ycal === "lunar" && L ? L.d : p.d; }
   const first = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;
-  E.cal = first ? { y: +first.slice(0, 4), m: +first.slice(5, 7) } : { y: p.y, m: p.m };
-  E.lcal = Math.floor(Date.parse((first || p.ymd) + "T00:00:00Z") / DAY);
+  const first2 = E.dates && E.dates.length ? E.dates.find(d => d >= p.ymd) || E.dates[0] : null;
+  E.cal = first2 ? { y: +first2.slice(0, 4), m: +first2.slice(5, 7) } : { y: p.y, m: p.m };
+  E.lcal = Math.floor(Date.parse((first2 || p.ymd) + "T00:00:00Z") / DAY);
   E.sel = (E.text || "").length;
   location.hash = "edit";
 }
@@ -304,7 +323,7 @@ function dayPart() {
 function renderEdit() {
   const y = window.scrollY;
   app.innerHTML = `
-    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
+    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.fromAi ? "✨ AI 帮你填好了" : E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
     <div class="card"><div class="lbl">名字</div><input id="nm" class="plain" maxlength="60" placeholder="比如：早上吃药" value="${esc(E.name)}"></div>
     <div class="card"><div class="lbl">几点发</div>
       <div class="times">${E.times.map((t, i) => `<div class="tchip"><span>${t}</span><input type="time" value="${t}" data-ti="${i}" aria-label="改时间">${E.times.length > 1 ? `<button class="x" data-tx="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
@@ -393,7 +412,7 @@ function renderEdit() {
   $("#save").onclick = async e => {
     const b = e.target; b.disabled = true;
     try {
-      const { isNew, cal, lcal, sel, ...r } = E;
+      const { isNew, cal, lcal, sel, fromAi, ...r } = E;
       const j = await api(UB + "/save", { r });
       store("tx_to_" + CODE, r.to.join(","));
       S.reminders = j.reminders;
@@ -453,6 +472,13 @@ function renderAdmin() {
       <div class="sm" style="margin-top:0">推到微信用的。可以加好几个，给用户加「企业微信成员」推送对象时选用哪个。</div>
       ${A.apps.length ? A.apps.map(a => `<div class="chrow" data-app="${a.id}"><div class="n">${esc(a.name)}</div><div class="t">${esc(a.corpid)} · ${esc(a.agentid)}${a.hasSecret ? "" : " · <b style='color:var(--bad)'>没填 Secret</b>"}${a.used.length ? `<br>${esc(a.used.join("、"))} 在用` : ""}</div></div>`).join("") : `<div class="sm">还没有，点右上角「加应用」</div>`}
     </div>
+    <h2>AI 一句话加提醒</h2>
+    <div class="card">
+      ${A.ai.bound ? `<div class="sm" style="margin-top:0">✅ 已开启。他们在提醒页面顶上说一句话，AI 就会帮着填好。${A.ai.last ? "最近用的模型：" + esc(A.ai.last) : ""}</div>`
+        : `<div class="tip" style="margin:0 0 10px"><div>还没开：到 Cloudflare 里这个 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>，保存后重新部署。</div></div>`}
+      <div class="f"><div class="lbl">指定模型（一般留空，自动选免费能用的）</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div>
+      <div class="row2"><button class="btn out" id="ait">试一句</button><button class="btn pri" id="ais">保存</button></div>
+    </div>
     <h2>发送失败通知你</h2>
     <div class="card">
       <div class="sm" style="margin-top:0">有提醒没发出去时，用这个应用发一条给你。账号不填就不通知。</div>
@@ -475,6 +501,14 @@ function renderAdmin() {
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
+  $("#ais").onclick = () => act("ai", { model: $("#aim").value }, "保存好了");
+  $("#ait").onclick = async e => {
+    const say = prompt("说一句话试试：", "每年农历三月十二早上九点提醒妈妈生日");
+    if (!say) return;
+    e.target.disabled = true; e.target.textContent = "AI 正在理解…";
+    try { const j = await api("/api/admin/aitest", { say }); alert("模型：" + j.model + "\n\n" + JSON.stringify(j.draft, null, 1)); } catch (err) { fail(err); }
+    e.target.disabled = false; e.target.textContent = "试一句";
+  };
   app.querySelectorAll("[data-app]").forEach(el => (el.onclick = () => appSheet(A.apps.find(a => a.id === el.dataset.app))));
   const nfDirty = () => { const d = $("#nfa").value !== (A.notify.app || $("#nfa").value) || $("#nfu").value.trim() !== (A.notify.user || ""); $("#nfs").disabled = !d; $("#nfs").textContent = d ? "保存" : "已保存"; };
   $("#nfa").onchange = nfDirty; $("#nfu").oninput = nfDirty;
