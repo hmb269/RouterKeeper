@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.6";
+const VERSION = "5.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1195,8 +1195,12 @@ const CNUM = t => {
   if (m) return (m[1] ? CN[m[1]] : 1) * 10 + (m[2] ? CN[m[2]] : 0);
   return t.length === 1 && t in CN ? CN[t] : NaN;
 };
+// 「明天的三月十八号」一般是语音把「明年」听成了「明天」：后面跟着几月的，今天/明天/后天 当成 今年/明年/后年
+function normDay(s) {
+  return String(s).replace(/(今天|明天|后天)的?(?=\s*[0-9一二两三四五六七八九十]+\s*月)/g, m => ({ 今天: "今年", 明天: "明年", 后天: "后年" })[m.replace("的", "")]);
+}
 function oneOffDates(s) {
-  s = String(s).replace(/\s/g, "");
+  s = normDay(String(s).replace(/\s/g, ""));
   const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
   const today = localParts(Date.now()), ymdAdd = k => localParts(Date.now() + k * 864e5).ymd;
   const p2 = n => String(n).padStart(2, "0");
@@ -1221,11 +1225,13 @@ function oneOffDates(s) {
     for (let dd = +x[2]; dd <= +x[3]; dd++) { const t = `${today.y}-${p2(mo)}-${p2(dd)}`; dates.add(t < today.ymd ? `${today.y + 1}${t.slice(4)}` : t); }
     used.push(x[0]);
   }
-  for (const x of s3.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?![到至-])/g)) {
+  for (const x of s3.matchAll(/(?:(今年|明年|后年)的?)?(?:(\d{1,2})月)?(\d{1,2})[号日](?![到至-])/g)) {
     if (used.some(u2 => u2.includes(x[0]))) continue;
-    let y = today.y, mo = x[1] ? +x[1] : today.m;
-    let t = `${y}-${p2(mo)}-${p2(+x[2])}`;
-    if (t < today.ymd) { if (x[1]) y++; else { mo++; if (mo > 12) { mo = 1; y++; } } t = `${y}-${p2(mo)}-${p2(+x[2])}`; }
+    const yo = x[1] ? { 今年: 0, 明年: 1, 后年: 2 }[x[1]] : null;
+    let y = today.y + (yo || 0), mo = x[2] ? +x[2] : today.m;
+    if (+x[3] < 1 || +x[3] > 31 || mo < 1 || mo > 12) return null;
+    let t = `${y}-${p2(mo)}-${p2(+x[3])}`;
+    if (yo === null && t < today.ymd) { if (x[2]) y++; else { mo++; if (mo > 12) { mo = 1; y++; } } t = `${y}-${p2(mo)}-${p2(+x[3])}`; }
     dates.add(t); used.push(x[0]);
   }
   const out = [...dates].filter(x => x >= today.ymd).sort();
@@ -1245,6 +1251,7 @@ function quickParse(say, u) {
   };
   let s = String(say).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/[\s，。！？,.!?]+/g, " ").trim();
   // 「明早/明晚/今晚」拆成日子 + 早晚
+  s = normDay(s);
   s = s.replace(/明早/g, "明天早上").replace(/明晚/g, "明天晚上").replace(/今早/g, "今天早上").replace(/今晚/g, "今天晚上");
   // 带条件、间隔、节假日、提前之类的复杂说法交给 AI
   const rel = /([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)\s*(?:以后|之后|后)|过\s*([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)/g;
@@ -1306,7 +1313,7 @@ function quickParse(say, u) {
     .replace(/^(给我|帮我|替我)?(定|设置|设|订|弄|加|建|调|搞|整|来|安排|添|记)(一)?(个|条|下)(的)?/, "")
     .replace(/^(给我|帮我|替我)$/, "")
     .replace(/的?(闹钟|提醒|闹铃)$/, "")).join(" ").replace(/\s+/g, " ").trim();
-  rest = rest.replace(/^(我要|我|要|去|在)/, "").trim();
+  rest = rest.replace(/^(我要|我|要|在|去(?!趟|一趟))/, "").trim();
   rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
   // 只说了时间没说做什么（比如「给我调一个明天九点钟的提醒」）：就当闹钟
   if (!rest) { d.name = "闹钟"; d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒"; return d; }
@@ -1317,6 +1324,7 @@ function quickParse(say, u) {
 }
 
 async function aiParse(env, cfg, say, u) {
+  say = normDay(say);
   const q = quickParse(say, u);
   if (q) { aiLast = "快速识别（不用 AI）"; return { draft: q, model: "快速识别" }; }
   if (!env.AI && !cfg.zhipuKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱的 API Key");
