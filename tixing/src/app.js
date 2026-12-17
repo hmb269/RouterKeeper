@@ -259,34 +259,51 @@ function micUI(on, busy) {
   if (say) say.placeholder = on ? "正在听…说完点 ■（最多 30 秒）" : busy ? "正在听写…" : "点 🎤 直接说，或者打字，比如：每年农历三月十二早上九点提醒妈妈生日";
 }
 function startRec() {
+  if (REC && REC.mr && REC.mr.state === "inactive") REC = null;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SR && !NOSR) return startSR(SR);
   return startMR();
 }
+let LASTSR = null;
 function startSR(SR) {
+  if (LASTSR) { try { LASTSR.abort(); } catch {} LASTSR = null; }
   const say = $("#say"), r = new SR();
-  let fin = "", got = false, fellBack = false;
+  LASTSR = r;
+  let fin = "", got = false, fellBack = false, started = false, done = false;
   r.lang = "zh-CN"; r.interimResults = true; r.continuous = true;
+  r.onstart = r.onaudiostart = r.onsoundstart = () => { started = true; };
   r.onresult = e => {
     let mid = "";
     for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else mid += t; }
-    got = true;
+    got = true; started = true;
     if (say) say.value = (fin + mid).trim();
   };
   r.onerror = e => {
-    if (e.error === "not-allowed") { toast("没有麦克风或语音识别权限：到 设置 → Safari（或这个 App）里允许麦克风和语音识别", true); return; }
+    if (e.error === "not-allowed") { done = true; cleanup(); toast("没有麦克风或语音识别权限：到 设置 → Safari（或这个 App）里允许麦克风和语音识别", true); return; }
     if (!got && ["network", "service-not-allowed", "audio-capture", "language-not-supported"].includes(e.error)) { NOSR = true; fellBack = true; }
   };
-  r.onend = () => {
-    if (REC && REC.sr === r) { clearTimeout(REC.timer); REC = null; }
+  const cleanup = () => {
+    if (REC && REC.sr === r) { clearTimeout(REC.timer); clearTimeout(REC.watch); clearTimeout(REC.kill); REC = null; }
+    if (LASTSR === r) LASTSR = null;
     micUI(false);
+  };
+  const finish = () => {
+    if (done) return;
+    done = true;
+    cleanup();
     if (fellBack) return startMR();
     const v = say ? say.value.trim() : "";
-    if (v) runAI(true); else if (got === false) toast("没听到声音，再点 🎤 说一次", true);
+    if (v) runAI(true); else toast("没听到声音，再点 🎤 说一次", true);
   };
-  try { r.start(); } catch { NOSR = true; return startMR(); }
+  r.onend = finish;
+  try { r.start(); } catch { NOSR = true; LASTSR = null; return startMR(); }
   if (say) say.value = "";
-  REC = { sr: r, timer: setTimeout(stopRec, 30000) };
+  REC = {
+    sr: r, finish,
+    timer: setTimeout(stopRec, 30000),
+    // iPhone 有时第二次点没反应：3 秒还没开始就换成录音上传
+    watch: setTimeout(() => { if (!started && !got && !done) { NOSR = true; fellBack = true; try { r.abort(); } catch {} finish(); } }, 3000),
+  };
   micUI(true);
 }
 async function startMR() {
@@ -307,7 +324,13 @@ function stopRec() {
   if (!REC) return;
   clearTimeout(REC.timer);
   const r = REC;
-  if (r.sr) { try { r.sr.stop(); } catch {} return; }
+  if (r.sr) {
+    try { r.sr.stop(); } catch {}
+    // 有的手机停了也不回调：1.5 秒后自己收尾
+    clearTimeout(r.kill);
+    r.kill = setTimeout(() => { try { r.sr.abort(); } catch {} r.finish(); }, 1500);
+    return;
+  }
   REC = null;
   if (r.mr.state !== "inactive") r.mr.stop();
   micUI(false, true);

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.0";
+const VERSION = "3.1";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -697,7 +697,7 @@ JSON 字段：
 - text：到点推送的内容，一句亲切的提醒，可以直接用用户的话润色；不要写时间。
 - times：时间数组，24 小时制 "HH:MM"。可以有多个。只说早上没说几点用 "08:00"，中午 "12:00"，下午 "15:00"，晚上 "20:00"。
 - mode：下面之一
-  "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，1=周一…7=周日）；
+  "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，必须是数字数组，1=周一…7=周日，比如每周三 → [3]，每周一三五 → [1,3,5]）；
   "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日）；
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
 - pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
@@ -708,6 +708,7 @@ JSON 字段：
 
 规则：生日、忌日、节日这种每年都有的，用 yearly；说「农历」「阴历」就用 lunar。「明天」「下周三」「25号到27号」这种具体日子用 dates。
 例子：
+「每周三早上9点提醒我看NBA」→ {"name":"看NBA","text":"今天有NBA，记得看","times":["09:00"],"mode":"weekly","days":[3],"to":[]}
 「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
 「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
 「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"kind":"bday","who":"妈妈","name":"妈妈生日","text":"{倒数}是{谁}{几岁}生日 🎂","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
@@ -751,7 +752,7 @@ async function aiParse(env, cfg, say, u) {
   const sys = aiPrompt(u);
   let lastErr;
   if (cfg.zhipuKey) {
-    try { const { o, model } = await zhipuCall(cfg, sys, say); aiLast = model; return { draft: aiDraft(o, u), model }; }
+    try { const { o, model } = await zhipuCall(cfg, sys, say); aiLast = model; return { draft: aiHints(aiDraft(o, u), say), model }; }
     catch (e) { lastErr = e; console.log("zhipu", errText(e)); }
   }
   if (env.AI) {
@@ -760,7 +761,7 @@ async function aiParse(env, cfg, say, u) {
       try {
         const o = await aiCall(env, model, sys, say);
         aiGood = model; aiLast = model;
-        return { draft: aiDraft(o, u), model };
+        return { draft: aiHints(aiDraft(o, u), say), model };
       } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
     }
   }
@@ -799,6 +800,24 @@ async function transcribe(env, cfg, b64) {
   const t = String(r?.text || "").trim();
   return { text: JUNK.test(t) ? "" : t, by: "Whisper" };
 }
+// AI 有时把「每周三」听成每天：按原话再核对一遍
+function aiHints(d, say) {
+  const s = String(say).replace(/\s/g, "");
+  const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
+  if (d.kind === "bday" || ["yearly", "dates"].includes(d.mode)) return d;
+  if (!/每天|天天|每日/.test(s) && /每|逢/.test(s)) {
+    const set = new Set();
+    const rg = s.match(/(?:周|星期|礼拜)([一二三四五六日天1-7])(?:到|至|-|~|—)(?:周|星期|礼拜)?([一二三四五六日天1-7])/);
+    if (rg) for (let i = W[rg[1]]; i <= W[rg[2]]; i++) set.add(i);
+    for (const m of s.matchAll(/(?:周|星期|礼拜)([一二三四五六日天1-7])/g)) set.add(W[m[1]]);
+    for (const m of s.matchAll(/(?:周|星期|礼拜)[一二三四五六日天1-7]((?:[、和跟及,，与]|还有)[一二三四五六日天])+/g)) for (const c of m[0].match(/[一二三四五六日天]/g)) set.add(W[c]);
+    if (set.size && set.size < 7) { d.mode = "weekly"; d.days = [...set].sort((a, b) => a - b); }
+  }
+  if (/工作日/.test(s) && d.mode === "daily") d.mode = "workday";
+  const mm = s.match(/每(?:个)?月(\d{1,2})(?:号|日)/);
+  if (mm && +mm[1] >= 1 && +mm[1] <= 31 && d.mode !== "monthly") { d.mode = "monthly"; d.mdays = [+mm[1]]; }
+  return d;
+}
 function aiDraft(o, u) {
   const hm = t => { const m = String(t).match(/(\d{1,2})[:：点](\d{0,2})/); if (!m) return null; const h = +m[1], mi = +(m[2] || 0); return h < 24 && mi < 60 ? `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : null; };
   const nums = (a, lo, hi) => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(n => n >= lo && n <= hi))].sort((x, y) => x - y);
@@ -806,7 +825,9 @@ function aiDraft(o, u) {
   d.times = [...new Set((Array.isArray(o.times) ? o.times : [o.times]).map(hm).filter(Boolean))].sort();
   if (!d.times.length) d.times = ["08:00"];
   d.mode = ["daily", "workday", "weekly", "monthly", "yearly", "dates"].includes(o.mode) ? o.mode : "daily";
-  d.days = nums(o.days, 1, 7); d.mdays = nums(o.mdays, 1, 31); d.dates = [];
+  const WD = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7 };
+  const dayNum = x => typeof x === "number" ? x : WD[String(x).replace(/周|星期|礼拜/g, "").trim()] || Number(x);
+  d.days = nums((Array.isArray(o.days) ? o.days : []).map(dayNum), 1, 7); d.mdays = nums(o.mdays, 1, 31); d.dates = [];
   if (d.mode === "weekly" && !d.days.length) d.mode = "daily";
   if (d.mode === "monthly" && !d.mdays.length) d.mode = "daily";
   if (d.mode === "yearly") {
