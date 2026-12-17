@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.8";
+const VERSION = "1.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -35,6 +35,10 @@ function dayMatch(r, p) {
     case "weekly": return (r.days || []).includes(p.dow);
     case "monthly": { const md = r.mdays || []; return md.includes(p.d) || (p.d === p.last && md.some(x => x > p.last)); }
     case "dates": return (r.dates || []).includes(p.ymd);
+    case "yearly": {
+      if (r.ycal === "lunar") { const L = lunarOf(p.y, p.m, p.d); return !!L && !L.leap && L.m === r.ym && (L.d === r.yd || (L.d === L.len && r.yd > L.len)); }
+      return p.m === r.ym && (p.d === r.yd || (p.d === p.last && r.yd > p.last));
+    }
   }
   return false;
 }
@@ -45,7 +49,8 @@ function renderText(s, p, hm) {
     .replace(/\{月日\}/g, `${p.m}月${p.d}日`)
     .replace(/\{星期\}/g, "星期" + W[p.dow - 1])
     .replace(/\{时间\}/g, hm || p.hm)
-    .replace(/\{日期\}/g, p.ymd);
+    .replace(/\{日期\}/g, p.ymd)
+    .replace(/\{农历\}/g, () => { const L = lunarOf(p.y, p.m, p.d); if (!L) return ""; const n = lunarName(L); return n.m + n.d; });
 }
 
 /* ---------- 路由 ---------- */
@@ -180,7 +185,9 @@ function cleanRem(r, u) {
   const t = v => String(v ?? "").trim();
   const times = [...new Set((r.times || []).map(t).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].sort().slice(0, MAX_TIMES);
   if (!times.length) throw new Error("至少要有一个时间");
-  const mode = ["daily", "workday", "weekly", "monthly", "dates"].includes(r.mode) ? r.mode : "daily";
+  const mode = ["daily", "workday", "weekly", "monthly", "dates", "yearly"].includes(r.mode) ? r.mode : "daily";
+  const ycal = r.ycal === "solar" ? "solar" : "lunar", ym = Number(r.ym), yd = Number(r.yd);
+  if (mode === "yearly" && !(ym >= 1 && ym <= 12 && yd >= 1 && yd <= (ycal === "lunar" ? 30 : 31))) throw new Error("选一下每年几月几号");
   const days = [...new Set((r.days || []).map(Number).filter(n => n >= 1 && n <= 7))].sort();
   const mdays = [...new Set((r.mdays || []).map(Number).filter(n => n >= 1 && n <= 31))].sort((a, b) => a - b);
   const dates = [...new Set((r.dates || []).map(t).filter(x => /^\d{4}-\d\d-\d\d$/.test(x)))].sort().slice(-MAX_DATES);
@@ -195,6 +202,7 @@ function cleanRem(r, u) {
     id: /^[a-z0-9]{6,16}$/.test(r.id || "") ? r.id : rid(10),
     name, text: body, times, mode,
     days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
+    ...(mode === "yearly" ? { ycal, ym, yd } : {}),
     to, on: r.on !== false, at: Date.now(),
   };
 }
@@ -650,7 +658,7 @@ function png(b64) {
   return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
 }
 function page(mode, code, title) {
-  const shared = [localParts, dayMatch, renderText].map(f => f.toString()).join("\n");
+  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, renderText, lunarOf, lunarName].map(f => f.toString()).join("\n");
   return html(PAGE_HTML
     .replace("__TITLE__", title)
     .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")
