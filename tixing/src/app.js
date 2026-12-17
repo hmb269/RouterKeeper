@@ -23,6 +23,7 @@ function lookOf(r, i) {
   return { e: "🔔", c: PAL[keys[i % keys.length]] };
 }
 let S = null, E = null, A = null, SEL = null;
+let CURTAB = "rem";   // 每次打开页面都先显示「提醒」，切到生日只在这次有效
 
 function toast(msg, bad) {
   const t = $("#toast");
@@ -226,7 +227,7 @@ function relNext(ms) {
 }
 function renderList() {
   const now = Date.now(), tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
-  const TAB = store("tx_tab") === "bday" ? "bday" : "rem";
+  const TAB = CURTAB;
   const all = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
   const rs = all.filter(x => (x.r.kind === "bday") === (TAB === "bday"));
   rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
@@ -277,7 +278,7 @@ function renderList() {
     syncSheet(ids);
   };
   if (SEL) app.querySelectorAll(".rw").forEach(rw => { if (SEL.has(rw.dataset.id)) rw.querySelector(".rem").classList.add("picked"); });
-  app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { store("tx_tab", b.dataset.tab); if (SEL) SEL = new Set(); renderList(); }));
+  app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { CURTAB = b.dataset.tab === "bday" ? "bday" : "rem"; if (SEL) SEL = new Set(); renderList(); }));
   if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); } window.__hl = null; }
   const say = $("#say");
   if (say) {
@@ -327,7 +328,7 @@ function renderList() {
 function aigoLabel(busy) {
   const b = $("#aigo"), say = $("#say");
   if (!b) return;
-  const tab = store("tx_tab") === "bday" ? "bday" : "rem";
+  const tab = CURTAB;
   const has = REC || (say && say.value.trim());
   b.disabled = !!busy;
   b.className = has || busy ? "go" : "plus";
@@ -353,7 +354,7 @@ async function runAI(heard) {
     const added = j.reminders.find(r => !before.has(r.id));
     store("tx_say", "");
     if (say) say.value = "";
-    store("tx_tab", d.kind === "bday" ? "bday" : "rem");
+    CURTAB = d.kind === "bday" ? "bday" : "rem";
     window.__hl = added && added.id;
     renderList();
     const what = added ? (added.kind === "bday" ? `${added.who}的生日 · ${bdayDate(added)}${added.pre ? " · 提前" + added.pre + "天" : ""}` : `${added.name || ""} · ${modeText(added)} ${added.times.join(" ")}`) : "";
@@ -372,7 +373,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && !RE
 function micUI(on, busy) {
   const m = $("#mic"), say = $("#say");
   if (m) { m.classList.toggle("on", !!on); m.textContent = busy ? "⏳" : on ? "■" : "🎤"; m.disabled = !!busy; }
-  if (say) say.placeholder = on ? (REC && REC.mr ? "🔴 正在录音 0 秒…" : "正在听…说完点加好") : busy ? "⏳ 正在转成文字…" : store("tx_tab") === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒";
+  if (say) say.placeholder = on ? (REC && REC.mr ? "🔴 正在录音 0 秒…" : "正在听…说完点加好") : busy ? "⏳ 正在转成文字…" : CURTAB === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒";
   aigoLabel(busy);
 }
 function startRec() {
