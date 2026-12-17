@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "2.6";
+const VERSION = "2.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -42,9 +42,27 @@ function dayMatch(r, p) {
   }
   return false;
 }
-function renderText(s, p, hm) {
+// 提前提醒：p 这天是不是要发；是的话返回 { k: 提前几天, q: 正日子那天 }
+function leadOf(r, p) {
+  const pre = ["monthly", "yearly", "dates"].includes(r.mode) ? Math.max(0, Math.min(30, r.pre | 0)) : 0;
+  const base = Date.UTC(p.y, p.m - 1, p.d) - 8 * 3600e3;
+  for (let k = 0; k <= pre; k++) {
+    const q = k ? localParts(base + k * 864e5) : p;
+    if (dayMatch(r, q)) return { k, q };
+  }
+  return null;
+}
+function renderText(s, p, hm, k, r) {
   const W = "一二三四五六日";
+  k = k | 0;
   return String(s || "")
+    .replace(/\{倒数\}/g, k === 0 ? "今天" : k === 1 ? "明天" : k === 2 ? "后天" : k + "天后")
+    .replace(/\{还有几天\}/g, String(k))
+    .replace(/\{几岁\}/g, () => {
+      if (!r || !r.byear) return "";
+      const L = r.mode === "yearly" && r.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null;
+      return ((L ? L.y : p.y) - r.byear) + "岁";
+    })
     .replace(/\{几号\}/g, String(p.d))
     .replace(/\{月日\}/g, `${p.m}月${p.d}日`)
     .replace(/\{星期\}/g, "星期" + W[p.dow - 1])
@@ -182,7 +200,9 @@ async function userApi(act, b, env, u, admin) {
     const at = Number(b.at) > 0 ? Number(b.at) : Date.now();
     const p = localParts(at);
     const name = String(b.name || "").slice(0, 60);
-    const body = renderText(String(b.text || "").slice(0, MAX_TEXT) || name, p) + "\n（这是试发的一条）";
+    const rr = b.r && typeof b.r === "object" ? b.r : {};
+    const L = (rr.mode && leadOf(rr, p)) || { k: 0, q: p };
+    const body = renderText(String(b.text || "").slice(0, MAX_TEXT) || name, L.q, p.hm, L.k, rr) + "\n（这是试发的一条）";
     const cfg = await getCfg(env);
     const res = await sendTo(env, cfg, u, to, name || "定时提醒", body);
     await appendLog(env, res.map(x => ({ t: Date.now(), uid: u.id, u: u.name, r: name || "试发", ...x, test: 1 })));
@@ -229,6 +249,8 @@ function cleanRem(r, u) {
     days: mode === "weekly" ? days : [], mdays: mode === "monthly" ? mdays : [], dates: mode === "dates" ? dates : [],
     ...(mode === "dates" && r.dcal === "lunar" ? { dcal: "lunar" } : {}),
     ...(mode === "yearly" ? { ycal, ym, yd } : {}),
+    ...(["monthly", "yearly", "dates"].includes(mode) && (r.pre | 0) > 0 ? { pre: Math.min(30, r.pre | 0) } : {}),
+    ...(Number(r.byear) >= 1900 && Number(r.byear) <= 2100 ? { byear: Number(r.byear) } : {}),
     to, on: r.on !== false, at: Date.now(),
   };
 }
@@ -423,13 +445,17 @@ async function runMinute(env, sched) {
   const jobs = [];
   for (const u of users) {
     const rs = await getJ(env, "r:" + u.id, []);
-    for (const r of rs) if (r.on !== false && (r.times || []).includes(p.hm) && dayMatch(r, p)) jobs.push({ u, r });
+    for (const r of rs) {
+      if (r.on === false || !(r.times || []).includes(p.hm)) continue;
+      const L = leadOf(r, p);
+      if (L) jobs.push({ u, r, L });
+    }
   }
   if (!jobs.length) return 0;
   const cfg = await getCfg(env);
   const logs = [], fails = [];
-  await Promise.all(jobs.map(async ({ u, r }) => {
-    const body = renderText(r.text || r.name, p) || r.name;
+  await Promise.all(jobs.map(async ({ u, r, L }) => {
+    const body = renderText(r.text || r.name, L.q, p.hm, L.k, r) || r.name;
     const res = await sendTo(env, cfg, u, r.to || [], r.name || "定时提醒", body);
     for (const x of res) {
       logs.push({ t: ms, uid: u.id, u: u.name, r: r.name || body.slice(0, 20), ...x });
@@ -669,12 +695,16 @@ JSON 字段：
   "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，1=周一…7=周日）；
   "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日）；
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
+- pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
+- age：如果用户说了是几岁生日（比如 60 岁），填这个数字。
+- text 里可以用这些占位符，发送时会自动换掉：{倒数} = 今天/明天/后天/3天后（离正日子还有几天）；{几岁} = 几岁（要填 age）；{农历} = 农历日期；{月日} = 正日子的几月几日。
 - to：推给谁，从这些名字里选（可多选，没提就给空数组）：${chs}
 
 规则：生日、忌日、节日这种每年都有的，用 yearly；说「农历」「阴历」就用 lunar。「明天」「下周三」「25号到27号」这种具体日子用 dates。
 例子：
 「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
 「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
+「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"name":"妈妈60岁生日","text":"{倒数}是妈妈{几岁}生日","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
 「每个月10号上午10点交电费」→ {"name":"交电费","text":"今天记得交电费","times":["10:00"],"mode":"monthly","mdays":[10],"to":[]}`;
 }
 function aiText(r) {
@@ -792,6 +822,14 @@ function aiDraft(o, u) {
     d.dates = [...new Set(d.dates)].sort();
     if (!d.dates.length) d.mode = "daily";
   }
+  if (["monthly", "yearly", "dates"].includes(d.mode) && Number(o.pre) > 0) d.pre = Math.min(30, Math.floor(Number(o.pre)));
+  if (Number(o.byear) >= 1900 && Number(o.byear) <= 2100) d.byear = Number(o.byear);
+  else if (Number(o.age) > 0 && Number(o.age) < 130 && d.mode === "yearly") {
+    for (let i = 0; i < 400; i++) {
+      const p = localParts(Date.now() + i * 864e5);
+      if (dayMatch(d, p)) { const L = d.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null; d.byear = (L ? L.y : p.y) - Number(o.age); break; }
+    }
+  }
   const names = Array.isArray(o.to) ? o.to.map(String) : [];
   d.to = (u.ch || []).filter(c => names.some(n => n && (c.name.includes(n) || n.includes(c.name)))).map(c => c.id);
   return d;
@@ -850,7 +888,7 @@ function png(b64) {
   return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
 }
 function page(mode, code, title) {
-  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, renderText, lunarOf, lunarName].map(f => f.toString()).join("\n");
+  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, leadOf, renderText, lunarOf, lunarName].map(f => f.toString()).join("\n");
   return html(PAGE_HTML
     .replace("__TITLE__", title)
     .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")

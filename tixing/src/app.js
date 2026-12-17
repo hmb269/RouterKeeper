@@ -4,7 +4,7 @@ const app = $("#app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const WK = "一二三四五六日";
 const DAY = 864e5;
-const TOKENS = [["几号", "{几号}"], ["几月几日", "{月日}"], ["星期几", "{星期}"], ["几点", "{时间}"], ["农历日期", "{农历}"]];
+const TOKENS = [["几号", "{几号}"], ["几月几日", "{月日}"], ["星期几", "{星期}"], ["几点", "{时间}"], ["农历日期", "{农历}"], ["还有几天", "{倒数}"], ["几岁", "{几岁}"]];
 const MODES = [["daily", "每天"], ["workday", "工作日"], ["weekly", "每周几"], ["monthly", "每月"], ["yearly", "每年"], ["dates", "指定日期"]];
 const LM = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
 const LD = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
@@ -50,7 +50,7 @@ function nextRun(r, from) {
   const times = [...r.times].sort();
   for (let i = 0; i < 800; i++) {
     const dm = base + i * DAY, p = localParts(dm);
-    if (!dayMatch(r, p)) continue;
+    if (!leadOf(r, p)) continue;
     for (const t of times) {
       const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
       if (ms > from) return ms;
@@ -83,6 +83,10 @@ function datesText(dates) {
   return out.join("、");
 }
 function modeText(r) {
+  const pre = ["monthly", "yearly", "dates"].includes(r.mode) && r.pre > 0 ? ` · 提前${r.pre}天` : "";
+  return modeText0(r) + pre;
+}
+function modeText0(r) {
   switch (r.mode) {
     case "daily": return "每天";
     case "workday": return "工作日（周一到周五）";
@@ -341,14 +345,29 @@ function openEdit(r, draft) {
   location.hash = "edit";
 }
 function preview() {
-  const nx = nextRun(E);
-  const p = localParts(nx || Date.now());
-  const body = renderText(E.text || E.name, p, nx ? p.hm : undefined);
-  const head = `${p.ymd} ${nx ? p.hm : localParts(Date.now()).hm}:00 星期${WK[p.dow - 1]}`;
-  const txt = body ? head + "\n" + body : "（还没写内容）";
-  let k = "收到的是";
-  if (nx) k = E.mode === "dates" ? `${p.d} 号那天收到的是` : `${relDay(nx).replace(/^(\d+月\d+日)/, (p.y !== localParts(Date.now()).y ? p.y + "年" : "") + "$1")} ${p.hm} 收到的是`;
-  return `<div class="k">${esc(k)}</div><div class="v">${esc(txt)}</div>`;
+  const rr = { ...E, pre: E.pre | 0 };
+  const out = [];
+  let from = Date.now();
+  for (let n = 0; n < Math.min(8, (rr.pre | 0) + 1) * Math.max(1, (E.times || []).length); n++) {
+    const nx = nextRun(rr, from);
+    if (!nx) break;
+    const p = localParts(nx), L = leadOf(rr, p) || { k: 0, q: p };
+    out.push({ nx, p, body: renderText(E.text || E.name, L.q, p.hm, L.k, rr) });
+    if (!(rr.pre > 0)) break;
+    from = nx;
+  }
+  if (!out.length) {
+    const p = localParts(Date.now());
+    const body = renderText(E.text || E.name, p, p.hm, 0, rr);
+    return `<div class="k">收到的是</div><div class="v">${esc(body || "（还没写内容）")}</div>`;
+  }
+  const head = x => `${x.p.ymd} ${x.p.hm}:00 星期${WK[x.p.dow - 1]}`;
+  if (out.length === 1) {
+    const x = out[0];
+    const k = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== localParts(Date.now()).y ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
+    return `<div class="k">${esc(k)}</div><div class="v">${esc(x.body ? head(x) + "\n" + x.body : "（还没写内容）")}</div>`;
+  }
+  return `<div class="k">接下来会收到（提前 ${rr.pre} 天开始）</div>` + out.map(x => `<div class="v pl"><b>${x.p.m}月${x.p.d}日 ${x.p.hm}</b>　${esc(x.body || "（还没写内容）")}</div>`).join("");
 }
 function lunarDatesText(dates) {
   const out = [];
@@ -397,6 +416,12 @@ function calHtml() {
     <div class="g">${g}</div></div>
     <div class="note ${E.dates.length ? "" : "gray"}">${E.dates.length ? `已选：${esc(datesText(E.dates))}${cnt ? ` · 一共发 ${cnt} 次` : " · 都过去了"}` : "点日期选择，可以选好几天，再点一下取消"}</div>`;
 }
+function preHtml() {
+  const opts = [0, 1, 2, 3, 4, 5, 6, 7, 10, 15, 30];
+  return `<div class="prerow"><span>提前提醒</span><select class="field" id="pre">${opts.map(n => `<option value="${n}" ${(E.pre | 0) === n ? "selected" : ""}>${n ? "提前 " + n + " 天开始，每天都发" : "不提前，当天发"}</option>`).join("")}</select></div>
+    ${E.mode === "yearly" ? `<div class="prerow"><span>出生年份</span><input class="field" id="byear" inputmode="numeric" maxlength="4" placeholder="算「几岁」用，可不填" value="${E.byear || ""}"></div>
+      <div class="note gray">${E.ycal === "lunar" ? "农历生日填农历的出生年。" : ""}内容里插入「几岁」「还有几天」，会自动变成「60岁」「3天后 / 后天 / 明天 / 今天」</div>` : `<div class="note gray">内容里插入「还有几天」，会自动变成「3天后 / 后天 / 明天 / 今天」</div>`}`;
+}
 function dayPart() {
   switch (E.mode) {
     case "weekly": return `<div class="chips">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button data-wd="${d}" class="${E.days.includes(d) ? "on" : ""}">${WK[d - 1]}</button>`).join("")}</div>`;
@@ -425,7 +450,7 @@ function renderEdit() {
       ${E.times.length < 12 ? `<button class="addt" id="addt">＋ 加时间</button>` : ""}</div></div>
     <div class="card"><div class="lbl">哪几天</div>
       <div class="seg">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
-      ${dayPart()}</div>
+      ${dayPart()}${["monthly", "yearly", "dates"].includes(E.mode) ? preHtml() : ""}</div>
     <div class="card"><div class="lbl">发什么</div>
       <textarea id="tx" class="field" maxlength="1500" placeholder="比如：记得吃降压药，饭后吃">${esc(E.text)}</textarea>
       <div class="ins"><span>插入：</span>${TOKENS.map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
@@ -481,6 +506,9 @@ function renderEdit() {
     if (E.ycal === "lunar" && L) { E.ym = L.m; E.yd = L.d; } else { E.ym = p.m; E.yd = p.d; }
     renderEdit();
   }));
+  const pre = $("#pre"), by = $("#byear");
+  if (pre) pre.onchange = () => { E.pre = +pre.value; $("#pv").innerHTML = preview(); };
+  if (by) by.oninput = () => { const v = +by.value; E.byear = v >= 1900 && v <= 2100 ? v : undefined; $("#pv").innerHTML = preview(); };
   const ym = $("#ym"), yd = $("#yd");
   if (ym) ym.onchange = () => { E.ym = +ym.value; $("#pv").innerHTML = preview(); };
   if (yd) yd.onchange = () => { E.yd = +yd.value; $("#pv").innerHTML = preview(); };
@@ -498,7 +526,8 @@ function renderEdit() {
   $("#test").onclick = async e => {
     const b = e.target; b.disabled = true; b.textContent = "发送中…";
     try {
-      const j = await api(UB + "/test", { name: E.name, text: E.text, to: E.to, at: nextRun(E) || 0 });
+      const { isNew, cal, lcal, sel, fromAi, ...rr } = E;
+      const j = await api(UB + "/test", { name: E.name, text: E.text, to: E.to, at: nextRun(E) || 0, r: rr });
       const bad = j.results.filter(x => !x.ok);
       toast(bad.length ? bad.map(x => `${x.ch}：${x.err}`).join("\n") : "发出去了，看看手机收到没有", bad.length > 0);
     } catch (e) { fail(e); }
