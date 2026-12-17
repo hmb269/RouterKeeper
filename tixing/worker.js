@@ -16,8 +16,10 @@ export default {
     }
   },
   async scheduled(ev, env, ctx) {
-    ctx.waitUntil(runMinute(env, ev.scheduledTime).catch(e => console.log("cron", errText(e))));
-    ctx.waitUntil(maybeCheck(env, ev.scheduledTime).catch(e => console.log("check", errText(e))));
+    ctx.waitUntil(Promise.all([
+      runMinute(env, ev.scheduledTime).catch(e => console.log("cron", errText(e))),
+      maybeCheck(env, ev.scheduledTime).catch(e => console.log("check", errText(e))),
+    ]));
   },
 };
 
