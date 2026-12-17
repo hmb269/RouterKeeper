@@ -465,11 +465,16 @@ function chSheet(u, ch) {
     bindAll();
     q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); bindAll(); };
     const val = id => (q("#" + id) ? q("#" + id).value : "");
-    q("#ok").onclick = () => act("ch", { uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), all: !!q("#f_all")?.checked, app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } }, "保存好了", close);
+    const payload = () => ({ uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), all: !!q("#f_all")?.checked, app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } });
+    q("#ok").onclick = () => act("ch", payload(), "保存好了", close);
     if (ch) {
       q("#tst").onclick = async e => {
         e.target.disabled = true;
-        try { const j = await api("/api/admin/chtest", { uid: u.id, id: ch.id }); toast(j.ok ? "发出去了，看看收到没有" : "没发出去：" + j.error, !j.ok); } catch (err) { fail(err); }
+        try {
+          await api("/api/admin/ch", payload());
+          const j = await api("/api/admin/chtest", { uid: u.id, id: ch.id });
+          toast(j.ok ? "已保存，测试消息发出去了，看看收到没有" : "已保存，但没发出去：" + j.error, !j.ok);
+        } catch (err) { fail(err); }
         e.target.disabled = false;
       };
       q("#dl").onclick = () => confirm(`删除「${ch.name}」？用到它的提醒会不再推给它。`) && act("delch", { uid: u.id, id: ch.id }, "已删除", close);

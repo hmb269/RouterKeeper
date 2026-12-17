@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "1.4";
+const VERSION = "1.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -470,7 +470,7 @@ async function sendWxApp(env, app, touser, content) {
   }
 }
 function wxErr(r) {
-  const m = { 60020: "企业微信限制了这个IP（可信IP），需要在应用里设置", 81013: "成员账号不对，或成员不在应用可见范围里", 301002: "成员不在应用可见范围里", 40056: "AgentId 不对", 40001: "Secret 不对", 40013: "企业ID 不对" };
+  const m = { 60020: "企业微信限制了这个IP（可信IP），需要在应用里设置", 81013: "没有能收的人：账号不对、不在应用可见范围里，或者可见范围是空的", 301002: "成员不在应用可见范围里", 40056: "AgentId 不对", 40001: "Secret 不对", 40013: "企业ID 不对" };
   return `${m[r.errcode] || "企业微信报错"}（${r.errcode} ${String(r.errmsg || "").split(",")[0]}）`;
 }
 
