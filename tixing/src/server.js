@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "3.9";
+const VERSION = "4.0";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -155,7 +155,8 @@ async function userApi(act, b, env, u, admin) {
   const key = "r:" + u.id;
   if (act === "") {
     const rs = await getJ(env, key, []);
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air });
+    const cfg = await getCfg(env);
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "" });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
@@ -195,15 +196,15 @@ async function userApi(act, b, env, u, admin) {
     return json({ ok: true, reminders: rs });
   }
   if (act === "ai") {
-    if (!aiOk(u.id)) return json({ error: "太快了，等几秒再试" }, 429);
     const say = String(b.say || "").trim().slice(0, 300);
+    if (!quickParse(say, u) && !aiOk(u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
     if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
     const cfg = await getCfg(env);
     const { draft, model } = await aiParse(env, cfg, say, u);
     return json({ ok: true, draft, model });
   }
   if (act === "voice") {
-    if (!testOk("v" + u.id)) return json({ error: "太快了，等几秒再试" }, 429);
+    if (!aiOk("v" + u.id, 2500)) return json({ error: "太快了，等两秒再说" }, 429);
     const audio = String(b.audio || "");
     if (audio.length < 1000) return json({ error: "没录到声音，再说一次" }, 400);
     if (audio.length > 3e6) return json({ error: "说得太长了，30 秒以内就好" }, 400);
@@ -231,9 +232,9 @@ async function userApi(act, b, env, u, admin) {
 }
 
 const aiSeen = new Map();
-function aiOk(id) {
+function aiOk(id, gap = 4000) {
   const now = Date.now(), last = aiSeen.get(id) || 0;
-  if (now - last < 4000) return false;
+  if (now - last < gap) return false;
   aiSeen.set(id, now);
   return true;
 }
@@ -847,6 +848,51 @@ async function zhipuCall(cfg, sys, say) {
   if (a < 0 || z <= a) throw new Error("智谱没给出能看懂的结果");
   return { o: JSON.parse(t.slice(a, z + 1)), model: "智谱 " + model };
 }
+// 一次性的日子：今天/明天/后天/5天后/过两周/下周二/25号/1月10日/25号到27号 → 公历日期
+const CNUM = t => {
+  const CN = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (/^\d+$/.test(t)) return +t;
+  const m = t.match(/^([一二两三四五六七八九]?)十([一二三四五六七八九]?)$/);
+  if (m) return (m[1] ? CN[m[1]] : 1) * 10 + (m[2] ? CN[m[2]] : 0);
+  return t.length === 1 && t in CN ? CN[t] : NaN;
+};
+function oneOffDates(s) {
+  s = String(s).replace(/\s/g, "");
+  const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+  const today = localParts(Date.now()), ymdAdd = k => localParts(Date.now() + k * 864e5).ymd;
+  const p2 = n => String(n).padStart(2, "0");
+  const dates = new Set(), used = [];
+  for (const x of s.matchAll(/([0-9一二两三四五六七八九十]+)(?:个)?(天|周|星期|礼拜)(?:以后|之后|后)|过([0-9一二两三四五六七八九十]+)(?:个)?(天|周|星期|礼拜)/g)) {
+    const n = CNUM(x[1] || x[3]), unit = x[2] || x[4];
+    if (!(n >= 0 && n <= 400)) return null;
+    dates.add(ymdAdd(unit === "天" ? n : n * 7)); used.push(x[0]);
+  }
+  const s2 = used.reduce((a, u) => a.split(u).join(" "), s);
+  for (const x of s2.matchAll(/大后天|后天|明天|今天/g)) { dates.add(ymdAdd({ 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[x[0]])); used.push(x[0]); }
+  for (const x of s2.matchAll(/(下下|下个?|这个?|本)?(?:周|星期|礼拜)([一二三四五六日天])/g)) {
+    const want = W[x[2]], base = x[1] && x[1].startsWith("下下") ? 14 : x[1] && x[1].startsWith("下") ? 7 : 0;
+    let k = (want - today.dow + 7) % 7; if (!x[1] && k === 0) k = 7;
+    if (x[1]) k = base + (want - today.dow);
+    if (k < 0) return null;
+    dates.add(ymdAdd(k)); used.push(x[0]);
+  }
+  const s3 = s2.replace(/[一二两三四五六七八九十]+(?=[号日月])/g, t => { const n = CNUM(t); return isNaN(n) ? t : String(n); });
+  for (const x of s3.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?:到|至|-)(\d{1,2})[号日]/g)) {
+    const mo = x[1] ? +x[1] : today.m;
+    for (let dd = +x[2]; dd <= +x[3]; dd++) { const t = `${today.y}-${p2(mo)}-${p2(dd)}`; dates.add(t < today.ymd ? `${today.y + 1}${t.slice(4)}` : t); }
+    used.push(x[0]);
+  }
+  for (const x of s3.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?![到至-])/g)) {
+    if (used.some(u2 => u2.includes(x[0]))) continue;
+    let y = today.y, mo = x[1] ? +x[1] : today.m;
+    let t = `${y}-${p2(mo)}-${p2(+x[2])}`;
+    if (t < today.ymd) { if (x[1]) y++; else { mo++; if (mo > 12) { mo = 1; y++; } } t = `${y}-${p2(mo)}-${p2(+x[2])}`; }
+    dates.add(t); used.push(x[0]);
+  }
+  const out = [...dates].filter(x => x >= today.ymd).sort();
+  return out.length ? { dates: out, used } : null;
+}
+
 // 常见说法直接用规则认，不用等 AI（零点几秒）。认不准就返回 null，交给 AI
 function quickParse(say, u) {
   const CN = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -860,7 +906,8 @@ function quickParse(say, u) {
   };
   let s = String(say).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/[\s，。！？,.!?]+/g, " ").trim();
   // 带条件、间隔、节假日、提前之类的复杂说法交给 AI
-  if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(s)) return null;
+  const rel = /([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)\s*(?:以后|之后|后)|过\s*([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)/g;
+  if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(s.replace(rel, ""))) return null;
   s = s.replace(/[一二两三四五六七八九十廿]+(?=[点时号日月]|个月)/g, t => { const n = cnNum(t); return isNaN(n) ? t : String(n); });
   const used = [];
   // 时间
@@ -893,27 +940,9 @@ function quickParse(say, u) {
   } else if ((m = s.match(/每(?:个)?月(\d{1,2}(?:[、和]\d{1,2})*)[号日]/))) {
     d.mode = "monthly"; d.mdays = [...new Set(m[1].split(/[、和]/).map(Number))].filter(n => n >= 1 && n <= 31).sort((a, b) => a - b); used.push(m[0]);
   } else {
-    const dates = new Set();
-    for (const x of s.matchAll(/大后天|后天|明天|今天/g)) { dates.add(ymdAdd({ 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[x[0]])); used.push(x[0]); }
-    for (const x of s.matchAll(/(下下|下个?|这个?|本)?(?:周|星期|礼拜)([一二三四五六日天])/g)) {
-      const want = W[x[2]], base = x[1] && x[1].startsWith("下下") ? 14 : x[1] && x[1].startsWith("下") ? 7 : 0;
-      let k = (want - today.dow + 7) % 7; if (!x[1] && k === 0) k = 7;
-      if (x[1]) k = base + (want - today.dow);
-      if (k < 0) return null;
-      dates.add(ymdAdd(k)); used.push(x[0]);
-    }
-    for (const x of s.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?:到|至|-)(\d{1,2})[号日]/g)) {
-      const mo = x[1] ? +x[1] : today.m;
-      for (let dd = +x[2]; dd <= +x[3]; dd++) { let y = today.y; const t = `${y}-${String(mo).padStart(2, "0")}-${String(dd).padStart(2, "0")}`; dates.add(t < today.ymd ? `${y + 1}${t.slice(4)}` : t); }
-      used.push(x[0]);
-    }
-    for (const x of s.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?![到至-])/g)) {
-      if (used.some(u2 => u2.includes(x[0]))) continue;
-      let y = today.y, mo = x[1] ? +x[1] : today.m;
-      let t = `${y}-${String(mo).padStart(2, "0")}-${String(+x[2]).padStart(2, "0")}`;
-      if (t < today.ymd) { if (x[1]) y++; else { mo++; if (mo > 12) { mo = 1; y++; } } t = `${y}-${String(mo).padStart(2, "0")}-${String(+x[2]).padStart(2, "0")}`; }
-      dates.add(t); used.push(x[0]);
-    }
+    const od = oneOffDates(s);
+    if (!od) return null;
+    const dates = new Set(od.dates); used.push(...od.used);
     if (!dates.size) return null;
     d.mode = "dates"; d.dates = [...dates].filter(x => x >= today.ymd).sort();
     if (!d.dates.length) return null;
@@ -993,6 +1022,11 @@ async function transcribe(env, cfg, b64) {
 function aiHints(d, say) {
   const s = String(say).replace(/\s/g, "");
   const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
+  // 「5天后」「明天」「下周二」这种只响一次的，AI 说成每天也改回指定日期
+  if (d.kind !== "bday" && d.mode !== "yearly" && d.dcal !== "lunar" && !/每|天天|逢|工作日|农历|阴历/.test(s)) {
+    const od = oneOffDates(s);
+    if (od) { d.mode = "dates"; d.dates = od.dates; return d; }
+  }
   if (d.kind === "bday" || ["yearly", "dates"].includes(d.mode)) return d;
   if (!/每天|天天|每日/.test(s) && /每|逢/.test(s)) {
     const set = new Set();

@@ -312,6 +312,9 @@ async function runAI(heard) {
 }
 /* ---------- 语音：iPhone 先用系统自带听写，不行再录音上传 ---------- */
 let REC = null, NOSR = false;
+const MIC = { stream: null, idle: 0 };
+function stopMic() { clearTimeout(MIC.idle); if (MIC.stream) { MIC.stream.getTracks().forEach(t => t.stop()); MIC.stream = null; } }
+document.addEventListener("visibilitychange", () => { if (document.hidden && !REC) stopMic(); });
 function micUI(on, busy) {
   const m = $("#mic"), say = $("#say");
   if (m) { m.classList.toggle("on", !!on); m.textContent = busy ? "⏳" : on ? "■" : "🎤"; m.disabled = !!busy; }
@@ -321,7 +324,8 @@ function micUI(on, busy) {
 function startRec() {
   if (REC && REC.mr && REC.mr.state === "inactive") REC = null;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR && !NOSR) return startSR(SR);
+  // 填了智谱：直接录音交给智谱听写（iPhone 自带听写在网页里经常只能用一次）
+  if (SR && !NOSR && S.asr !== "zhipu") return startSR(SR);
   return startMR();
 }
 let LASTSR = null;
@@ -368,13 +372,26 @@ function startSR(SR) {
 }
 async function startMR() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast("这个浏览器不能录音，可以点输入框，用键盘上的话筒说", true);
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { return toast("没有麦克风权限。点地址栏左边的「大小」或设置，允许这个网站用麦克风", true); }
-  const mr = new MediaRecorder(stream), chunks = [];
+  if (REC) return;
+  clearTimeout(MIC.idle);
+  let stream = MIC.stream && MIC.stream.getAudioTracks().some(t => t.readyState === "live") ? MIC.stream : null;
+  if (!stream) {
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch { return toast("没有麦克风权限。点地址栏左边的「大小」或设置，允许这个网站用麦克风", true); }
+    MIC.stream = stream;
+  }
+  let mr;
+  try { mr = new MediaRecorder(stream); }
+  catch { stopMic(); return toast("录音没开起来，再点一次 🎤", true); }
+  const chunks = [];
   mr.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
-  mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" })); };
-  mr.start();
+  mr.onstop = () => {
+    // 麦克风留 1 分钟，接着说下一句不用再等权限；1 分钟没用就关掉
+    MIC.idle = setTimeout(stopMic, 60000);
+    sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" }));
+  };
+  mr.onerror = () => { stopMic(); };
+  try { mr.start(); } catch { stopMic(); return toast("录音没开起来，再点一次 🎤", true); }
   REC = { mr, t0: Date.now(), timer: setTimeout(stopRec, 30000) };
   const say = $("#say");
   if (say) say.value = "";
