@@ -142,6 +142,11 @@ private struct AirSkin {
         return isDark ? t.color : t.onLight
     }
 
+    /// 数字本身的颜色：优/良/舒适保持白色，偏高、潮湿、偏冷、差这些跟标签一个颜色
+    func num(_ t: AirTone) -> Color {
+        t == .good || t == .normal ? fg : tone(t)
+    }
+
     @ViewBuilder var background: some View {
         switch bg.kind {
         case .system:
@@ -297,6 +302,7 @@ struct AirWidgetView: View {
             Spacer(minLength: 2)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(fmt(.co2, v)).font(.system(size: 46, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+                    .foregroundStyle(skin.num(lv.1))
                 Text("ppm").font(.system(size: 13, weight: .semibold)).opacity(skin.dim)
             }
             HStack(spacing: 5) {
@@ -325,6 +331,7 @@ struct AirWidgetView: View {
                     .rotationEffect(.degrees(-90))
                 VStack(spacing: 0) {
                     Text(fmt(.co2, v)).font(.system(size: 30, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+                        .foregroundStyle(skin.num(lv.1))
                     Text("CO₂ ppm").font(.system(size: 10, weight: .semibold)).opacity(skin.dim)
                     Text(lv.0).font(.system(size: 11, weight: .bold)).foregroundStyle(skin.tone(lv.1)).padding(.top, 1)
                 }
@@ -352,6 +359,7 @@ struct AirWidgetView: View {
             Spacer(minLength: 2)
             Text(fmt(m, v) + (m == .temp ? "°" : m == .hum ? "%" : ""))
                 .font(.system(size: 16, weight: .bold, design: .rounded)).lineLimit(1)
+                .foregroundStyle(skin.num(lv.1))
             Text(lv.0).font(.system(size: 10, weight: .bold))
                 .foregroundStyle(skin.tone(lv.1))
                 .padding(.horizontal, 5).padding(.vertical, 2)
@@ -382,6 +390,7 @@ struct AirWidgetView: View {
             HStack(alignment: .lastTextBaseline) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(fmt(.co2, n?.co2)).font(.system(size: 46, weight: .bold, design: .rounded))
+                        .foregroundStyle(skin.num(lv.1))
                     Text("ppm CO₂").font(.system(size: 13, weight: .semibold)).opacity(skin.dim)
                 }
                 Spacer()
@@ -412,6 +421,7 @@ struct AirWidgetView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(fmt(m, v) + (m == .temp ? "°" : m == .hum ? "%" : ""))
                     .font(.system(size: 21, weight: .bold, design: .rounded)).lineLimit(1)
+                    .foregroundStyle(skin.num(lv.1))
                 Text(lv.0).font(.system(size: 10, weight: .bold)).foregroundStyle(skin.tone(lv.1)).lineLimit(1)
             }
         }
@@ -517,7 +527,7 @@ struct AirListWidgetView: View {
                         Spacer()
                         Text(fmt(m, v) + (m == .temp ? "°" : m == .hum ? "%" : ""))
                             .font(.system(size: 16, weight: .bold, design: .rounded))
-                            .foregroundStyle(tone == .warn || tone == .bad ? skin.tone(tone) : skin.fg)
+                            .foregroundStyle(skin.num(tone))
                     }
                 }
             }
