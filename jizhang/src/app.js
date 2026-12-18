@@ -4,10 +4,10 @@ const app = $("#app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const DAY = 864e5, WK = "日一二三四五六";
 const PAL = {
-  吃喝: ["#FFF1E6", "#C25E14"], 买菜: ["#E5F6EE", "#1E7F50"], 交通: ["#E8EFFF", "#2F5BD3"], 购物: ["#FDE7F3", "#B0306E"],
-  日用: ["#E3F5F5", "#16797A"], 住房: ["#EFEAFF", "#6440C8"], 医疗: ["#FDECEC", "#C0392B"], 孩子: ["#FFF8DB", "#8A6A00"],
-  人情: ["#FFE9EC", "#B8354B"], 娱乐: ["#ECEBFF", "#4B47C2"], 话费网费: ["#E3F2FD", "#1565A8"], 其它: ["#EEF0F4", "#5B6080"],
-  工资: ["#E5F6EE", "#1E7F50"], 红包转账: ["#FFE9EC", "#B8354B"], 其它收入: ["#E5F6EE", "#1E7F50"],
+  吃喝: ["#FFF1E6", "#E0661B"], 买菜: ["#E7F6EC", "#1F9254"], 交通: ["#E8F0FF", "#2F66D6"], 购物: ["#FDE8F2", "#C2367A"],
+  日用: ["#E2F5F5", "#13858A"], 住房: ["#EFEAFF", "#6A45CF"], 医疗: ["#FDECEC", "#D23B3B"], 孩子: ["#FFF6D9", "#B07D00"],
+  人情: ["#FFE8EA", "#D0384E"], 娱乐: ["#ECEBFF", "#5049D6"], 话费网费: ["#E4F2FD", "#1F73C2"], 其它: ["#EEF0F4", "#5B6080"],
+  工资: ["#E7F6EC", "#1F9254"], 红包转账: ["#FFE8EA", "#D0384E"], 其它收入: ["#E7F6EC", "#1F9254"],
 };
 const PAL2 = [["#FFF1E6", "#C25E14"], ["#E8EFFF", "#2F5BD3"], ["#E5F6EE", "#1E7F50"], ["#FDE7F3", "#B0306E"], ["#EFEAFF", "#6440C8"], ["#FFF8DB", "#8A6A00"], ["#E3F5F5", "#16797A"]];
 function colOf(c) {
@@ -15,7 +15,66 @@ function colOf(c) {
   let h = 0; for (const ch of String(c)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return PAL2[h % PAL2.length];
 }
-const icHtml = c => { const [bg, fg] = colOf(c); return `<div class="ic" style="background:${bg};color:${fg}">${esc(String(c).slice(0, 1))}</div>`; };
+// 分类图标：线条画（主题 A、C）和表情（主题 B）。自己加的分类没有图标，就用第一个字
+const CICON = {
+  吃喝: '<path d="M3.5 11h17a8.5 8.5 0 0 1-17 0z"/><path d="M9 3.5l2.5 6M15.5 3l-1.5 6.5"/>',
+  买菜: '<path d="M4 9.5h16l-1.6 9.2a2 2 0 0 1-2 1.8H7.6a2 2 0 0 1-2-1.8z"/><path d="M8.5 9.5l3.5-5 3.5 5M10 14v3M14 14v3"/>',
+  交通: '<path d="M5 15.5V11l2-4.5h10l2 4.5v4.5"/><rect x="3" y="11" width="18" height="6" rx="2"/><circle cx="7.5" cy="17.5" r="1.6"/><circle cx="16.5" cy="17.5" r="1.6"/>',
+  购物: '<path d="M5 8h14l-1 12.5H6z"/><path d="M9 10V6.5a3 3 0 0 1 6 0V10"/>',
+  日用: '<path d="M12 3.5s6 6.4 6 10.6a6 6 0 0 1-12 0c0-4.2 6-10.6 6-10.6z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/>',
+  住房: '<path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
+  医疗: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/>',
+  孩子: '<circle cx="12" cy="12.5" r="7.5"/><path d="M9.2 14.6a3.4 3.4 0 0 0 5.6 0"/><path d="M9.5 11h.01M14.5 11h.01"/><path d="M12 5c0-1.2 1-2 2-1.5"/>',
+  人情: '<rect x="4" y="10" width="16" height="10" rx="1.5"/><path d="M3 10h18M12 10v10"/><path d="M12 10c-1.5-4-6-4.5-6-2s6 2 6 2zM12 10c1.5-4 6-4.5 6-2s-6 2-6 2z"/>',
+  娱乐: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M10 9.5v5l4.5-2.5z"/>',
+  话费网费: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+  其它: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
+  工资: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M3 11h18"/><path d="M16 15.5h2"/><path d="M6 7l9-3.5 1.5 3.5"/>',
+  红包转账: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M5 8.5c3 2 11 2 14 0"/><circle cx="12" cy="13" r="2.2"/>',
+  其它收入: '<circle cx="12" cy="12" r="8"/><path d="M12 8.5v7M8.5 12h7"/>',
+};
+const CEMOJI = { 吃喝: "🍜", 买菜: "🥬", 交通: "🚕", 购物: "🛍️", 日用: "🧻", 住房: "🏠", 医疗: "💊", 孩子: "🧸", 人情: "🧧", 娱乐: "🎬", 话费网费: "📱", 其它: "📦", 工资: "💰", 红包转账: "🧧", 其它收入: "🪙" };
+const THEMES = [["a", "清新", "#EEF0FA", "#5B5BD6"], ["b", "暖色手账", "#FBF5EC", "#E8743B"], ["c", "深色头部", "#3E3FB8", "#8E5BE0"]];
+const theme = () => ["a", "b", "c"].includes(S?.theme) ? S.theme : ["a", "b", "c"].includes(store("jz_theme")) ? store("jz_theme") : "a";
+function applyTheme(t) {
+  t = t || theme();
+  document.documentElement.dataset.theme = t;
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = { a: "#EEF0FA", b: "#FBF5EC", c: "#F3F4FA" }[t];
+}
+const svgOf = (path, color, size = 22, sw = 1.9) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+// 一个分类的小图标块：按主题换画法
+function icHtml(c, size = 40) {
+  const [bg, fg] = colOf(c), t = theme(), r = t === "a" ? Math.round(size / 3.1) : size / 2, isz = Math.round(size * 0.52);
+  const box = (b, inner) => `<div class="ic" style="width:${size}px;height:${size}px;border-radius:${r}px;background:${b};color:${fg}">${inner}</div>`;
+  if (t === "b") return box("var(--acc2)", CEMOJI[c] ? `<span style="font-size:${Math.round(size * 0.5)}px;line-height:1">${CEMOJI[c]}</span>` : esc(String(c).slice(0, 1)));
+  if (t === "c") return CICON[c] ? box(fg, svgOf(CICON[c], "#fff", isz, 2)) : box(fg, `<span style="color:#fff">${esc(String(c).slice(0, 1))}</span>`);
+  return CICON[c] ? box(bg, svgOf(CICON[c], fg, isz)) : box(bg, esc(String(c).slice(0, 1)));
+}
+// 圆环图
+function donutSvg(cats, size, sw, colors, track) {
+  const r = (size - sw) / 2, cx = size / 2, C = 2 * Math.PI * r, total = cats.reduce((a, x) => a + x[1], 0);
+  let off = 0, segs = "";
+  if (total) for (const [c, a] of cats) {
+    const L = a / total * C, gap = cats.length > 1 ? Math.min(3, L * 0.3) : 0;
+    segs += `<circle cx="${cx}" cy="${cx}" r="${r}" fill="none" stroke="${colors(c)}" stroke-width="${sw}" stroke-dasharray="${Math.max(0.1, L - gap)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 ${cx} ${cx})"/>`;
+    off += L;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${cx}" cy="${cx}" r="${r}" fill="none" stroke="${track}" stroke-width="${sw}"/>${segs}</svg>`;
+}
+// 前 5 类 + 剩下的合成「其它」
+function topCats(list, n = 5) {
+  const m = {}; for (const e of list) if (e.k === "out") m[e.c] = (m[e.c] || 0) + e.a;
+  const arr = Object.entries(m).sort((a, b) => b[1] - a[1]);
+  if (arr.length <= n + 1) return arr;
+  return [...arr.slice(0, n), ["其余", arr.slice(n).reduce((a, x) => a + x[1], 0)]];
+}
+const SVG_N = {
+  month: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  year: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  all: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/>',
+  set: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+};
 const SVG = {
   month: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   year: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
@@ -96,6 +155,8 @@ const busy = () => BUSY || REC || document.querySelector(".mask") || document.ac
 function go(view, opts = {}) { VIEW = view; V = opts; scrollTo(0, 0); render(); }
 function render() {
   if (!S) return;
+  applyTheme();
+  if (S.theme) store("jz_theme", S.theme);
   ({ home: renderHome, month: renderMonth, year: renderYear, all: renderAll, set: renderSet, import: renderImport, short: renderShort }[VIEW] || renderHome)();
 }
 
@@ -122,27 +183,37 @@ function flash(ids) {
   for (const id of ids) { const el = app.querySelector(`.it[data-id="${id}"]`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "nearest" }); } }
 }
 
-/* ---------- 首页 ---------- */
-function renderHome() {
+/* ---------- 首页：三种主题（设置里切换） ---------- */
+const NAV = [["month", "月报", SVG_N.month], ["year", "年报", SVG_N.year], ["all", "全部", SVG_N.all], ["set", "设置", SVG_N.set]];
+function homeData() {
   const now = localParts(Date.now()), list = S.list || [];
   const out = sum(list), inc = sum(list, "in"), b = S.budget;
-  const pct = b ? Math.min(100, Math.round(out / b * 100)) : 0;
   const daysLeft = new Date(Date.UTC(now.y, now.m, 0)).getUTCDate() - now.d + 1;
-  app.innerHTML = `
-    <div class="top"><div class="kicker">${now.m}月 · ${esc(S.name)}</div><div class="lock">🔒 只有你能看</div></div>
-    <div class="card" style="margin-top:12px">
-      <div class="s13">这个月花了</div>
-      <div class="big">¥${yuan(out)}</div>
-      ${b ? `<div class="barbg${out > b ? " over" : ""}"><div style="width:${pct}%"></div></div>
-        <div class="row s13" style="margin-top:8px"><span>预算 ¥${yuan(b)} · ${out > b ? `超了 ¥${yuan(out - b)}` : `还剩 ¥${yuan(b - out)}`}</span><span>${out <= b && daysLeft > 0 ? `每天可花 ¥${yuan(Math.floor((b - out) / daysLeft))}` : ""}</span></div>` : ""}
-      <div class="row s13" style="margin-top:${b ? 4 : 8}px"><span>${S.prevOut ? `上个月一共 ¥${yuan(S.prevOut)}` : `记了 ${list.length} 笔`}</span><span>${inc ? `收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
+  const today = list.filter(e => e.d === now.ymd && e.k === "out").reduce((a, e) => a + e.a, 0);
+  return { now, list, out, inc, b, daysLeft, today, cats: topCats(list) };
+}
+function budgetLine(d) {
+  if (!d.b) return d.list.length ? `记了 ${d.list.length} 笔` : "";
+  return d.out > d.b ? `超预算 ¥${yuan(d.out - d.b)}` : `预算还剩 ¥${yuan(d.b - d.out)}${d.daysLeft > 0 ? ` · 每天 ¥${yuan(Math.floor((d.b - d.out) / d.daysLeft / 100) * 100)}` : ""}`;
+}
+function listPart(d) {
+  return d.list.length ? listHtml(d.list, 60) + (d.list.length > 60 ? `<button class="btn out" id="more">看这个月全部 ${d.list.length} 笔</button>` : "")
+    : `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`;
+}
+const catCol = c => c === "其余" ? "#B8BCCF" : colOf(c)[1];
+const DARK = ["#FFD166", "#7EE0B5", "#8EC5FF", "#FF9EC4", "#C7B8FF", "rgba(255,255,255,.5)"];
+function homeA(d) {
+  const legend = d.cats.slice(0, 4).map(([c, a]) => `<div class="lg"><i style="background:${catCol(c)}"></i>${esc(c)}<span>${Math.round(a / d.out * 100)}%</span></div>`).join("");
+  return `
+    <div class="top"><div><div class="kicker">${d.now.m}月${d.now.d}日 · 周${WK[new Date(d.now.ymd + "T00:00:00Z").getUTCDay()]}</div><div class="hname">${esc(S.name)}的账本</div></div><div class="lock">🔒 只有你能看</div></div>
+    <div class="card sumA">
+      <div class="dn">${donutSvg(d.cats, 112, 13, catCol, "var(--bg)")}<div class="dnc"><small>${d.now.m} 月已花</small><b>¥${yuan(d.out)}</b></div></div>
+      <div class="sumR">${legend || '<div class="s13">还没有支出</div>'}
+        ${d.b ? `<div class="barbg${d.out > d.b ? " over" : ""}"><div style="width:${Math.min(100, Math.round(d.out / d.b * 100))}%"></div></div>` : ""}
+        <div class="s12">${budgetLine(d)}${d.inc ? ` · 收入 ¥${yuan(d.inc)}` : ""}</div></div>
     </div>
-    <div class="nav">
-      <button data-v="month">${SVG.month}月报</button><button data-v="year">${SVG.year}年报</button>
-      <button data-v="all">${SVG.all}全部</button><button data-v="set">${SVG.set}设置</button>
-    </div>
-    ${list.length ? listHtml(list, 60) + (list.length > 60 ? `<button class="btn out" id="more">看这个月全部 ${list.length} 笔</button>` : "")
-      : `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`}
+    <div class="nav">${NAV.map(([v, n, p]) => `<button data-v="${v}">${svgOf(p, "var(--acc)", 21, 1.8)}${n}</button>`).join("")}</div>
+    ${listPart(d)}
     <div class="dockfade"></div>
     <div class="dock">
       <button class="rb mic" id="mic" aria-label="说一句">${SVG.mic}</button>
@@ -150,23 +221,83 @@ function renderHome() {
       <button class="go" id="add">记一笔</button>
       ${S.shot ? `<button class="rb cam" id="cam" aria-label="截图识别">${SVG.cam}</button>` : ""}
     </div>`;
-  app.querySelectorAll(".nav [data-v]").forEach(x => x.onclick = () => go(x.dataset.v, x.dataset.v === "month" ? { ym: now.ym } : x.dataset.v === "year" ? { y: now.y } : {}));
-  const more = $("#more"); if (more) more.onclick = () => go("month", { ym: now.ym });
-  bindList(list, () => userLoad(true));
+}
+function homeB(d) {
+  // 这周每天花了多少（周一到周日）：这个月的从账单算，上个月的用服务器给的
+  const mon = Date.now() - (d.now.dow - 1) * DAY, wk = [];
+  for (let i = 0; i < 7; i++) {
+    const p = localParts(mon + i * DAY);
+    const a = p.ym === d.now.ym ? d.list.filter(e => e.d === p.ymd && e.k === "out").reduce((x, e) => x + e.a, 0) : ((S.week || []).find(w => w.d === p.ymd) || {}).out || 0;
+    wk.push({ n: "一二三四五六日"[i], a, today: p.ymd === d.now.ymd, future: p.ymd > d.now.ymd });
+  }
+  const mx = Math.max(1, ...wk.map(w => w.a));
+  const top = d.cats.filter(([c]) => c !== "其余").slice(0, 6);
+  return `
+    <div class="topB"><div><div class="kicker">${d.now.m} 月 · 已经花了</div><div class="bigB">¥${yuan(d.out)}${d.b ? `<span> / ${yuan(d.b)}</span>` : ""}</div></div><div class="lock">🔒 只有你能看</div></div>
+    ${d.b || d.inc ? `<div class="s13" style="margin:-6px 2px 10px">${d.b ? budgetLine(d) : ""}${d.inc ? `${d.b ? " · " : ""}收入 ¥${yuan(d.inc)}` : ""}</div>` : ""}
+    <div class="card"><div class="row s13"><span>这周每天</span><span>今天 <b style="color:var(--ink)">¥${yuan(d.today)}</b></span></div>
+      <div class="wk">${wk.map(w => `<div><div class="wb"><i style="height:${w.a ? Math.max(4, Math.round(w.a / mx * 56)) : 3}px;${w.today ? "background:var(--acc)" : w.a ? "" : "background:var(--line)"}"></i></div><span class="${w.today ? "on" : ""}">${w.n}</span></div>`).join("")}</div></div>
+    ${top.length ? `<div class="topcats">${top.map(([c, a]) => `<button data-c="${esc(c)}">${icHtml(c, 46)}<span>${esc(c)}</span><small>¥${yuan(a)}</small></button>`).join("")}</div>` : ""}
+    <div class="navB">${NAV.map(([v, n, p]) => `<button data-v="${v}">${svgOf(p, "var(--acc)", 17, 2)}${n}</button>`).join("")}</div>
+    ${listPart(d)}
+    <div class="dockfade"></div>
+    <div class="dockB">
+      <div class="pill"><input id="say" placeholder="说一句或打字：午饭 25" enterkeyhint="done" autocomplete="off" value="${esc(store("jz_say") || "")}">${S.shot ? `<button class="rb cam" id="cam" aria-label="截图识别">${SVG.cam}</button>` : ""}</div>
+      <button class="rb mic big" id="mic" aria-label="说一句">${SVG.mic}</button>
+    </div>`;
+}
+function homeC(d) {
+  const col = c => c === "其余" ? DARK[5] : DARK[d.cats.findIndex(x => x[0] === c) % 5];
+  return `
+    <div class="hdrC">
+      <div class="row" style="color:rgba(255,255,255,.8);font-size:14px"><span>${d.now.m} 月 · ${esc(S.name)}</span><span>🔒 只有你能看</span></div>
+      <div class="row" style="margin-top:12px;align-items:center">
+        <div><div style="font-size:13px;opacity:.75">这个月花了</div><div class="bigC">¥${yuan(d.out)}</div>
+          <div style="font-size:12px;opacity:.75">${S.prevOut ? `上个月 ¥${yuan(S.prevOut)}` : ""}${S.prevOut && (d.b || d.inc) ? " · " : ""}${d.b ? budgetLine(d) : d.inc ? `收入 ¥${yuan(d.inc)}` : ""}</div></div>
+        <div style="flex:none">${donutSvg(d.cats, 92, 12, col, "rgba(255,255,255,.15)")}</div></div>
+      ${d.cats.length ? `<div class="lgC">${d.cats.slice(0, 4).map(([c, a]) => `<div><i style="background:${col(c)}"></i>${esc(c)} ¥${yuan(a)}</div>`).join("")}</div>` : ""}
+      <div class="navC">${NAV.map(([v, n, p]) => `<button data-v="${v}"><b>${svgOf(p, "#fff", 21, 1.8)}</b>${n}</button>`).join("")}</div>
+    </div>
+    <div class="bodyC">${listPart(d)}</div>
+    <div class="dockfade"></div>
+    <div class="dock dockC">
+      <button class="rb mic" id="mic" aria-label="说一句">${SVG.mic}</button>
+      <input id="say" placeholder="说一句或打字" enterkeyhint="done" autocomplete="off" value="${esc(store("jz_say") || "")}">
+      ${S.shot ? `<button class="rb cam" id="cam" aria-label="截图识别">${SVG.cam}</button>` : ""}
+      <button class="go" id="add">记一笔</button>
+    </div>`;
+}
+function renderHome() {
+  const d = homeData(), t = theme();
+  applyTheme(t);
+  app.innerHTML = (t === "b" ? homeB : t === "c" ? homeC : homeA)(d);
+  app.querySelectorAll("[data-v]").forEach(x => x.onclick = () => go(x.dataset.v, x.dataset.v === "month" ? { ym: d.now.ym } : x.dataset.v === "year" ? { y: d.now.y } : {}));
+  app.querySelectorAll(".topcats [data-c]").forEach(x => x.onclick = () => go("month", { ym: d.now.ym, cat: x.dataset.c }));
+  const more = $("#more"); if (more) more.onclick = () => go("month", { ym: d.now.ym });
+  bindList(d.list, () => userLoad(true));
   const say = $("#say");
-  say.oninput = () => store("jz_say", say.value);
+  say.oninput = () => { store("jz_say", say.value); bigSync(); };
   say.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addSay(); } };
-  $("#add").onclick = () => addSay();
-  $("#mic").onclick = () => REC ? stopRec() : startMR();
+  const add = $("#add"); if (add) add.onclick = () => addSay();
+  // 主题 B 没有「记一笔」按钮：打了字，大圆按钮就变成「记」
+  $("#mic").onclick = () => REC ? stopRec() : ($("#mic").classList.contains("send") ? addSay() : startMR());
   const cam = $("#cam"); if (cam) cam.onclick = pickShot;
+  bigSync();
   if (window.__hl) { flash(window.__hl); window.__hl = null; }
+}
+function bigSync() {
+  const m = $("#mic.big"), say = $("#say");
+  if (!m || REC || BUSY) return;
+  const send = !!say.value.trim();
+  m.classList.toggle("send", send);
+  m.innerHTML = send ? "记" : SVG.mic;
 }
 async function addSay(fromVoice) {
   const say = $("#say"), v = say.value.trim();
   if (!v) return toast("先说一句或打字，比如：午饭 25", true);
   if (BUSY) return;
   BUSY = true;
-  const btn = $("#add"); btn.disabled = true; btn.textContent = "认…";
+  const btn = $("#add") || $("#mic.big"); if (btn) { btn.disabled = true; btn.textContent = "认…"; }
   try {
     const j = await api(UB + "/parse", { say: v, voice: !!fromVoice });
     const items = j.items.map(x => ({ ...x, id: rid() }));
@@ -176,6 +307,7 @@ async function addSay(fromVoice) {
   } catch (e) { fail(e); }
   BUSY = false;
   const b2 = $("#add"); if (b2) { b2.disabled = false; b2.textContent = "记一笔"; }
+  const b3 = $("#mic.big"); if (b3) { b3.disabled = false; b3.classList.remove("send"); bigSync(); }
 }
 async function saveItems(items, learn, single) {
   const j = await api(UB + "/save", { items, learn });
@@ -228,7 +360,7 @@ function editSheet(e0, after) {
     <div class="seg" style="margin-bottom:4px"><button data-k="out" class="${e.k === "out" ? "on" : ""}">支出</button><button data-k="in" class="${e.k === "in" ? "on" : ""}">收入</button></div>
     <div class="row2"><div><div class="lbl">花在什么上</div><input class="field" id="en" value="${esc(e.n)}"></div><div style="flex:0 0 120px"><div class="lbl">金额（元）</div><input class="field" id="ea" inputmode="decimal" value="${yuan(e.a).replace(/,/g, "")}"></div></div>
     <div class="lbl">分类${e0.q ? '（AI 拿不准，选一个，以后同样的就记住了）' : "（改了以后，同样的名字会自动记住）"}</div>
-    <div class="chips" id="ec">${catsOf(e.k).map(c => `<button class="${c === e.c ? "on" : ""}">${esc(c)}</button>`).join("")}</div>
+    <div class="chips cchips" id="ec">${catsOf(e.k).map(c => `<button data-c="${esc(c)}" class="${c === e.c ? "on" : ""}">${icHtml(c, 24)}${esc(c)}</button>`).join("")}</div>
     <div class="row2"><div><div class="lbl">日期</div><input class="field" id="ed" type="date" value="${e.d}"></div><div><div class="lbl">时间</div><input class="field" id="et" type="time" value="${e.t}"></div></div>
     <div class="lbl">备注</div><input class="field" id="em" value="${esc(e.m || "")}" placeholder="可以不填">
     <button class="btn pri" id="sv">保存</button><button class="btn del" id="dl">删除这笔</button>`;
@@ -238,7 +370,7 @@ function editSheet(e0, after) {
     const draw = () => {
       eb.innerHTML = body();
       eb.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { keep(); e.k = b.dataset.k; if (!catsOf(e.k).includes(e.c)) e.c = catsOf(e.k).slice(-1)[0]; draw(); });
-      eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { keep(); e.c = b.textContent; draw(); });
+      eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { keep(); e.c = b.dataset.c; draw(); });
       eb.querySelector("#sv").onclick = async ev => {
         keep();
         if (!(e.a > 0)) return toast("金额不对", true);
@@ -298,7 +430,7 @@ function stopMic() { if (MIC.stream) { MIC.stream.getTracks().forEach(t => t.sto
 document.addEventListener("visibilitychange", () => { if (document.hidden && REC) stopRec(true); });
 function micUI(on, busy) {
   const m = $("#mic"), say = $("#say");
-  if (m) { m.classList.toggle("on", !!on); m.innerHTML = busy ? "⏳" : on ? SVG.stop : SVG.mic; m.disabled = !!busy; }
+  if (m) { m.classList.toggle("on", !!on); m.classList.remove("send"); m.innerHTML = busy ? "⏳" : on ? SVG.stop : SVG.mic; m.disabled = !!busy; }
   if (say) say.placeholder = on ? "🔴 正在录音 0 秒…说完点 ■" : busy ? "⏳ 正在转成文字…" : "说一句或打字";
 }
 async function startMR() {
@@ -366,7 +498,7 @@ function catBars(cats, total, sel) {
   const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
   if (!arr.length) return '<div class="s13">还没有支出</div>';
   const max = arr[0][1];
-  return arr.map(([c, a]) => `<div class="cbar${sel === c ? " on" : ""}" data-c="${esc(c)}"><div class="row"><span>${esc(c)}</span><span>¥${yuan(a)} <span class="s12">${Math.round(a / total * 100)}%</span></span></div><div class="barbg"><div style="width:${Math.max(2, a / max * 100)}%;background:${colOf(c)[1]}"></div></div></div>`).join("");
+  return arr.map(([c, a]) => `<div class="cbar${sel === c ? " on" : ""}" data-c="${esc(c)}"><div class="row"><span style="display:flex;align-items:center;gap:8px">${icHtml(c, 26)}${esc(c)}</span><span>¥${yuan(a)} <span class="s12">${Math.round(a / total * 100)}%</span></span></div><div class="barbg"><div style="width:${Math.max(2, a / max * 100)}%;background:${colOf(c)[1]}"></div></div></div>`).join("");
 }
 function sumCats(list, k = "out") { const r = {}; for (const e of list) if (e.k === k) r[e.c] = (r[e.c] || 0) + e.a; return r; }
 async function renderMonth() {
@@ -500,9 +632,11 @@ async function exportCSV(f) {
 /* ---------- 设置：预算、分类、记住的改法 ---------- */
 function renderSet() {
   const outs = catsOf("out"), ins = catsOf("in"), rules = Object.entries(S.rules || {});
-  const grid = (arr, k) => `<div class="catgrid">${arr.map(c => { const [bg, fg] = colOf(c); return `<button data-c="${esc(c)}" data-k="${k}"><b style="background:${bg};color:${fg}">${esc(c.slice(0, 1))}</b>${esc(c)}</button>`; }).join("")}<button class="add" data-add="${k}"><b>＋</b>加一个</button></div>`;
+  const grid = (arr, k) => `<div class="catgrid">${arr.map(c => `<button data-c="${esc(c)}" data-k="${k}">${icHtml(c, 46)}${esc(c)}</button>`).join("")}<button class="add" data-add="${k}"><b>＋</b>加一个</button></div>`;
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
+    <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
+      <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["吃喝"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
     <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
@@ -520,6 +654,11 @@ function renderSet() {
   const saveSet = async (data, msg) => {
     try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg || "已保存"); renderSet(); } catch (e) { fail(e); }
   };
+  app.querySelectorAll("[data-th]").forEach(b => b.onclick = async () => {
+    const t = b.dataset.th; if (t === theme()) return;
+    S.theme = t; store("jz_theme", t); applyTheme(t); renderSet(); toast("换好了，回首页看看");
+    try { await api(UB + "/settings", { theme: t }); } catch (e) { fail(e); }
+  });
   $("#bds").onclick = () => saveSet({ budget: Math.round((parseFloat($("#bd").value) || 0) * 100) }, "预算已保存");
   app.querySelectorAll(".catgrid [data-c]").forEach(b => b.onclick = () => {
     const c = b.dataset.c, k = b.dataset.k;
@@ -1017,6 +1156,7 @@ function aiSheet() {
 }
 
 /* ---------- 启动 ---------- */
+if (MODE !== "admin") applyTheme(store("jz_theme") || "a");
 if (MODE === "admin") adminLoad();
 else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }
 /* ---------- 设置搬家：和另一个工具（定时提醒 / 记账本）互相导入导出 ---------- */

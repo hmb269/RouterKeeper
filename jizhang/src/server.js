@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.4";
+const VERSION = "1.5";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -445,9 +445,15 @@ async function userApi(act, b, env, u, url) {
   switch (act) {
     case "": {
       const list = await getMonth(env, u.id, now.ym);
-      const prev = sumList(await getMonth(env, u.id, prevYM(now.ym)));
+      const prevList = await getMonth(env, u.id, prevYM(now.ym)), prev = sumList(prevList);
       const mi = await getJ(env, "mi:" + u.id, {});
-      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      // 这周（周一到今天）落在上个月的那几天，每天花了多少
+      const week = [];
+      for (let i = now.dow - 1; i > 0; i--) {
+        const p = localParts(Date.now() - i * 864e5);
+        if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
+      }
+      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
@@ -559,9 +565,10 @@ async function userApi(act, b, env, u, url) {
         for (const [k, v] of Object.entries(b.rules).slice(0, 300)) { const kk = String(k).trim().slice(0, 20); if (kk && typeof v === "string") r[kk] = v.slice(0, 8); }
         set.rules = r;
       }
+      if (["a", "b", "c"].includes(b.theme)) set.theme = b.theme;
       if ("budget" in b) set.budget = Math.max(0, Math.min(MAX_AMT, Math.round(Number(b.budget) || 0)));
       await putJ(env, "set:" + u.id, set);
-      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget });
+      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, theme: set.theme || "a" });
     }
     case "import": {
       const rows = Array.isArray(b.rows) ? b.rows.slice(0, 5000) : [];
