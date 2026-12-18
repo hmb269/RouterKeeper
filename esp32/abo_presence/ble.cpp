@@ -110,6 +110,10 @@ class ScanCB : public NimBLEScanCallbacks {
     const NimBLEAddress& addr = adv->getAddress();
     uint8_t type = addr.getType();
     const uint8_t* a = addr.getVal();
+    if (adv->haveManufacturerData()) {                         // 香山体脂秤的广播
+      std::string md = adv->getManufacturerData();
+      if (md.size() >= 14) scaleOnAdv((const uint8_t*)md.data(), md.size());
+    }
     if (!cfg.mis.empty() && adv->haveServiceData()) {          // 米家门窗传感器的广播
       std::string sd = adv->getServiceData(NimBLEUUID((uint16_t)0xFE95));
       if (sd.size() >= 5) miOnAdv(a, (const uint8_t*)sd.data(), sd.size(), adv->getRSSI());

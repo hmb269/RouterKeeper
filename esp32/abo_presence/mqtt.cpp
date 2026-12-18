@@ -56,6 +56,16 @@ void mqttPublishAnyone() { pub(T("presence/anyone"), hkAnyone ? "1" : "0"); }
 
 void mqttPublishXiaoai() { pub(T("switch/xiaoai/state"), cfg.s.xiaoai ? "ON" : "OFF"); }
 
+// 每称一次发一条（不保留），路由管家以后可以用
+void mqttPublishScale(const ScaleRec& r) {
+  JsonDocument d;
+  d["id"] = r.id; d["kg"] = r.raw / 100.0; d["t"] = (long)r.t; d["owner"] = r.owner;
+  Person* o = findPerson(r.owner);
+  if (o) d["name"] = o->name;
+  String s; serializeJson(d, s);
+  pub(T("scale/weight"), s, false);
+}
+
 void mqttPublishDevices() {
   JsonDocument d;
   JsonArray a = d.to<JsonArray>();

@@ -647,6 +647,70 @@ static void hRestore() {
   reply(true, "已恢复 " + String(cfg.people.size()) + " 个成员、" + String(cfg.devices.size()) + " 台设备，重启中…", true);
 }
 
+
+// ---------- 体脂秤：手机来领体重 ----------
+static String personName(uint8_t id) { Person* p = findPerson(id); return p ? p->name : String(""); }
+
+static void hScale() {
+  if (!auth()) return;
+  uint32_t now = millis();
+  JsonDocument d;
+  d["now"] = sunReady() ? (long)time(nullptr) : 0;
+  uint32_t ago; float kg = scaleLiveKg(ago);
+  d["pkts"] = scalePktCount();
+  if (ago != 0xFFFFFFFF) { d["live"] = kg; d["liveAgo"] = ago / 1000; }
+  JsonArray pa = d["people"].to<JsonArray>();
+  for (auto& p : cfg.people) {
+    JsonObject o = pa.add<JsonObject>();
+    o["id"] = p.id; o["name"] = p.name; o["home"] = perRt[p.id].home;
+  }
+  JsonArray a = d["items"].to<JsonArray>();
+  for (auto& r : scaleRecs()) {
+    JsonObject o = a.add<JsonObject>();
+    o["id"] = r.id;
+    o["kg"] = r.raw / 100.0;
+    o["ago"] = (now - r.ms) / 1000;
+    o["t"] = (long)r.t;
+    o["owner"] = personName(r.owner);
+    JsonArray h = o["home"].to<JsonArray>();
+    for (uint8_t id : r.home) h.add(personName(id));
+    o["claimedBy"] = r.claimedBy;
+  }
+  String s; serializeJson(d, s);
+  server.send(200, "application/json", s);
+}
+
+// {"id":3,"who":"阿波"}：只有一个人在家时只能他领；两个人都在家谁先领算谁的
+static void hScaleClaim() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  ScaleRec* r = scaleFind(d["id"] | 0);
+  String who = d["who"] | ""; who.trim();
+  if (!r) { reply(false, "这次称重已经没有了"); return; }
+  if (who.length() == 0) { reply(false, "没说是谁"); return; }
+  if (r->claimedBy.length()) {
+    if (r->claimedBy == who) reply(true, "已经是你的了");
+    else reply(false, "已经被" + r->claimedBy + "领走了");
+    return;
+  }
+  String owner = personName(r->owner);
+  if (owner.length() && owner != who) { reply(false, "称的时候只有" + owner + "在家"); return; }
+  r->claimedBy = who;
+  Serial.printf("[体重] %.2f kg 归 %s\n", r->raw / 100.0, who.c_str());
+  reply(true);
+}
+
+// 领错了还回去：{"id":3,"who":"阿波"}
+static void hScaleRelease() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  ScaleRec* r = scaleFind(d["id"] | 0);
+  String who = d["who"] | "";
+  if (!r) { reply(false, "这次称重已经没有了"); return; }
+  if (r->claimedBy == who) { r->claimedBy = ""; r->owner = 0; }
+  reply(true);
+}
+
 static void hRestart()   { if (!auth()) return; reply(true, "重启中…"); scheduleReboot(800); }
 static void hUnpair()    { if (!auth()) return; reply(true, "已解除，请在家庭 App 里重新添加"); pendingCmd = 'U'; pendingAt = millis() + 500; }
 static void hWifiReset() { if (!auth()) return; reply(true, "已清除 Wi-Fi，请连热点 ABO-Setup 重新配网"); pendingCmd = 'X'; pendingAt = millis() + 800; }
@@ -705,6 +769,9 @@ void webBegin() {
   server.on("/api/unpair", HTTP_POST, hUnpair);
   server.on("/api/wifireset", HTTP_POST, hWifiReset);
   server.on("/api/update", HTTP_POST, hUpdateDone, hUpdateUpload);
+  server.on("/api/scale", HTTP_GET, hScale);
+  server.on("/api/scale/claim", HTTP_POST, hScaleClaim);
+  server.on("/api/scale/release", HTTP_POST, hScaleRelease);
   server.onNotFound([]() { server.send(404, "text/plain", "not found"); });
   server.begin();
   Serial.printf("[网页] http://%s/  或  http://abo-presence.local/\n", WiFi.localIP().toString().c_str());

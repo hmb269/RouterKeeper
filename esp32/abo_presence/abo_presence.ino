@@ -135,6 +135,7 @@ void loop() {
   presenceLoop();
   virtLoop();
   miLoop();
+  scaleLoop();
   ledLoop();
   netWatch();
 

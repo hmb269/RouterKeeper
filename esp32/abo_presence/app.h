@@ -3,8 +3,9 @@
 #pragma once
 #include <Arduino.h>
 #include <vector>
+#include <time.h>
 
-#define FW_VERSION      "1.6.4"
+#define FW_VERSION      "1.7.0"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -277,6 +278,24 @@ void mqttPublishSensor(uint8_t sid);
 void mqttPublishVirtual(uint8_t id);
 void mqttPublishPress(uint8_t id, uint8_t kind);
 void mqttPublishMi(uint8_t id);
+
+// scale.cpp（香山体脂秤）
+struct ScaleRec {
+  uint32_t id;
+  uint32_t ms;                 // 称的时候的 millis()
+  time_t   t;                  // 称的时间（没对时为 0）
+  uint16_t raw;                // 体重 ×100
+  uint8_t  owner = 0;          // 只有一个人在家时就是他，否则 0 = 等认领
+  std::vector<uint8_t> home;   // 称的时候在家的人
+  String   claimedBy;          // 谁领走了（手机上「阿波」报的名字），空 = 还没人领
+};
+void scaleOnAdv(const uint8_t* m, size_t n);
+void scaleLoop();
+uint32_t scalePktCount();
+const std::vector<ScaleRec>& scaleRecs();
+ScaleRec* scaleFind(uint32_t id);
+float scaleLiveKg(uint32_t& agoMs);
+void mqttPublishScale(const ScaleRec& r);
 
 // web.cpp
 void webBegin();
