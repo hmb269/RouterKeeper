@@ -394,16 +394,23 @@ function editSheet(e0, after) {
 }
 
 /* ---------- 截图 / 照片识别 ---------- */
-function pickShot() {
-  const inp = document.createElement("input");
-  inp.type = "file"; inp.accept = "image/*";
-  inp.onchange = () => inp.files[0] && sendShot(inp.files[0]);
+// 选文件：输入框放进页面里再点（iPhone 上不放进页面，第二次选图常常没反应），每次用完清空，同一张图也能再选
+function pickFile(accept, cb) {
+  let inp = document.getElementById("filepick");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.id = "filepick"; inp.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0"; document.body.appendChild(inp); }
+  inp.accept = accept;
+  inp.value = "";
+  inp.onchange = () => { const f = inp.files && inp.files[0]; inp.value = ""; if (f) cb(f); };
   inp.click();
+}
+function pickShot() {
+  if (BUSY) return toast("上一张还在认，稍等一下");
+  pickFile("image/*", sendShot);
 }
 async function shrink(file, max = 1280) {
   const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("这张图打不开，换一张试试（或者先截个屏再选截屏）")); i.src = url; });
     const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement("canvas");
     c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
@@ -412,15 +419,23 @@ async function shrink(file, max = 1280) {
   } finally { URL.revokeObjectURL(url); }
 }
 async function sendShot(file) {
-  if (BUSY) return;
+  if (BUSY) return toast("上一张还在认，稍等一下");
   BUSY = true;
-  toast("⏳ 正在看图…");
+  const cam = $("#cam"), t0 = Date.now();
+  if (cam) { cam.disabled = true; cam.innerHTML = "⏳"; }
+  // 看图要几秒到十几秒：一直显示，别让人以为没反应
+  const tip = () => { const t = $("#toast"); t.textContent = `⏳ 正在看图… ${Math.floor((Date.now() - t0) / 1000)} 秒`; t.className = "show"; clearTimeout(t._h); };
+  tip();
+  const tick = setInterval(tip, 1000);
   try {
     const image = await shrink(file);
     const j = await api(UB + "/shot", { image, mime: "image/jpeg" });
+    clearInterval(tick); $("#toast").className = "";
     confirmSheet(j.items.map(x => ({ ...x, id: rid() })), "从图里认出来的，对一下");
-  } catch (e) { fail(e); }
+  } catch (e) { clearInterval(tick); fail(e.message === "Failed to fetch" ? new Error("网络不通，稍后再试") : e); }
+  clearInterval(tick);
   BUSY = false;
+  const c2 = $("#cam"); if (c2) { c2.disabled = false; c2.innerHTML = SVG.cam; }
 }
 
 /* ---------- 语音：每次录音都重新开麦克风，录完马上关，交给服务器听写 ---------- */
@@ -728,10 +743,7 @@ function renderImport() {
   app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { V.src = b.dataset.s; renderImport(); });
   $("#pick").onclick = () => {
     if (V.busy) return;
-    const inp = document.createElement("input");
-    inp.type = "file"; inp.accept = ".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    inp.onchange = () => inp.files[0] && readBill(inp.files[0]);
-    inp.click();
+    pickFile(".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", readBill);
   };
   const doit = $("#doit");
   if (doit) doit.onclick = async () => {
