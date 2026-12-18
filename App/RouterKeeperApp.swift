@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 @main
 struct RouterKeeperApp: App {
@@ -29,6 +30,7 @@ struct RootView: View {
     @State private var tab = 0
     @State private var autoMsg: String?
     @State private var autoTried: String?
+    @State private var fwTried: String?
     @ObservedObject private var talk = TalkRequest.shared
     @Namespace private var tabSpace
 
@@ -66,6 +68,7 @@ struct RootView: View {
         }
         .task(id: api.connectGeneration) {
             await autoUpdateRouter()
+            await autoUpdateFirmware()
             if let m = await AutoBackup.shared.run(api: api), autoMsg == nil { autoMsg = m }
             if let m = await MigrateRunner.shared.autoRunIfDue(api: api) { autoMsg = m }
         }
@@ -98,6 +101,40 @@ struct RootView: View {
                                           forKey: "routerAutoUpdateErr")
                 if attempt == 0 { try? await Task.sleep(nanoseconds: 4_000_000_000) }
             }
+        }
+    }
+
+    /// ESP32「阿波在家」固件：App 里带的比板子上的新，就在家里 Wi-Fi 下自动刷上（不用自己去找升级页面）
+    private func autoUpdateFirmware() async {
+        guard api.isConnected, let bundled = BundledFirmware.version, fwTried != bundled,
+              let u = BundledFirmware.url, let data = try? Data(contentsOf: u),
+              let st = try? await api.get("presence.state", as: PresenceState.self, timeout: 15),
+              BundledFirmware.newer(bundled, than: st.v) else { return }
+        fwTried = bundled
+        let old = st.v
+        do {
+            let part = 900 * 1024
+            var off = 0
+            while off < data.count {
+                let chunk = data.subdata(in: off..<min(data.count, off + part))
+                _ = try await api.lan("presence.ota_chunk", ["offset": off, "data": chunk.base64EncodedString()], as: EmptyResp.self, timeout: 60)
+                off += chunk.count
+            }
+            let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            _ = try await api.lan("presence.ota_flash", ["sha256": sha], as: PresenceResp.self, timeout: 180)
+            autoMsg = "ESP32 正在自动升级固件 v\(old) → v\(bundled)，大约 1 分钟"
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if let n = try? await api.get("presence.state", as: PresenceState.self, timeout: 8), n.v == bundled {
+                    autoMsg = "ESP32 固件已自动升级：v\(old) → v\(bundled)"
+                    return
+                }
+            }
+        } catch {
+            // 不在家（内网连不上）就跳过，下次打开 App 再试
+            fwTried = nil
+            UserDefaults.standard.set("\(Date().formatted(date: .omitted, time: .shortened)) ESP32 固件自动升级没成功：\(error.localizedDescription)",
+                                      forKey: "firmwareAutoUpdateErr")
         }
     }
 

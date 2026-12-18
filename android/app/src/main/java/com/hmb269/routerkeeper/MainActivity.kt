@@ -102,7 +102,7 @@ fun App() {
 
     LaunchedEffect(Unit) { Toasts.flow.collect { snack.showSnackbar(it) } }
     // 一连上就看路由器端是不是旧版，旧就自动更新（要在家里 Wi-Fi 下；不在家就下次再试）
-    LaunchedEffect(gen) { if (gen > 0) autoUpdateRouter() }
+    LaunchedEffect(gen) { if (gen > 0) { autoUpdateRouter(); autoUpdateFirmware() } }
 
     BackHandler(enabled = stack.isNotEmpty()) { nav.pop() }
 
@@ -169,6 +169,40 @@ private val tabs: List<Pair<String, ImageVector>> = listOf(
 )
 
 private var autoTried: String? = null
+private var fwTried: String? = null
+
+/** ESP32「阿波在家」固件：App 里带的比板子上的新，就在家里 Wi-Fi 下自动刷上 */
+private suspend fun autoUpdateFirmware() {
+    val bundled = BundledFirmware.version ?: return
+    val data = BundledFirmware.bytes ?: return
+    if (fwTried == bundled) return
+    val st = runCatching { Esp.from(Router.get("presence.state", timeoutMs = 15_000)) }.getOrNull() ?: return
+    if (!BundledRouter.newer(bundled, st.v)) return
+    fwTried = bundled
+    val old = st.v
+    try {
+        val part = 900 * 1024
+        var off = 0
+        while (off < data.size) {
+            val end = minOf(data.size, off + part)
+            val chunk = android.util.Base64.encodeToString(data.copyOfRange(off, end), android.util.Base64.NO_WRAP)
+            Router.lan("presence.ota_chunk", jsonOf("offset" to off, "data" to chunk), timeoutMs = 60_000)
+            off = end
+        }
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        Router.lan("presence.ota_flash", jsonOf("sha256" to sha), timeoutMs = 180_000)
+        Toasts.show("ESP32 正在自动升级固件 v$old → v$bundled，大约 1 分钟")
+        for (i in 0 until 30) {
+            kotlinx.coroutines.delay(3000)
+            val n = runCatching { Esp.from(Router.get("presence.state", timeoutMs = 8_000)) }.getOrNull()
+            if (n != null && n.v == bundled) { Toasts.show("ESP32 固件已自动升级：v$old → v$bundled"); return }
+        }
+    } catch (e: Exception) {
+        // 不在家（内网连不上）就跳过，下次打开 App 再试
+        fwTried = null
+        Router.pref().edit().putString("firmwareAutoUpdateErr", "ESP32 固件自动升级没成功：${e.message}").apply()
+    }
+}
 
 private suspend fun autoUpdateRouter() {
     val bundled = BundledRouter.version ?: return
