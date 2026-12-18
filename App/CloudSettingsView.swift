@@ -13,7 +13,7 @@ struct CloudSettingsView: View {
     @State private var fallback = ""
     @State private var offlineEnabled = false
     @State private var offlineChannels: [String] = []
-    @State private var offlineAfter = 15
+    @State private var offlineAfter = 70
 
     @State private var busy = false
     @State private var message: String?
@@ -65,7 +65,7 @@ struct CloudSettingsView: View {
             Section {
                 Toggle("路由器离线时提醒我", isOn: $offlineEnabled)
                 if offlineEnabled {
-                    Stepper("超过 \(offlineAfter) 分钟没心跳算离线", value: $offlineAfter, in: 10...240, step: 5)
+                    Stepper("超过 \(offlineAfter) 分钟没心跳算离线", value: $offlineAfter, in: 70...360, step: 10)
                     ForEach(channels) { c in
                         Button {
                             if offlineChannels.contains(c.id) {
@@ -87,7 +87,7 @@ struct CloudSettingsView: View {
             } header: {
                 Text("离线告警")
             } footer: {
-                Text("路由器每 5 分钟向云端报一次平安。恢复在线后也会通知一声。")
+                Text("路由器每小时向云端报一次平安（Cloudflare 免费版每天只能写 1000 次，报得太勤不够用），所以最快 70 分钟才算离线。恢复在线后也会通知一声。路由器没按时发的消息照样会按「补发延迟」补发，不受这个影响。")
             }
 
             Section {
@@ -185,7 +185,7 @@ struct CloudSettingsView: View {
         fallback = c.fallback
         offlineEnabled = c.offlineEnabled
         offlineChannels = c.offlineChannels
-        offlineAfter = c.offlineAfter
+        offlineAfter = min(max(c.offlineAfter, 70), 360)
     }
 
     private func load() async {

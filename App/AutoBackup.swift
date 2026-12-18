@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CryptoKit
+import Security
 
 /// 全部备份的内容：App 的连接设置 + 主题，加上路由器 backup.export 的结果
 enum FullBackup {
@@ -128,10 +129,10 @@ enum BackupStore {
         throw APIError.msg("这不是路由管家的备份文件")
     }
 
-    /// 传一份到云端 Worker（只在家里 Wi-Fi 下能拿到 Worker 地址和密钥）
+    /// 传一份到云端 Worker（在家里 Wi-Fi 下向路由器要 Worker 地址和密钥，要不到就用上次记住的）
     @MainActor
     static func upload(_ data: Data, name: String, api: RouterAPI, info: [String: String], progress: ((Int, Int) -> Void)? = nil) async throws {
-        let cred = try await api.lan("migrate.cloud_cred", as: MigCred.self)
+        let cred = try await CloudCred.get(api: api)
         let part = 20 * 1024 * 1024
         let parts = max(1, (data.count + part - 1) / part)
         for i in 0..<parts {
@@ -152,6 +153,84 @@ enum BackupStore {
         req.httpBody = try JSONSerialization.data(withJSONObject: ["parts": parts, "size": data.count, "sha256": sha, "info": info])
         let (d, r) = try await URLSession.shared.data(for: req)
         try MigrateRunner.checkCloud(d, r)
+    }
+
+    /// 把云端的一份下载到手机的备份文件夹。返回文件和「手机上本来就有」
+    @MainActor
+    static func download(_ b: CloudBlob, api: RouterAPI, progress: ((Int, Int) -> Void)? = nil) async throws -> (URL, Bool) {
+        let isMig = b.name.hasPrefix("rk-")
+        let stamp = b.name.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? b.name
+        let dst = folder.appendingPathComponent((isMig ? migPrefix : setPrefix) + stamp + "." + ext)
+        if FileManager.default.fileExists(atPath: dst.path) { return (dst, true) }
+        let cred = try await CloudCred.get(api: api)
+        let parts = max(1, b.parts)
+        var buf = Data()
+        for i in 0..<parts {
+            progress?(i, parts)
+            var req = URLRequest(url: URL(string: "\(cred.url)/blob/\(b.name)/\(i)")!, timeoutInterval: 180)
+            req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
+            let (d, r) = try await URLSession.shared.data(for: req)
+            let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+            if code != 200 {
+                if code != 405, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let m = o["msg"] as? String {
+                    throw APIError.msg("下载失败：\(m)")
+                }
+                try MigrateRunner.checkCloud(d, r)
+                throw APIError.msg("下载失败：HTTP \(code)")
+            }
+            buf.append(d)
+        }
+        if let want = b.sha256, !want.isEmpty {
+            let got = SHA256.hash(data: buf).map { String(format: "%02x", $0) }.joined()
+            guard got == want else { throw APIError.msg("下载的文件校验不对，再试一次") }
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try buf.write(to: dst, options: .atomic)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        if let d = f.date(from: stamp) { try? FileManager.default.setAttributes([.modificationDate: d], ofItemAtPath: dst.path) }
+        return (dst, false)
+    }
+}
+
+/// 云端 Worker 的地址和密钥：平时向路由器要（只给家里内网），要到就记在这台手机的钥匙串里；
+/// 不在家、路由器坏了、换了手机时用记住的，或者手动填。
+enum CloudCred {
+    private static let service = "com.hmb269.routerkeeper.cloudcred"
+
+    static func save(_ c: MigCred) {
+        guard let d = try? JSONEncoder().encode(c) else { return }
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: service,
+                                   kSecAttrAccount as String: "worker"]
+        SecItemDelete(base as CFDictionary)
+        var q = base
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        q[kSecValueData as String] = d
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func load() -> MigCred? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: "worker",
+                                kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return try? JSONDecoder().decode(MigCred.self, from: d)
+    }
+
+    @MainActor
+    static func get(api: RouterAPI) async throws -> MigCred {
+        do {
+            let c = try await api.lan("migrate.cloud_cred", as: MigCred.self)
+            save(c)
+            return c
+        } catch {
+            if let c = load() { return c }
+            throw APIError.msg("拿不到云端 Worker 的地址和密钥（\(error.localizedDescription)）。在家里 Wi-Fi 下再试，或者点「手动填 Worker 地址和密钥」")
+        }
     }
 }
 

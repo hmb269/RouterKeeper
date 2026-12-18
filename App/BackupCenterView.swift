@@ -52,6 +52,9 @@ struct BackupCenterView: View {
     @State private var cloudErr: String?
     @State private var toast: String?
     @State private var deleting: URL?
+    @State private var downloading: String?
+    @State private var downStep = ""
+    @State private var showCred = false
 
     var body: some View {
         ScrollView {
@@ -75,6 +78,9 @@ struct BackupCenterView: View {
         .onAppear { reload() }
         .onChange(of: auto.running) { _, r in if !r { reload() } }
         .onChange(of: mig.running) { _, r in if !r { reload() } }
+        .sheet(isPresented: $showCred) {
+            CloudCredSheet { toast = $0 }
+        }
         .sheet(isPresented: $showPw) {
             BackupPasswordSheet(hasOld: hasPw) { msg in
                 hasPw = MigKeychain.load() != nil
@@ -267,7 +273,8 @@ struct BackupCenterView: View {
     // MARK: 云端
 
     private var cloudCard: some View {
-        CardSection(title: "云端的备份", footer: "云端留最近 10 份设置备份、4 份整机备份。要在家里 Wi-Fi 下才能看。") {
+        CardSection(title: "云端的备份",
+                    footer: "云端整机备份、设置备份各只留最新 1 份（Cloudflare 免费版够用）。点「下载到手机」存进上面的备份文件夹，再用「从备份文件恢复」或「用整机备份装回路由器」选它。不在家时用上次记住的 Worker 地址；换了手机可以手动填。") {
             Button {
                 Task {
                     do {
@@ -287,10 +294,22 @@ struct BackupCenterView: View {
                 }
                 ForEach(cloud) { b in
                     RowDivider()
-                    HStack {
-                        Text(b.name.hasPrefix("rk-") ? "整机备份" : "设置备份").font(.subheadline)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(b.name.hasPrefix("rk-") ? "整机备份" : "设置备份").font(.subheadline.weight(.semibold))
+                            Text(b.at + " · " + MigFmt.size(b.size)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Text(b.at + " · " + MigFmt.size(b.size)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Button {
+                            Task { await download(b) }
+                        } label: {
+                            Text(downloading == b.name ? downStep : "下载到手机")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Color.white.opacity(0.08), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(downloading != nil)
                     }
                     .padding(.vertical, 8)
                 }
@@ -299,6 +318,28 @@ struct BackupCenterView: View {
                 RowDivider()
                 Text(cloudErr).font(.caption).foregroundStyle(Theme.down).padding(.vertical, 8)
             }
+            RowDivider()
+            Button { showCred = true } label: {
+                Label("手动填 Worker 地址和密钥", systemImage: "key.horizontal").font(.subheadline).padding(.vertical, 10)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func download(_ b: CloudBlob) async {
+        downloading = b.name
+        downStep = "下载中…"
+        defer { downloading = nil }
+        do {
+            let (_, had) = try await BackupStore.download(b, api: api) { i, n in
+                downStep = n > 1 ? "下载 \(i + 1)/\(n)" : "下载中…"
+            }
+            reload()
+            let how = b.name.hasPrefix("rk-") ? "换路由器时点「用整机备份装回路由器」选它" : "点「从备份文件恢复」，到 \(BackupStore.place) 选它"
+            toast = (had ? "手机上已经有这份了。" : "已下载到手机。") + how
+        } catch {
+            toast = error.localizedDescription
         }
     }
 
@@ -311,6 +352,47 @@ struct BackupCenterView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(22)
+    }
+}
+
+/// 手动填云端 Worker 的地址和密钥：路由器坏了、换了手机、不在家时用来找回云端的备份
+struct CloudCredSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let done: (String) -> Void
+    @State private var url = CloudCred.load()?.url ?? ""
+    @State private var key = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://rk.example.com", text: $url)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField(CloudCred.load() == nil ? "密钥（RK_KEY）" : "密钥（已记住，不改就留空）", text: $key)
+                } footer: {
+                    Text("密钥就是 Cloudflare 上 Worker 的机密 RK_KEY。忘了的话：Cloudflare 后台 → Worker routerkeeper →「设置 → 变量和机密」把 RK_KEY 改成一个新的（至少 16 位），这里填新的；以后在家时再到「云端兜底」里填同一个。")
+                }
+            }
+            .glassList()
+            .navigationTitle("Worker 地址和密钥")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        var u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        while u.hasSuffix("/") { u.removeLast() }
+                        if !u.lowercased().hasPrefix("http") { u = "https://" + u }
+                        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                        CloudCred.save(MigCred(url: u, key: k.isEmpty ? (CloudCred.load()?.key ?? "") : k))
+                        done("已记住，再点「看看云端有哪些」")
+                        dismiss()
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || (key.isEmpty && CloudCred.load() == nil))
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

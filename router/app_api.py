@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.5"
+VERSION = "12.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -1180,10 +1180,13 @@ def settings_undo(data):
 # ============================================================
 #
 # 路由器做三件事:
-#   同步 —— 规则 / 渠道有改动就把整份清单传给 Worker
+#   同步 —— 规则 / 渠道有改动才把整份清单传给 Worker(另外每天保底一次)
 #   打卡 —— 定时规则推送成功后告诉 Worker「这条今天已发」(失败的渠道不打卡,Worker 会补)
-#   心跳 —— 每 5 分钟报一次平安
+#   心跳 —— 报平安:Worker 1.5 起一小时一次,更老的 Worker 还是 5 分钟一次
 # 打卡失败会放进队列,每 30 秒重试,30 分钟内都会继续试。
+# Cloudflare 免费版 KV 每天只能写 1000 次,上面每一次都算一次写,所以能省就省。
+
+OFFLINE_MIN = 70            # 心跳一小时一次,离线判定最短 70 分钟
 
 _cloud_lock = threading.Lock()
 _cloud_state = {"dirty": True, "last_sync": None, "last_sync_ok": None, "last_beat": None, "last_error": ""}
@@ -1196,7 +1199,7 @@ def _cloud_cfg():
     c.setdefault("fallback", "")
     c.setdefault("offline_enabled", False)
     c.setdefault("offline_channels", [])
-    c.setdefault("offline_after", 15)
+    c.setdefault("offline_after", OFFLINE_MIN)
     return c
 
 
@@ -1252,7 +1255,7 @@ def _cloud_payload(c):
         "fallback": c.get("fallback", ""),
         "offline": {"enabled": bool(c.get("offline_enabled")),
                     "channels": c.get("offline_channels", []),
-                    "after_min": int(c.get("offline_after") or 15)},
+                    "after_min": max(int(c.get("offline_after") or OFFLINE_MIN), OFFLINE_MIN)},
     }
 
 
@@ -1313,9 +1316,9 @@ def _flush_queue():
                 _cloud_req("/ack", {"date": item["date"], "rule": item["rule"],
                                     "channels": item["channels"]}, c)
                 # 旧版 Worker(1.0)只认「规则 id」不认「id@时间」,两种都打一遍,
-                # 不然旧 Worker 永远等不到打卡,每次都误发兜底
+                # 不然旧 Worker 永远等不到打卡,每次都误发兜底;1.1 起都认,打一遍就够(省一次写)
                 base = str(item["rule"]).split("@")[0]
-                if base != item["rule"]:
+                if base != item["rule"] and not _ver_ge(_cloud_state.get("worker_ver") or "", "1.1"):
                     _cloud_req("/ack", {"date": item["date"], "rule": base,
                                         "channels": item["channels"]}, c)
                 _cloud_state["last_ack"] = f"{datetime.now():%Y-%m-%d %H:%M:%S} {item['rule']}"
@@ -1325,25 +1328,40 @@ def _flush_queue():
         _queue_save(left)
 
 
+def _beat_every():
+    """Worker 1.5 起心跳一小时一次;老 Worker 离线判定按 5 分钟算,还得 5 分钟一次。"""
+    return 3600 if _ver_ge(_cloud_state.get("worker_ver") or "", "1.5") else 300
+
+
+def _cloud_beat(c):
+    every = _beat_every()
+    j = _cloud_req("/beat", {"every": every}, c)
+    _cloud_state["last_beat"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+    wv = str(j.get("version") or "")
+    if wv:
+        _cloud_state["worker_ver"] = wv       # Worker 重新部署后,下一次心跳就知道了
+    return every
+
+
 def _cloud_loop():
     last_beat = 0
     last_sync = 0
+    every = 300
     while True:
         try:
             c = _cloud_cfg()
             if _cloud_on(c):
                 now = time.time()
-                if _cloud_state["dirty"] or now - last_sync > 3600:
+                if _cloud_state["dirty"] or now - last_sync > 86400:
                     if cloud_sync(c):
                         last_sync = now
-                if now - last_beat >= 300:
+                if now - last_beat >= every:
                     try:
-                        _cloud_req("/beat", {}, c)
-                        _cloud_state["last_beat"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+                        every = _cloud_beat(c)
                         last_beat = now
                     except Exception as e:
                         _cloud_state["last_error"] = f"心跳失败: {e}"[:200]
-                        last_beat = now - 240          # 1 分钟后再试
+                        last_beat = now - every + 60   # 1 分钟后再试
                 _flush_queue()
         except Exception as e:
             log(f"云端线程出错: {e}")
@@ -1363,7 +1381,7 @@ def cloud_get(data):
         "fallback": c["fallback"],
         "offline_enabled": bool(c["offline_enabled"]),
         "offline_channels": c["offline_channels"],
-        "offline_after": int(c["offline_after"] or 15),
+        "offline_after": max(int(c["offline_after"] or OFFLINE_MIN), OFFLINE_MIN),
         "last_sync": _cloud_state["last_sync"],
         "last_sync_ok": _cloud_state["last_sync_ok"],
         "last_beat": _cloud_state["last_beat"],
@@ -1389,7 +1407,7 @@ def cloud_save(data):
     c["fallback"] = str(data.get("fallback") or "")
     c["offline_enabled"] = bool(data.get("offline_enabled"))
     c["offline_channels"] = [str(x) for x in (data.get("offline_channels") or [])][:10]
-    c["offline_after"] = min(max(int(data.get("offline_after") or 15), 10), 240)
+    c["offline_after"] = min(max(int(data.get("offline_after") or OFFLINE_MIN), OFFLINE_MIN), 360)
     with _file_lock:
         _write_json(CLOUD_FILE, c)
     try:
@@ -1411,14 +1429,13 @@ def cloud_test(data):
         raise ApiError(f"连不上 Worker: {e}")
     ok = cloud_sync(c)
     try:
-        _cloud_req("/beat", {}, c)
-        _cloud_state["last_beat"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        _cloud_beat(c)
     except Exception:
         pass
     return {"msg": f"连接正常(Worker v{p.get('version')}),{'规则已同步' if ok else '但同步失败:' + _cloud_state['last_error']}"}
 
 
-WORKER_LATEST = "1.4"      # 仓库里 cloud/worker.js 的版本
+WORKER_LATEST = "1.5"      # 仓库里 cloud/worker.js 的版本
 
 
 def _ver_ge(a, b):

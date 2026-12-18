@@ -88,13 +88,14 @@ struct MigExportState: Decodable {
 }
 
 struct MigChunk: Decodable { var offset: Int; var data: String; var total: Int }
-struct MigCred: Decodable { var url: String; var key: String }
+struct MigCred: Codable { var url: String; var key: String }
 
 struct CloudBlob: Decodable, Identifiable, Hashable {
     var name: String
     var parts: Int
     var size: Int
     var at: String
+    var sha256: String?
     var id: String { name }
 }
 struct CloudBlobs: Decodable { var ok: Bool; var blobs: [CloudBlob]? }
@@ -330,8 +331,9 @@ final class MigrateRunner: ObservableObject {
     nonisolated static func checkCloud(_ d: Data, _ r: URLResponse) throws {
         let code = (r as? HTTPURLResponse)?.statusCode ?? 0
         let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
-        if code == 404 || (code == 200 && obj == nil) {
-            throw APIError.msg("云端 Worker 是旧版，要把仓库里的 cloud/worker.js 重新部署一次")
+        // 1.2 以前的 Worker 没有备份功能：GET 会回 405「要用 POST」，PUT 也一样
+        if code == 404 || code == 405 || (code == 200 && obj == nil) {
+            throw APIError.msg("云端 Worker 是旧版，没有备份功能：要把仓库里的 cloud/worker.js 重新部署一次")
         }
         if (obj?["ok"] as? Bool) != true {
             throw APIError.msg(obj?["msg"] as? String ?? "云端返回 HTTP \(code)")
@@ -339,7 +341,7 @@ final class MigrateRunner: ObservableObject {
     }
 
     func cloudList(api: RouterAPI) async throws -> [CloudBlob] {
-        let cred = try await api.lan("migrate.cloud_cred", as: MigCred.self)
+        let cred = try await CloudCred.get(api: api)
         var req = URLRequest(url: URL(string: "\(cred.url)/blobs")!, timeoutInterval: 20)
         req.setValue("Bearer \(cred.key)", forHTTPHeaderField: "Authorization")
         let (d, r) = try await URLSession.shared.data(for: req)

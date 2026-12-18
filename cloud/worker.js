@@ -3,7 +3,12 @@
 //
 // 路由器到点执行规则、推送成功后来这里「打卡」。
 // 本 Worker 每分钟检查一次：哪条规则到了 时间 + 补发延迟 还没打卡，就自己把没发出去的渠道补发掉。
-// 另外路由器每 5 分钟报一次平安，超时没报就发「路由器离线」告警，恢复后再发一条。
+// 另外路由器定时报平安（新路由器一小时一次，老的 5 分钟一次），超时没报就发「路由器离线」告警，恢复后再发一条。
+//
+// 1.5 起尽量少写 KV（免费版每天只能写 1000 次）：
+//   - 规则全部打过卡就只读不写，只有真的要补发才记一笔
+//   - 心跳记录里带着路由器多久报一次，离线判定按这个放宽
+//   - 云端备份整机、设置各只留最新 1 份
 //
 // 需要绑定：
 //   KV 命名空间，变量名 RK
@@ -16,14 +21,14 @@
 //   POST /ack      打卡 {date, rule, channels:[...]}
 //   POST /beat     心跳
 //   GET  /status   最近心跳和补发记录
-//   备份（手机加密后上传，Worker 只存密文；整机备份 rk-* 留 4 份，设置备份 set-* 留 10 份）：
+//   备份（手机加密后上传，Worker 只存密文；整机备份 rk-*、设置备份 set-* 各留最新 1 份）：
 //   PUT  /blob/<名字>/<序号>   上传一段（每段 ≤ 20MB）
 //   POST /blob/<名字>/done     {parts, size, sha256, info}  上传完登记
 //   GET  /blobs                列表
 //   GET  /blob/<名字>/<序号>   下载一段
 
-const VERSION = "1.4";
-const BLOB_KEEP = { "rk": 4, "set": 10 };     // 整机备份留 4 份，设置备份留 10 份
+const VERSION = "1.5";
+const BLOB_KEEP = { "rk": 1, "set": 1 };      // 整机备份、设置备份各留最新 1 份
 const TZ_MS = 8 * 3600 * 1000;           // 北京时间 UTC+8（没有夏令时）
 const WINDOW_MS = 60 * 60 * 1000;         // 到点后 1 小时内还没处理才补发，过了就不补了
 const TTL = 3 * 24 * 3600;                // 打卡记录保留 3 天
@@ -70,7 +75,7 @@ async function handle(request, env, ctx) {
       for (const x of list) {
         const k = kindOf(x.name);
         count[k] = (count[k] || 0) + 1;
-        if (count[k] <= (BLOB_KEEP[k] || 4)) { keep.push(x); continue; }
+        if (count[k] <= (BLOB_KEEP[k] || 1)) { keep.push(x); continue; }
         for (let i = 0; i < x.parts; i++) await env.RK.delete(`blob:${x.name}:${i}`);
       }
       await env.RK.put("blobs", JSON.stringify(keep));
@@ -98,7 +103,7 @@ async function handle(request, env, ctx) {
   }
 
   if (path === "/status") {
-    const beat = Number(await env.RK.get("beat")) || 0;
+    const beat = (await getBeat(env)).t;
     const log = (await env.RK.get("log", "json")) || [];
     const cfg = (await env.RK.get("config", "json")) || {};
     return json({
@@ -142,7 +147,9 @@ async function handle(request, env, ctx) {
 
   if (path === "/beat") {
     const now = Date.now();
-    await env.RK.put("beat", String(now));
+    // 路由器告诉我们它多久报一次（老路由器不带，按 5 分钟算）
+    const every = Math.min(Math.max(Number(body.every) || 300, 60), 6 * 3600);
+    await env.RK.put("beat", JSON.stringify({ t: now, every }));
     const offline = await env.RK.get("offline", "json");
     if (offline) {
       // 之前发过离线告警，现在恢复了
@@ -152,7 +159,7 @@ async function handle(request, env, ctx) {
       ctx.waitUntil(sendMany(cfg, cfg.offline?.channels || [], "✅ 路由器恢复在线",
         `离线了大约 ${mins} 分钟`, "").then(res => addLog(env, "离线告警", "恢复在线", res)));
     }
-    return json({ ok: true });
+    return json({ ok: true, version: VERSION });
   }
 
   return json({ ok: false, msg: "未知路径" }, 404);
@@ -184,9 +191,7 @@ async function check(env, now) {
 
       const slot = `${r.id}@${tm}`;                 // 一条规则可以有好几个时间点，各打各的卡
       const doneKey = `fb:${day.date}:${slot}`;
-      if (await env.RK.get(doneKey)) continue;
-      // 先占位，防止下一分钟重复处理
-      await env.RK.put(doneKey, "working", { expirationTtl: TTL });
+      if (await env.RK.get(doneKey)) continue;      // 已经补发过
 
       // 新路由器打「id@时间」的卡；更老的路由器只打「id」，单个时间点的规则两种都认
       const acked = (await env.RK.get(`ack:${day.date}:${slot}`, "json")) || [];
@@ -195,30 +200,29 @@ async function check(env, now) {
           if (!acked.includes(c)) acked.push(c);
         }
       }
-      let results = [];
-      let summary;
+      // 路由器都做了：什么也不写（只读不花写入次数），下一分钟再看一眼也一样
+      let missing = [];
       if (r.action === "task") {
-        if (acked.includes("__run__")) {
-          summary = "路由器已执行";
-        } else {
-          const to = r.channels && r.channels.length ? r.channels : (cfg.offline?.channels || []);
-          results = await sendMany(cfg, to, `⚠️ 路由器没有按时执行「${r.name}」`,
-            `计划时间 ${tm}，可能断电或断网了`, "");
-          summary = "已发送未执行告警";
-        }
+        if (acked.includes("__run__")) continue;
       } else {
-        const missing = (r.channels || []).filter(c => !acked.includes(c));
-        if (!missing.length) {
-          summary = "路由器已全部发出";
-        } else {
-          const t = new Date(scheduled + TZ_MS);
-          const title = render(r.title || "", t);
-          const content = render(r.content || "", t);
-          results = await sendMany(cfg, missing, title, content, NOTE);
-          summary = `补发 ${missing.length} 个渠道`;
-        }
+        missing = (r.channels || []).filter(c => !acked.includes(c));
+        if (!missing.length) continue;
       }
-      await env.RK.put(doneKey, JSON.stringify({ at: fmt(now).full, summary, results }), { expirationTtl: TTL });
+
+      // 要补发：先记一笔，防止下一分钟重复补发（这是唯一一次写）
+      const summary = r.action === "task" ? "已发送未执行告警" : `补发 ${missing.length} 个渠道`;
+      await env.RK.put(doneKey, JSON.stringify({ at: fmt(now).full, summary }), { expirationTtl: TTL });
+      let results;
+      if (r.action === "task") {
+        const to = r.channels && r.channels.length ? r.channels : (cfg.offline?.channels || []);
+        results = await sendMany(cfg, to, `⚠️ 路由器没有按时执行「${r.name}」`,
+          `计划时间 ${tm}，可能断电或断网了`, "");
+      } else {
+        const t = new Date(scheduled + TZ_MS);
+        const title = render(r.title || "", t);
+        const content = render(r.content || "", t);
+        results = await sendMany(cfg, missing, title, content, NOTE);
+      }
       if (results.length) await addLog(env, `${r.name} ${tm}`, summary, results);
     }
     }
@@ -227,8 +231,9 @@ async function check(env, now) {
   // 离线告警
   const off = cfg.offline || {};
   if (off.enabled && (off.channels || []).length) {
-    const beat = Number(await env.RK.get("beat")) || 0;
-    const after = Math.min(Math.max(Number(off.after_min) || 15, 10), 240);
+    const { t: beat, every } = await getBeat(env);
+    // 至少要比路由器报平安的间隔多 10 分钟，不然一小时报一次的路由器会被当成离线
+    const after = Math.min(Math.max(Number(off.after_min) || 15, 10, Math.ceil(every / 60) + 10), 360);
     if (beat && now - beat > after * 60000) {
       const already = await env.RK.get("offline", "json");
       if (!already) {
@@ -409,6 +414,17 @@ function fmt(ms) {
   return {
     full: `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}:${p(t.getUTCSeconds())} ${wd}`,
   };
+}
+
+// 心跳记录：老版本存的是毫秒数字，1.5 起存 {t, every}
+async function getBeat(env) {
+  const raw = await env.RK.get("beat");
+  if (!raw) return { t: 0, every: 300 };
+  try {
+    const j = JSON.parse(raw);
+    if (typeof j === "number") return { t: j, every: 300 };
+    return { t: Number(j.t) || 0, every: Number(j.every) || 300 };
+  } catch { return { t: Number(raw) || 0, every: 300 }; }
 }
 
 async function addLog(env, rule, summary, results) {

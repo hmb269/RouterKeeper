@@ -462,7 +462,7 @@ fun CloudScreen() {
     fun save(extra: JSONObject) {
         val x = c ?: return
         val d = jsonOf("url" to x.str("url"), "fallback" to x.str("fallback"), "offline_enabled" to x.bool("offline_enabled"),
-            "offline_after" to x.int("offline_after", 15))
+            "offline_after" to maxOf(x.int("offline_after", 70), 70))
         d.put("offline_channels", JSONArray(x.strs("offline_channels")))
         extra.keys().forEach { k -> d.put(k, extra.get(k)) }
         scope.launch { try { c = Router.get("cloud.save", d, timeoutMs = 20_000); Toasts.show("已保存") } catch (e: Exception) { Toasts.show(e.message ?: "保存失败") } }
@@ -485,10 +485,10 @@ fun CloudScreen() {
                 if (x.str("last_error").isNotEmpty()) Text(x.str("last_error"), fontSize = 12.sp, color = RK.down)
                 worker?.let { w -> LabelRow("Worker", sub = "v${w.str("version")}" + (if (w.str("latest").isNotEmpty() && w.str("version") != w.str("latest")) "（最新 v${w.str("latest")}，有空重新部署）" else "") + " · ${w.int("rules")} 条规则有兜底") }
             }
-            Section("路由器离线提醒") {
+            Section("路由器离线提醒", footer = "路由器每小时向云端报一次平安（Cloudflare 免费版每天只能写 1000 次），所以最快 70 分钟才算离线。没按时发的消息照样按补发延迟补发，不受影响。") {
                 SwitchRow("路由器离线时提醒我", x.bool("offline_enabled")) { save(jsonOf("offline_enabled" to it)) }
                 if (x.bool("offline_enabled")) {
-                    NavRow("离线多久提醒", "${x.int("offline_after", 15)} 分钟") { afterEdit = true }
+                    NavRow("离线多久提醒", "${maxOf(x.int("offline_after", 70), 70)} 分钟") { afterEdit = true }
                     val sel = x.strs("offline_channels")
                     channels.forEach { ch ->
                         val on = sel.contains(ch.id)
@@ -501,7 +501,7 @@ fun CloudScreen() {
         }
         Gap(30)
     }
-    if (afterEdit) NumberDialog("离线多久提醒", c?.int("offline_after", 15) ?: 15, "分钟", null, 10..240, { afterEdit = false }) { save(jsonOf("offline_after" to it)) }
+    if (afterEdit) NumberDialog("离线多久提醒", maxOf(c?.int("offline_after", 70) ?: 70, 70), "分钟", null, 70..360, { afterEdit = false }) { save(jsonOf("offline_after" to it)) }
 }
 
 // ================= 代理（mihomo） =================
