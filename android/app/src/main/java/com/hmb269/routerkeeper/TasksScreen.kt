@@ -23,6 +23,11 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +96,8 @@ fun TasksScreen() {
     var tasks by remember { mutableStateOf<List<TaskItem>>(emptyList()) }
     var info by remember { mutableStateOf<PingInfo?>(null) }
     var confirm by remember { mutableStateOf<TaskItem?>(null) }
+    var showOrder by remember { mutableStateOf(false) }
+    var order by remember { mutableStateOf(HomeCard.order(Router.pref().getString("homeCardOrder", "") ?: "")) }
 
     suspend fun loadTasks() {
         try { tasks = TaskItem.list(Router.get("tasks.list")) } catch (e: Exception) { Toasts.show(e.message ?: "读不到任务") }
@@ -112,6 +119,7 @@ fun TasksScreen() {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             PageHeader("路由管家", subtitle) {
+                IconButton(onClick = { showOrder = true }) { Icon(Icons.Default.SwapVert, "调整卡片顺序") }
                 if (status == ConnStatus.Connected) {
                     IconButton(onClick = { nav.push(Page.Log) }) { Icon(Icons.Default.Description, "日志") }
                     IconButton(onClick = { scope.launch { info = runCatching { PingInfo.from(Router.get("ping")) }.getOrNull(); loadTasks() } }) {
@@ -123,15 +131,19 @@ fun TasksScreen() {
         if (status != ConnStatus.Connected) {
             item { GateCard() }
         } else {
-            info?.let { i -> item { RouterHero(i) } }
-            item { PresenceCardSmall() }
-            item { SpeakerCard() }
-            item { CookerCard() }
-            item {
-                Section("看板和空气") {
-                    NavRow("家庭看板", "iPad / 手机看板的地址、主题、内容") { nav.push(Page.Board) }
-                    RowDivider()
-                    NavRow("空气", "读数、历史曲线、超标规则、推送") { nav.push(Page.Air) }
+            order.forEach { k ->
+                when (k) {
+                    HomeCard.Router -> info?.let { i -> item(key = "router") { RouterHero(i) { scope.launch { delay(12_000); info = runCatching { PingInfo.from(Router.get("ping")) }.getOrNull() } } } }
+                    HomeCard.Presence -> item(key = "presence") { PresenceCardSmall() }
+                    HomeCard.Speaker -> item(key = "speaker") { SpeakerCard() }
+                    HomeCard.Cooker -> item(key = "cooker") { CookerCard() }
+                    HomeCard.BoardAir -> item(key = "boardAir") {
+                        Section("看板和空气") {
+                            NavRow("家庭看板", "iPad / 手机看板的地址、主题、内容") { nav.push(Page.Board) }
+                            RowDivider()
+                            NavRow("空气", "读数、历史曲线、超标规则、推送") { nav.push(Page.Air) }
+                        }
+                    }
                 }
             }
             items(builtin.chunked(2)) { row ->
@@ -150,6 +162,45 @@ fun TasksScreen() {
         item { Gap(24) }
     }
 
+    if (showOrder) {
+        var list by remember { mutableStateOf(order) }
+        fun move(i: Int, d: Int) {
+            val j = i + d
+            if (j !in list.indices) return
+            list = list.toMutableList().also { val x = it[i]; it[i] = it[j]; it[j] = x }
+        }
+        AlertDialog(
+            onDismissRequest = { showOrder = false },
+            title = { Text("卡片顺序") },
+            text = {
+                Column {
+                    list.forEachIndexed { i, c ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(c.title, Modifier.weight(1f))
+                            IconButton(onClick = { move(i, -1) }, enabled = i > 0) { Icon(Icons.Default.KeyboardArrowUp, "上移") }
+                            IconButton(onClick = { move(i, 1) }, enabled = i < list.size - 1) { Icon(Icons.Default.KeyboardArrowDown, "下移") }
+                        }
+                    }
+                    Text("顺序只存在这台手机里。", fontSize = 12.sp, color = RK.dim)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    order = list
+                    Router.pref().edit().putString("homeCardOrder", list.joinToString(",") { it.key }).apply()
+                    showOrder = false
+                }) { Text("完成") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    order = HomeCard.entries.toList()
+                    Router.pref().edit().remove("homeCardOrder").apply()
+                    showOrder = false
+                }) { Text("恢复默认") }
+            },
+        )
+    }
+
     confirm?.let { t ->
         ConfirmDialog("运行「${t.displayName}」？", confirm = "运行", onDismiss = { confirm = null }) {
             scope.launch {
@@ -160,8 +211,22 @@ fun TasksScreen() {
     }
 }
 
+/** 任务页上面那几张卡片，顺序可以自己调（存在这台手机里） */
+enum class HomeCard(val key: String, val title: String) {
+    Router("router", "TR3000 路由器"), Presence("presence", "在家"), Speaker("speaker", "小爱音箱"),
+    Cooker("cooker", "电饭锅"), BoardAir("boardAir", "看板和空气");
+
+    companion object {
+        fun order(raw: String): List<HomeCard> {
+            val list = raw.split(",").mapNotNull { k -> entries.firstOrNull { it.key == k } }.distinct().toMutableList()
+            entries.forEach { if (it !in list) list.add(it) }
+            return list
+        }
+    }
+}
+
 @Composable
-fun RouterHero(info: PingInfo) {
+fun RouterHero(info: PingInfo, onUpdated: () -> Unit = {}) {
     val uptime = info.uptimeH?.let { if (it >= 48) String.format("%.0f 天", it / 24) else String.format("%.1f 时", it) } ?: "—"
     val mem = info.memFreeMb?.let { "$it MB" } ?: "—"
     val load1 = info.load.split(" ").firstOrNull() ?: info.load
@@ -188,6 +253,72 @@ fun RouterHero(info: PingInfo) {
         }
         if (!(info.zone.contains("Shanghai") || info.zone.contains("CST"))) {
             Text("⚠️ 路由器时区不是北京时间，定时规则会按路由器的时间执行", color = RK.orange, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+        Gap(12)
+        RouterHeroTools(info, onUpdated)
+    }
+}
+
+/** TR3000 卡片里的：路由器端更新、内存与运行状态、重启服务、代理、路由器文件（从设置页挪过来的） */
+@Composable
+private fun RouterHeroTools(info: PingInfo, onUpdated: () -> Unit) {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var confirmUpdate by remember { mutableStateOf(false) }
+    var confirmRestart by remember { mutableStateOf(false) }
+    var proxy by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        proxy = runCatching {
+            val s = Router.get("proxy.status", timeoutMs = 20_000)
+            when {
+                !s.bool("installed") -> "路由器上没装 mihomo"
+                !s.bool("running") -> "mihomo 没在运行"
+                else -> "运行中" + (s.intOrNull("rss_mb")?.let { " · 占内存 $it MB" } ?: "") +
+                    s.objs("providers").sumOf { it.int("nodes") }.let { if (it > 0) " · $it 个节点" else "" }
+            }
+        }.getOrNull()
+    }
+    val bundled = BundledRouter.version
+    val canUpdate = bundled != null && BundledRouter.newer(bundled, info.version)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.05f)).padding(horizontal = 4.dp)) {
+        LabelRow(if (canUpdate) "路由器端有新版本" else "路由器端已是最新",
+            sub = "路由器 v${info.version} · App 内置 v${bundled ?: "?"}" + (if (canUpdate) Router.pref().getString("routerAutoUpdateErr", null)?.let { "\n上次：$it" } ?: "" else ""),
+            onClick = if (!busy && BundledRouter.code != null) ({ confirmUpdate = true }) else null) {
+            Text(if (busy) "…" else if (canUpdate) "更新" else "重新安装", color = RK.accent)
+        }
+        RowDivider()
+        NavRow("内存与运行状态") { nav.push(Page.Mem) }
+        RowDivider()
+        LabelRow("重启路由管家服务", sub = "内网通道卡住时用，在外面也能点", onClick = { confirmRestart = true }) {
+            Text("重启", color = RK.orange)
+        }
+        RowDivider()
+        NavRow("代理", proxy ?: "脚本「走代理」时用路由器上的 mihomo") { nav.push(Page.Proxy) }
+        RowDivider()
+        NavRow("路由器文件", "只在家里 Wi-Fi 下能用，改之前自动备份原文件") { nav.push(Page.Files("/root")) }
+    }
+    if (confirmUpdate) {
+        ConfirmDialog("${if (canUpdate) "更新" else "重新安装"}路由器端 v$bundled？", "要连家里 Wi-Fi。路由器会先检查、备份旧版，再替换并重启服务（大约 10 秒）。",
+            confirm = if (canUpdate) "更新" else "重新安装", onDismiss = { confirmUpdate = false }) {
+            busy = true
+            scope.launch {
+                try {
+                    val r = Router.lan("system.update", jsonOf("code" to (BundledRouter.code ?: "")), timeoutMs = 45_000)
+                    Toasts.show(r.str("msg", "已更新"))
+                    Router.pref().edit().remove("routerAutoUpdateErr").apply()
+                    onUpdated()
+                } catch (e: Exception) {
+                    Toasts.show(e.message ?: "更新失败")
+                } finally { busy = false }
+            }
+        }
+    }
+    if (confirmRestart) {
+        ConfirmDialog("重启路由管家服务？", "大约 10 秒后恢复。", confirm = "重启", onDismiss = { confirmRestart = false }) {
+            scope.launch {
+                try { Toasts.show(Router.get("system.restart").str("msg", "正在重启")) } catch (e: Exception) { Toasts.show(e.message ?: "重启失败") }
+            }
         }
     }
 }

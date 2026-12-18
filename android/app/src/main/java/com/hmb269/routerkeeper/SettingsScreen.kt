@@ -30,19 +30,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val saved by Router.settings.collectAsState()
     val status by Router.status.collectAsState()
-    val gen by Router.generation.collectAsState()
     var s by remember(saved) { mutableStateOf(saved) }
-    var info by remember { mutableStateOf<PingInfo?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var confirmUpdate by remember { mutableStateOf(false) }
-    var confirmRestart by remember { mutableStateOf(false) }
-
-    LaunchedEffect(gen, status) {
-        if (status == ConnStatus.Connected) info = runCatching { PingInfo.from(Router.get("ping")) }.getOrNull()
-    }
 
     val statusText = when (val x = status) {
         ConnStatus.Connected -> "✅ 已连接"
@@ -65,10 +55,8 @@ fun SettingsScreen() {
                 Router.save(s)
                 Toasts.show("已保存，正在连接")
             }
-        }
-
-        Section(footer = "在苹果版「设置 → 备份 → 只复制连接设置」，把复制的那串发到这台手机（比如发给自己的微信），复制后点这里。") {
-            LabelRow("粘贴苹果版的连接设置", onClick = {
+            RowDivider()
+            LabelRow("粘贴苹果版的连接设置", sub = "苹果版「备份与恢复 → 只复制连接设置」，发到这台手机复制后点这里", onClick = {
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: ""
                 val c = ConnSettings.fromIosExport(text)
@@ -80,37 +68,17 @@ fun SettingsScreen() {
             }) { Text("粘贴", color = RK.accent) }
         }
 
-        Section("路由器端", footer = "App 里带了最新的路由器端程序，连上家里 Wi-Fi 打开 App 时会自动更新。也可以在这里手动更新。" +
-            (Router.pref().getString("routerAutoUpdateErr", null)?.let { "\n上次：$it" } ?: "")) {
-            LabelRow("路由器上的版本") { Text(info?.version?.let { "v$it" } ?: "—", color = RK.dim) }
+        val nav = LocalNav.current
+        Section("备份与安全") {
+            NavRow("备份", "导出 / 恢复全部设置") { nav.push(Page.Backup) }
             RowDivider()
-            LabelRow("App 里带的版本") { Text(BundledRouter.version?.let { "v$it" } ?: "—", color = RK.dim) }
-            RowDivider()
-            val canUpdate = BundledRouter.version != null && info != null && BundledRouter.newer(BundledRouter.version!!, info!!.version)
-            LabelRow(if (canUpdate) "更新路由器端" else "重新安装路由器端", sub = "要连家里 Wi-Fi", onClick = if (!busy && BundledRouter.code != null) ({ confirmUpdate = true }) else null) {
-                Text(if (busy) "…" else "更新", color = RK.accent)
-            }
-            RowDivider()
-            LabelRow("重启路由管家服务", sub = "内网通道卡住时用，在外面也能点", onClick = if (status == ConnStatus.Connected) ({ confirmRestart = true }) else null) {
-                Text("重启", color = RK.orange)
-            }
+            NavRow("云端兜底", "路由器没按时推送时由 Cloudflare 补发；离线时提醒你") { nav.push(Page.Cloud) }
         }
 
-        val nav = LocalNav.current
         Section("更多") {
             NavRow("摄像头体检", "家庭 App 里的摄像头能不能看") { nav.push(Page.CamHealth) }
             RowDivider()
-            NavRow("备份", "导出 / 恢复全部设置") { nav.push(Page.Backup) }
-            RowDivider()
             NavRow("小米账号", "小爱、厨房传感器、米家门窗都要用") { nav.push(Page.MiAccount) }
-            RowDivider()
-            NavRow("云端兜底", "路由器掉线时由云端补发、提醒") { nav.push(Page.Cloud) }
-            RowDivider()
-            NavRow("代理", "mihomo 状态、测试能不能上网") { nav.push(Page.Proxy) }
-            RowDivider()
-            NavRow("内存与运行状态") { nav.push(Page.Mem) }
-            RowDivider()
-            NavRow("路由器文件", "浏览、修改路由器上的文件（要连家里 Wi-Fi）") { nav.push(Page.Files("/root")) }
         }
 
         Section("关于") {
@@ -122,28 +90,6 @@ fun SettingsScreen() {
         Text("桌面小组件：长按桌面空白处 → 小组件 → 找「路由管家」拖到桌面，点一下刷新。", fontSize = 12.sp, color = RK.dim,
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
         Gap(40)
-    }
-
-    if (confirmUpdate) {
-        ConfirmDialog("更新路由器端到 v${BundledRouter.version}？", "路由器会先检查、备份旧版，再替换并重启服务（大约 10 秒）。", confirm = "更新", onDismiss = { confirmUpdate = false }) {
-            busy = true
-            scope.launch {
-                try {
-                    val r = Router.lan("system.update", jsonOf("code" to (BundledRouter.code ?: "")), timeoutMs = 45_000)
-                    Toasts.show(r.str("msg", "已更新"))
-                    Router.pref().edit().remove("routerAutoUpdateErr").apply()
-                } catch (e: Exception) {
-                    Toasts.show(e.message ?: "更新失败")
-                } finally { busy = false }
-            }
-        }
-    }
-    if (confirmRestart) {
-        ConfirmDialog("重启路由管家服务？", "大约 10 秒后恢复。", confirm = "重启", onDismiss = { confirmRestart = false }) {
-            scope.launch {
-                try { Toasts.show(Router.get("system.restart").str("msg", "正在重启")) } catch (e: Exception) { Toasts.show(e.message ?: "重启失败") }
-            }
-        }
     }
 }
 
