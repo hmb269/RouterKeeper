@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.2";
+const VERSION = "1.3";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -713,6 +713,7 @@ async function adminApi(act, b, env) {
         version: VERSION,
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false })),
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret ? "已填写" : "" })),
+        bots: cfg.bots.map(x => ({ id: x.id, name: x.name, key: botKey(x.url), used: users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === x.id).map(u => u.name) })),
         ai: { bound: !!env.AI, hasDs: !!cfg.dsKey, hasZhipu: !!cfg.zhipuKey, dsModel: cfg.dsModel || "", zhipuModel: cfg.zhipuModel || "", visionModel: cfg.visionModel || "", first: cfg.aiFirst || "" },
         usage: useSum(await getJ(env, "usage", { days: {} })),
         lastReport: await getJ(env, "lastReport", null),
@@ -754,6 +755,7 @@ async function adminApi(act, b, env) {
       const u = findU(), t = b.type;
       if (!t) delete u.push;
       else if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return json({ error: "先选企业微信应用" }, 400); const user = String(b.user || "").trim().slice(0, 200); if (!user) return json({ error: "填这个人在企业微信里的成员账号" }, 400); u.push = { type: t, app: b.app, user }; }
+      else if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return json({ error: "先选一个群机器人" }, 400); u.push = { type: t, bot: b.bot }; }
       else if (t === "bark") { const x = String(b.url || "").trim(); if (!/^https:\/\/[^\s]+$/.test(x)) return json({ error: "Bark 地址要以 https:// 开头" }, 400); u.push = { type: t, url: x }; }
       else if (t === "pushplus") { const x = String(b.token || "").trim(); if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return json({ error: "PushPlus token 不对" }, 400); u.push = { type: t, token: x }; }
       else return json({ error: "不认识的推送方式" }, 400);
@@ -779,6 +781,35 @@ async function adminApi(act, b, env) {
       if (a.secret && a.secret !== "已填写") x.secret = String(a.secret).trim();
       if (!x.secret) return json({ error: "要填 Secret" }, 400);
       await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "bot": {
+      const name = String(b.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「家里人的群」" }, 400);
+      let x = cfg.bots.find(y => y.id === b.id);
+      const url = String(b.url || "").trim();
+      if (url || !x) {
+        if (!BOT_RE.test(url)) return json({ error: "Webhook 地址不对，应该是 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=… 这样的" }, 400);
+        const dup = cfg.bots.find(y => y.url === url && y !== x);
+        if (dup) return json({ error: `这个机器人已经有了，叫「${dup.name}」` }, 400);
+      }
+      if (!x) { if (cfg.bots.length >= 30) return json({ error: "机器人太多了" }, 400); x = { id: rid(8) }; cfg.bots.push(x); }
+      x.name = name;
+      if (url) x.url = url;
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "delbot": {
+      const used = users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === b.id);
+      if (used.length) return json({ error: `还有人用这个机器人收月报：${used.map(u => u.name).join("、")}，先给他们换掉` }, 400);
+      cfg.bots = cfg.bots.filter(x => x.id !== b.id);
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "bottest": {
+      const x = cfg.bots.find(y => y.id === b.id);
+      if (!x) return json({ error: "机器人不存在了，刷新一下" }, 404);
+      await sendPush(env, cfg, { type: "wxbot", bot: x.id }, "记账本", `📒 记账本：群机器人「${x.name}」配置正常 ✅`);
       return json({ ok: true });
     }
     case "delapp": {
@@ -827,6 +858,7 @@ async function adminApi(act, b, env) {
 function pubPush(p) {
   if (!p) return null;
   if (p.type === "wxapp") return { type: p.type, app: p.app, user: p.user };
+  if (p.type === "wxbot") return { type: p.type, bot: p.bot };
   if (p.type === "bark") return { type: p.type, url: p.url.replace(/(https:\/\/[^/]+\/)([^/]{4})[^/]*/, "$1$2…") };
   if (p.type === "pushplus") return { type: p.type, token: p.token.slice(0, 4) + "…" };
   return null;
@@ -874,6 +906,13 @@ async function sendPush(env, cfg, p, title, body) {
     const a = cfg.apps.find(x => x.id === p.app);
     if (!a) throw new Error("它用的企业微信应用已经删掉了");
     return sendWxApp(env, a, p.user, body);
+  }
+  if (p.type === "wxbot") {
+    const x = cfg.bots.find(y => y.id === p.bot);
+    if (!x) throw new Error("它用的群机器人已经删掉了");
+    const r = await postJSON(x.url, { msgtype: "text", text: { content: body } });
+    if (r.errcode !== 0) throw new Error(`群机器人报错：${r.errcode} ${r.errmsg || ""}`);
+    return;
   }
   if (p.type === "bark") {
     const r = await postJSON(p.url.replace(/\/+$/, ""), { title, body, group: "记账本" });
@@ -1030,6 +1069,7 @@ async function getJSON(url) {
 async function getCfg(env) {
   const c = await getJ(env, "cfg", {});
   if (!Array.isArray(c.apps)) c.apps = [];
+  if (!Array.isArray(c.bots)) c.bots = [];
   return c;
 }
 async function getUsers(env) { return getJ(env, "users", []); }
@@ -1082,10 +1122,10 @@ function page(mode, code, title) {
 /* ---------- 设置搬家：「定时提醒」和「记账本」通用的设置码（企业微信应用 + AI Key） ---------- */
 const MOVE_AI = ["dsKey", "dsModel", "zhipuKey", "zhipuModel", "visionModel", "aiFirst"];
 function exportSettings(cfg, from) {
-  const o = { v: 1, from, at: Date.now(), apps: cfg.apps.filter(a => a.secret).map(a => ({ name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret })), ai: {} };
+  const o = { v: 1, from, at: Date.now(), apps: cfg.apps.filter(a => a.secret).map(a => ({ name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret })), bots: (cfg.bots || []).map(x => ({ name: x.name, url: x.url })), ai: {} };
   for (const k of MOVE_AI) if (cfg[k]) o.ai[k] = cfg[k];
-  if (!o.apps.length && !Object.keys(o.ai).length) throw new Error("还没有可以导出的：企业微信应用和 AI Key 都没填");
-  return { code: "ABOSET1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), apps: o.apps.length, ai: Object.keys(o.ai).filter(k => /Key$/.test(k)).map(k => k === "dsKey" ? "DeepSeek" : "智谱") };
+  if (!o.apps.length && !o.bots.length && !Object.keys(o.ai).length) throw new Error("还没有可以导出的：企业微信应用、群机器人和 AI Key 都没填");
+  return { code: "ABOSET1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), apps: o.apps.length, bots: o.bots.length, ai: Object.keys(o.ai).filter(k => /Key$/.test(k)).map(k => k === "dsKey" ? "DeepSeek" : "智谱") };
 }
 async function importSettings(env, cfg, code) {
   const m = String(code || "").replace(/\s/g, "").match(/ABOSET1:([A-Za-z0-9+/=]+)/);
@@ -1106,6 +1146,17 @@ async function importSettings(env, cfg, code) {
     }
     await delK(env, "tok:" + x.id);
   }
+  if (!Array.isArray(cfg.bots)) cfg.bots = [];
+  for (const a of Array.isArray(o.bots) ? o.bots.slice(0, 30) : []) {
+    const url = String(a.url || "").trim();
+    if (!BOT_RE.test(url)) continue;
+    const x = cfg.bots.find(y => y.url === url);
+    if (x) { done.push(`群机器人「${x.name}」已经有了`); continue; }
+    if (cfg.bots.length >= 30) break;
+    const name = String(a.name || "群机器人").slice(0, 30);
+    cfg.bots.push({ id: rid(8), name, url });
+    done.push(`加了群机器人「${name}」`);
+  }
   const ai = o.ai && typeof o.ai === "object" ? o.ai : {};
   for (const k of MOVE_AI) {
     let v = String(ai[k] || "").trim();
@@ -1120,3 +1171,7 @@ async function importSettings(env, cfg, code) {
   if (!done.length) done.push("没有新的设置（这边都已经有了）");
   return done;
 }
+
+/* ---------- 企业微信群机器人 ---------- */
+const BOT_RE = /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[\w-]{8,}$/;
+function botKey(url) { const k = (String(url).match(/key=([\w-]+)/) || [])[1] || ""; return k ? k.slice(0, 4) + "…" + k.slice(-4) : ""; }

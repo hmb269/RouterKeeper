@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.4";
+const VERSION = "6.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -518,8 +518,10 @@ async function adminApi(act, b, env, ip) {
       }
       const today = localParts(Date.now()).ymd;
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
+      if (await migrateBots(env, cfg, users)) await saveUsers();
       return json({
         version: VERSION,
+        bots: cfg.bots.map(x => ({ id: x.id, name: x.name, key: botKey(x.url), used: users.filter(u => u.ch.some(c => c.type === "wxbot" && c.bot === x.id)).map(u => u.name) })),
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, hasSecret: !!a.secret, used: users.filter(u => u.ch.some(c => c.type === "wxapp" && appOf(cfg, c)?.id === a.id)).map(u => u.name) })),
         notify: cfg.notify,
         check: await getJ(env, "check", null),
@@ -532,6 +534,38 @@ async function adminApi(act, b, env, ip) {
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
+    }
+    case "bot": {
+      const cfg = await getCfg(env);
+      const name = String(b.name || "").trim().slice(0, 30);
+      if (!name) return json({ error: "写个名字，比如「家里人的群」" }, 400);
+      let x = cfg.bots.find(y => y.id === b.id);
+      const url = String(b.url || "").trim();
+      if (url || !x) {
+        if (!BOT_RE.test(url)) return json({ error: "Webhook 地址不对，应该是 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=… 这样的" }, 400);
+        const dup = cfg.bots.find(y => y.url === url && y !== x);
+        if (dup) return json({ error: `这个机器人已经有了，叫「${dup.name}」` }, 400);
+      }
+      if (!x) { if (cfg.bots.length >= 30) return json({ error: "机器人太多了" }, 400); x = { id: rid(8) }; cfg.bots.push(x); }
+      x.name = name;
+      if (url) x.url = url;
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true, id: x.id });
+    }
+    case "delbot": {
+      const cfg = await getCfg(env);
+      const used = users.filter(u => u.ch.some(c => c.type === "wxbot" && c.bot === b.id));
+      if (used.length) return json({ error: `还有用户在用这个机器人：${used.map(u => u.name).join("、")}。先把他们的推送对象改掉或删掉` }, 400);
+      cfg.bots = cfg.bots.filter(x => x.id !== b.id);
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "bottest": {
+      const cfg = await getCfg(env);
+      const x = cfg.bots.find(y => y.id === b.id);
+      if (!x) return json({ error: "机器人不存在了，刷新一下" }, 404);
+      await sendHook({ type: "wxbot", url: x.url }, "", `定时提醒：群机器人「${x.name}」配置正常 ✅`);
+      return json({ ok: true });
     }
     case "app": {
       const cfg = await getCfg(env);
@@ -717,7 +751,7 @@ async function adminApi(act, b, env, ip) {
         ch = { id: rid(8) };
         u.ch.push(ch);
       }
-      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token", "app"]) delete ch[k];
+      if (ch.type && ch.type !== type) for (const k of ["users", "url", "secret", "token", "app", "bot"]) delete ch[k];
       ch.type = type; ch.name = name;
       const keep = (k, v) => { v = String(v || "").trim(); if (v) ch[k] = v; };
       if (type === "wxapp") {
@@ -726,10 +760,20 @@ async function adminApi(act, b, env, ip) {
         ch.app = cfg.apps.some(a => a.id === c.app) ? c.app : cfg.apps[0].id;
         ch.users = c.all ? "@all" : String(c.users || "").trim().replace(/[,，、\s]+/g, "|").replace(/@all/gi, "");
       }
+      else if (type === "wxbot") {
+        const cfg = await getCfg(env), url = String(c.url || "").trim();
+        let x = cfg.bots.find(y => y.id === c.bot);
+        if (!x && url) {
+          if (!BOT_RE.test(url)) { if (!ch.bot && !ch.url) u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "Webhook 地址不对，应该是 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=… 这样的" }, 400); }
+          x = cfg.bots.find(y => y.url === url);
+          if (!x) { x = { id: rid(8), name, url }; cfg.bots.push(x); await putJ(env, "cfg", cfg); }
+        }
+        if (x) { ch.bot = x.id; delete ch.url; }
+      }
       else if (type === "pushplus") keep("token", c.token);
       else { keep("url", c.url); if (type === "ding" || type === "feishu") { if (c.clearSecret) delete ch.secret; else keep("secret", c.secret); } }
-      const need = type === "wxapp" ? ch.users : type === "pushplus" ? ch.token : ch.url;
-      if (!need) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: type === "wxapp" ? "填一下成员账号" : type === "pushplus" ? "填一下 token" : "填一下地址" }, 400); }
+      const need = type === "wxapp" ? ch.users : type === "pushplus" ? ch.token : type === "wxbot" ? ch.bot || ch.url : ch.url;
+      if (!need) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: type === "wxapp" ? "填一下成员账号" : type === "pushplus" ? "填一下 token" : type === "wxbot" ? "选一个群机器人，或者填新的 Webhook 地址" : "填一下地址" }, 400); }
       if (ch.url && !/^https:\/\//.test(ch.url)) { u.ch.splice(u.ch.indexOf(ch), 1); return json({ error: "地址要以 https:// 开头" }, 400); }
       await saveUsers();
       return json({ ok: true, id: ch.id });
@@ -765,7 +809,8 @@ function mask(s) { s = String(s || ""); return s.length > 12 ? s.slice(0, 8) + "
 function adminCh(c, cfg) {
   const url = c.url ? c.url.replace(/^https:\/\/([^/?]+).*(.{4})$/, "$1/…$2") : "";
   const app = c.type === "wxapp" ? appOf(cfg, c) : null;
-  return { id: c.id, name: c.name, type: c.type, label: (TYPE_LABEL[c.type] || c.type) + (c.users === "@all" ? "（所有人）" : "") + (app && cfg.apps.length > 1 ? " · " + app.name : app ? "" : c.type === "wxapp" ? " · 应用已删" : ""), app: app?.id || "", users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
+  const bot = c.type === "wxbot" && c.bot ? cfg.bots.find(x => x.id === c.bot) : null;
+  return { id: c.id, name: c.name, type: c.type, label: (TYPE_LABEL[c.type] || c.type) + (c.users === "@all" ? "（所有人）" : "") + (app && cfg.apps.length > 1 ? " · " + app.name : app ? "" : c.type === "wxapp" ? " · 应用已删" : "") + (bot ? " · " + bot.name : c.bot ? " · 机器人已删" : ""), app: app?.id || "", bot: c.bot || "", users: c.users || "", url, hasSecret: !!c.secret, token: c.token ? mask(c.token) : "" };
 }
 
 /* ---------- 每分钟检查 ---------- */
@@ -914,6 +959,12 @@ async function sendTo(env, cfg, u, ids, title, body, retry = true) {
     tasks.push(attempt(() => sendWxApp(env, a, to, body || title), retry).then(r => chs.forEach(c => out.push({ ch: c.name, ...r }))));
   }
   for (const c of chs.filter(c => c.type !== "wxapp")) {
+    if (c.type === "wxbot" && c.bot) {
+      const x = cfg.bots.find(y => y.id === c.bot);
+      if (!x) { out.push({ ch: c.name, ok: false, err: "它用的群机器人已经删掉了，到管理页改一下这个推送对象" }); continue; }
+      tasks.push(attempt(() => sendHook({ ...c, url: x.url }, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
+      continue;
+    }
     tasks.push(attempt(() => sendHook(c, title, body), retry).then(r => out.push({ ch: c.name, ...r })));
   }
   await Promise.all(tasks);
@@ -1608,6 +1659,7 @@ async function getCfg(env) {
     delete c.corpid; delete c.agentid; delete c.secret;
   }
   if (!c.notify || typeof c.notify !== "object") c.notify = { app: c.apps[0]?.id || "", user: "" };
+  if (!Array.isArray(c.bots)) c.bots = [];
   return c;
 }
 function appOf(cfg, c) { return cfg.apps.find(a => a.id === c.app) || (!c.app ? cfg.apps[0] : null); }
@@ -1665,10 +1717,10 @@ function page(mode, code, title) {
 /* ---------- 设置搬家：「定时提醒」和「记账本」通用的设置码（企业微信应用 + AI Key） ---------- */
 const MOVE_AI = ["dsKey", "dsModel", "zhipuKey", "zhipuModel", "visionModel", "aiFirst"];
 function exportSettings(cfg, from) {
-  const o = { v: 1, from, at: Date.now(), apps: cfg.apps.filter(a => a.secret).map(a => ({ name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret })), ai: {} };
+  const o = { v: 1, from, at: Date.now(), apps: cfg.apps.filter(a => a.secret).map(a => ({ name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret })), bots: (cfg.bots || []).map(x => ({ name: x.name, url: x.url })), ai: {} };
   for (const k of MOVE_AI) if (cfg[k]) o.ai[k] = cfg[k];
-  if (!o.apps.length && !Object.keys(o.ai).length) throw new Error("还没有可以导出的：企业微信应用和 AI Key 都没填");
-  return { code: "ABOSET1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), apps: o.apps.length, ai: Object.keys(o.ai).filter(k => /Key$/.test(k)).map(k => k === "dsKey" ? "DeepSeek" : "智谱") };
+  if (!o.apps.length && !o.bots.length && !Object.keys(o.ai).length) throw new Error("还没有可以导出的：企业微信应用、群机器人和 AI Key 都没填");
+  return { code: "ABOSET1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), apps: o.apps.length, bots: o.bots.length, ai: Object.keys(o.ai).filter(k => /Key$/.test(k)).map(k => k === "dsKey" ? "DeepSeek" : "智谱") };
 }
 async function importSettings(env, cfg, code) {
   const m = String(code || "").replace(/\s/g, "").match(/ABOSET1:([A-Za-z0-9+/=]+)/);
@@ -1689,6 +1741,17 @@ async function importSettings(env, cfg, code) {
     }
     await delK(env, "tok:" + x.id);
   }
+  if (!Array.isArray(cfg.bots)) cfg.bots = [];
+  for (const a of Array.isArray(o.bots) ? o.bots.slice(0, 30) : []) {
+    const url = String(a.url || "").trim();
+    if (!BOT_RE.test(url)) continue;
+    const x = cfg.bots.find(y => y.url === url);
+    if (x) { done.push(`群机器人「${x.name}」已经有了`); continue; }
+    if (cfg.bots.length >= 30) break;
+    const name = String(a.name || "群机器人").slice(0, 30);
+    cfg.bots.push({ id: rid(8), name, url });
+    done.push(`加了群机器人「${name}」`);
+  }
   const ai = o.ai && typeof o.ai === "object" ? o.ai : {};
   for (const k of MOVE_AI) {
     let v = String(ai[k] || "").trim();
@@ -1702,4 +1765,22 @@ async function importSettings(env, cfg, code) {
   }
   if (!done.length) done.push("没有新的设置（这边都已经有了）");
   return done;
+}
+
+/* ---------- 企业微信群机器人：管理页一张卡片统一管，推送对象从里面选 ---------- */
+const BOT_RE = /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[\w-]{8,}$/;
+function botKey(url) { const k = (String(url).match(/key=([\w-]+)/) || [])[1] || ""; return k ? k.slice(0, 4) + "…" + k.slice(-4) : ""; }
+// 以前每个推送对象自己存地址：第一次打开管理页时，把这些地址收进卡片（同一个地址只算一个）
+async function migrateBots(env, cfg, users) {
+  if (cfg.botsMig) return false;
+  let changed = false;
+  for (const u of users) for (const c of u.ch) {
+    if (c.type !== "wxbot" || c.bot || !c.url || !BOT_RE.test(c.url)) continue;
+    let x = cfg.bots.find(y => y.url === c.url);
+    if (!x) { x = { id: rid(8), name: c.name, url: c.url }; cfg.bots.push(x); }
+    c.bot = x.id; delete c.url; changed = true;
+  }
+  cfg.botsMig = 1;
+  await putJ(env, "cfg", cfg);
+  return changed;
 }

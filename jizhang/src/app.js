@@ -860,7 +860,7 @@ async function act(path, data, okMsg, close) {
   try { const j = await api("/api/admin/" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }
 }
 const linkOf = u => `${location.origin}/u/${u.code}`;
-const pushName = p => !p ? "没设" : p.type === "wxapp" ? `企业微信 · ${p.user}` : p.type === "bark" ? "Bark" : "PushPlus";
+const pushName = p => !p ? "没设" : p.type === "wxapp" ? `企业微信 · ${p.user}` : p.type === "wxbot" ? `群机器人 · ${(A.bots.find(x => x.id === p.bot) || {}).name || "已删"}` : p.type === "bark" ? "Bark" : "PushPlus";
 function useHtml(U) {
   const rows = [["quick", "程序直接认（不花钱）"], ["deepseek", "DeepSeek"], ["zhipu", "智谱 文字"], ["vision", "智谱 看图"], ["cf", "Cloudflare AI"], ["asr_zhipu", "智谱 听写"], ["asr_cf", "Cloudflare 听写"], ["import", "导入笔数"]];
   const cell = e => !e ? "—" : `${e.n}${e.tok ? `<br><span>${e.tok > 9999 ? Math.round(e.tok / 1000) + "k" : e.tok} tok</span>` : ""}${e.sec ? `<br><span>${Math.round(e.sec / 6) / 10} 分钟</span>` : ""}`;
@@ -894,11 +894,14 @@ function renderAdmin() {
     </div>
     <h2>用量</h2><div class="card">${useHtml(a.usage)}</div>
 <h2>设置搬家</h2>
-    <div class="card"><div class="help" style="margin-top:0">企业微信应用和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
+    <div class="card"><div class="help" style="margin-top:0">企业微信应用、群机器人和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
       <div class="row2"><button class="btn out" id="mvx">导出设置</button><button class="btn pri" id="mvm">导入设置</button></div></div>
     <h2>企业微信应用<small>用来推月报</small></h2>
     <div class="card" style="padding:4px 18px">${a.apps.map(x => `<div class="uitem"><div class="row"><b>${esc(x.name)}</b><button class="link" data-app="${x.id}">改</button></div><div class="s12">${esc(x.corpid)} · ${esc(x.agentid)}</div></div>`).join("") || '<div class="s13" style="padding:12px 0">还没有。也可以用 Bark 或 PushPlus 推</div>'}</div>
     <button class="btn out" id="adda">＋ 加企业微信应用</button>
+    <h2>企业微信群机器人<small>月报也能发到群里</small></h2>
+    <div class="card" style="padding:4px 18px">${a.bots.map(x => `<div class="uitem"><div class="row"><b>${esc(x.name)}</b><button class="link" data-bot="${x.id}">改</button></div><div class="s12">key ${esc(x.key)}${x.used.length ? ` · ${esc(x.used.join("、"))} 在用` : ""}</div></div>`).join("") || '<div class="s13" style="padding:12px 0">还没有</div>'}</div>
+    <button class="btn out" id="addb">＋ 加群机器人</button>
     <h2>月报</h2>
     <div class="card"><div class="help">每月 1 号早上 9 点给设了推送的人发上个月账单小结；1 月 1 号再加上去年的年度小结。（要在 Worker 里加 Cron 触发器 <b>0 1 * * *</b>）</div>
       ${a.lastReport ? `<div class="s12" style="margin-top:8px">上次发送：${new Date(a.lastReport.at).toLocaleString("zh-CN")}（${esc(a.lastReport.ym)}）<br>${a.lastReport.log.map(l => `${esc(l.u)} ${l.ok ? "✓" : "✗ " + esc(l.err)}`).join("<br>") || "没人设推送"}</div>` : ""}</div>`;
@@ -921,6 +924,8 @@ function renderAdmin() {
   });
   const bal = $("#bal"); if (bal) bal.onclick = async () => { try { const j = await api("/api/admin/dsbal", {}); toast(`DeepSeek 余额 ¥${j.bal.total}${+j.bal.granted ? `（赠送 ¥${j.bal.granted}）` : ""}${j.bal.ok ? "" : "\n余额不足，用不了"}`, !j.bal.ok); } catch (e) { fail(e); } };
   $("#adda").onclick = () => appSheet({});
+  $("#addb").onclick = () => botSheet(null);
+  app.querySelectorAll("[data-bot]").forEach(b => b.onclick = () => botSheet(a.bots.find(x => x.id === b.dataset.bot)));
   $("#mvx").onclick = moveExport;
   $("#mvm").onclick = moveImport;
   app.querySelectorAll("[data-app]").forEach(b => b.onclick = () => appSheet(a.apps.find(x => x.id === b.dataset.app)));
@@ -942,8 +947,9 @@ function moreSheet(u) {
 function pushSheet(u) {
   const p = u.push || { type: "" };
   const body = t => `
-    <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["wxbot", "群机器人"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
     ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="lbl">成员账号（通讯录里的「账号」，不是名字）</div><input class="field" id="pu" value="${esc(p.user || "")}">` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
+    ${t === "wxbot" ? (A.bots.length ? `<div class="lbl">发到哪个群</div><select class="field" id="pbt">${A.bots.map(x => `<option value="${x.id}"${p.bot === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="note">群里的人都能看到这个人的月报</div>` : '<div class="note">先在管理页下面加一个群机器人</div>') : ""}
     ${t === "bark" ? `<div class="lbl">Bark 地址（App 里复制，形如 https://api.day.app/xxxx）</div><input class="field" id="pb" value="">` : ""}
     ${t === "pushplus" ? `<div class="lbl">PushPlus token</div><input class="field" id="pp" value="">` : ""}
     ${t ? `<label class="row" style="margin-top:12px;justify-content:flex-start;gap:8px"><input type="checkbox" id="rp"${u.report !== false ? " checked" : ""}> 每月 1 号推月报</label>` : ""}
@@ -956,12 +962,27 @@ function pushSheet(u) {
       m.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { t = b.dataset.t; draw(); });
       m.querySelector("#ok").onclick = () => {
         const q = s => m.querySelector(s)?.value || "";
-        act("push", { id: u.id, type: t, app: q("#pa"), user: q("#pu"), url: q("#pb"), token: q("#pp"), report: m.querySelector("#rp") ? m.querySelector("#rp").checked : true }, "已保存", close);
+        act("push", { id: u.id, type: t, bot: q("#pbt"), app: q("#pa"), user: q("#pu"), url: q("#pb"), token: q("#pp"), report: m.querySelector("#rp") ? m.querySelector("#rp").checked : true }, "已保存", close);
       };
       const ts = m.querySelector("#ts"); if (ts) ts.onclick = () => act("pushtest", { id: u.id }, "发出去了，看看收到没有");
       const rn = m.querySelector("#rn"); if (rn) rn.onclick = () => act("reportnow", { id: u.id }, "月报发出去了");
     };
     draw();
+  });
+}
+function botSheet(x) {
+  sheet(x ? "改群机器人" : "加企业微信群机器人", `
+    <div class="lbl">名字（自己看的）</div><input class="field" id="bn" value="${esc(x?.name || "")}" placeholder="比如：家里人的群">
+    <div class="lbl">Webhook 地址</div><input class="field" id="bu" autocomplete="off" placeholder="${x ? `已填写（key ${esc(x.key)}），不改就空着` : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}">
+    <div class="help" style="margin-top:6px">企业微信群 → 右上角 ··· → 消息推送（或「群机器人」）→ 添加 → 复制 Webhook 地址。注意：月报发到群里，群里的人都能看到账。</div>
+    ${x ? '<button class="btn out" id="tst">往群里发条测试</button>' : ""}
+    <button class="btn pri" id="ok">保存</button>${x ? '<button class="btn del" id="dl">删除</button>' : ""}`, (m, close) => {
+    const q = s => m.querySelector(s).value;
+    m.querySelector("#ok").onclick = () => act("bot", { id: x?.id, name: q("#bn"), url: q("#bu") }, "已保存", close);
+    if (x) {
+      m.querySelector("#tst").onclick = () => act("bottest", { id: x.id }, "发出去了，看看群里收到没有");
+      m.querySelector("#dl").onclick = () => confirm(`删除「${x.name}」？`) && act("delbot", { id: x.id }, "已删除", close);
+    }
   });
 }
 function appSheet(x) {
@@ -1001,9 +1022,9 @@ else { if (location.hash) history.replaceState(null, "", location.pathname); use
 /* ---------- 设置搬家：和另一个工具（定时提醒 / 记账本）互相导入导出 ---------- */
 function moveExport() {
   api("/api/admin/export", {}).then(j => {
-    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
+    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用、${j.bots} 个群机器人${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
       <textarea class="field" id="mvc" rows="5" readonly style="font-size:12px;word-break:break-all">${esc(j.code)}</textarea>
-      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret 和 Key，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
+      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret、Key 和机器人地址，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
       <button class="btn pri" id="mvcp">复制</button>`, m => {
       m.querySelector("#mvcp").onclick = () => copy(j.code, "设置码");
     });

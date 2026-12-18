@@ -943,6 +943,11 @@ function renderAdmin() {
       <div class="sm" style="margin-top:0">推到微信用的。可以加好几个，给用户加「企业微信成员」推送对象时选用哪个。</div>
       ${A.apps.length ? A.apps.map(a => `<div class="chrow" data-app="${a.id}"><div class="n">${esc(a.name)}</div><div class="t">${esc(a.corpid)} · ${esc(a.agentid)}${a.hasSecret ? "" : " · <b style='color:var(--bad)'>没填 Secret</b>"}${a.used.length ? `<br>${esc(a.used.join("、"))} 在用` : ""}</div></div>`).join("") : `<div class="sm">还没有，点右上角「加应用」</div>`}
     </div>
+    <h2>企业微信群机器人 <button class="pill" id="addbot">＋ 加机器人</button></h2>
+    <div class="card">
+      <div class="sm" style="margin-top:0">往企业微信群里发消息用的。加在这里，给用户加「企业微信群机器人」推送对象时直接选，不用每次贴地址。</div>
+      ${A.bots.length ? A.bots.map(x => `<div class="chrow" data-bot="${x.id}"><div class="n">${esc(x.name)}</div><div class="t">key ${esc(x.key)}${x.used.length ? `<br>${esc(x.used.join("、"))} 在用` : ""}</div></div>`).join("") : `<div class="sm">还没有，点右上角「加机器人」</div>`}
+    </div>
     <h2>家里空气（路由管家）</h2>
     <div class="card">
       <div class="sm" style="margin-top:0">${A.rk ? `✅ 已填：${esc(A.rk.host)}:${A.rk.port}。打开页面时问一次路由器，点空气卡片再问一次。` : "填了以后，可以在某个用户的「更多」里打开「显示家里空气」，他们页面顶上就会显示大金传感器的读数。"}</div>
@@ -971,7 +976,7 @@ function renderAdmin() {
       <div class="row2"><button class="btn out" id="ait">试一句</button><button class="btn pri" id="ais">保存</button></div>
     </div>
 <h2>设置搬家</h2>
-    <div class="card"><div class="help" style="margin-top:0">企业微信应用和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
+    <div class="card"><div class="help" style="margin-top:0">企业微信应用、群机器人和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
       <div class="row2"><button class="btn out" id="mvx">导出设置</button><button class="btn pri" id="mvm">导入设置</button></div></div>
     <h2>发送失败通知你</h2>
     <div class="card">
@@ -1015,6 +1020,8 @@ function renderAdmin() {
   app.querySelectorAll("[data-addch]").forEach(b => (b.onclick = () => chSheet(U(b.dataset.addch), null)));
   app.querySelectorAll(".chrow").forEach(el => (el.onclick = () => { const u = U(el.dataset.u); chSheet(u, u.ch.find(x => x.id === el.dataset.c)); }));
   $("#addapp").onclick = () => appSheet(null);
+  $("#addbot").onclick = () => botSheet(null);
+  app.querySelectorAll("[data-bot]").forEach(el => (el.onclick = () => botSheet(A.bots.find(x => x.id === el.dataset.bot))));
   $("#rks").onclick = () => { const t = $("#rkt").value.trim(); if (!t) return toast("先粘贴连接设置", true); act("rk", { text: t }, "保存好了"); };
   if ($("#rkc")) $("#rkc").onclick = () => confirm("删掉路由管家的连接设置？") && act("rk", { clear: true }, "已删除");
   $("#rkg").onclick = async e => {
@@ -1063,6 +1070,26 @@ function appSheet(a) {
         e.target.disabled = false;
       };
       q("#dl").onclick = () => confirm(`删除应用「${a.name}」？`) && act("delapp", { id: a.id }, "已删除", close);
+    }
+  });
+}
+function botSheet(x) {
+  sheet(x ? esc(x.name) : "加企业微信群机器人", `
+    <div class="f"><div class="lbl">名字（自己认得就行）</div><input class="field" id="bn" value="${esc(x?.name || "")}" placeholder="比如：家里人的群"></div>
+    <div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="bu" placeholder="${x ? `已填写（key ${esc(x.key)}），不改就留空` : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
+      <div class="help">企业微信群 → 右上角 ··· → 消息推送（或「群机器人」）→ 添加 → 复制 Webhook 地址。这个地址谁拿到都能往群里发消息，别外传。</div></div>
+    ${x ? `<button class="btn out" id="tst">往群里发条测试</button>` : ""}
+    <button class="btn pri" id="ok">保存</button>
+    ${x ? `<button class="btn del" id="dl">删除这个机器人</button>` : ""}`, (m, close) => {
+    const q = s => m.querySelector(s);
+    q("#ok").onclick = () => act("bot", { id: x?.id, name: q("#bn").value, url: q("#bu").value }, "保存好了", close);
+    if (x) {
+      q("#tst").onclick = async e => {
+        e.target.disabled = true;
+        try { await api("/api/admin/bottest", { id: x.id }); toast("发出去了，看看群里收到没有"); } catch (err) { fail(err); }
+        e.target.disabled = false;
+      };
+      q("#dl").onclick = () => confirm(`删除机器人「${x.name}」？`) && act("delbot", { id: x.id }, "已删除", close);
     }
   });
 }
@@ -1198,8 +1225,12 @@ function chFields(type, ch) {
       <label class="who" style="cursor:pointer"><input type="checkbox" id="f_all" ${same && ch.users === "@all" ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">发给这个应用里的所有人</div><div class="h">应用「可见范围」里的人都会收到，不用填账号</div></div></label>
       <div class="f" id="f_userbox" style="${same && ch.users === "@all" ? "display:none" : ""}"><div class="lbl">成员账号</div><input class="field" id="f_users" value="${esc(same && ch.users !== "@all" ? ch.users : "")}" placeholder="比如 BaBa，多个用 | 隔开" autocomplete="off">
       <div class="help">企业微信管理后台 → 通讯录 → 点开成员 → 「账号」那一栏。成员要在这个应用的「可见范围」里；家人想在普通微信里收，要先用微信扫码关注你企业的「微信插件」。</div></div>`;
-    case "wxbot": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
-      <div class="help">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。</div></div>`;
+    case "wxbot": {
+      const cur = same ? ch.bot || "" : A.bots[0]?.id || "";
+      return `<div class="f"><div class="lbl">用哪个群机器人</div><select class="field" id="f_bot">${A.bots.map(x => `<option value="${x.id}" ${x.id === cur ? "selected" : ""}>${esc(x.name)}</option>`).join("")}<option value="" ${cur ? "" : "selected"}>＋ 新的机器人（填地址）</option></select></div>
+      <div class="f" id="f_urlbox" style="${cur ? "display:none" : ""}"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"}" autocomplete="off">
+      <div class="help">企业微信群 → 右上角 ··· → 消息推送 / 群机器人 → 添加 → 复制 Webhook 地址。保存后会自动加到管理页的「企业微信群机器人」里，下次直接选。</div></div>`;
+    }
     case "ding": case "feishu": return `<div class="f"><div class="lbl">Webhook 地址</div><input class="field" id="f_url" placeholder="${keepPh(ch?.url) || "https://…"}" autocomplete="off"></div>
       <div class="f"><div class="lbl">加签密钥（安全设置选了「加签」才填）</div><input class="field" id="f_secret" placeholder="${same && ch.hasSecret ? "已填写，不改就留空" : "没有就不填"}" autocomplete="off">
       ${same && ch.hasSecret ? `<label class="help"><input type="checkbox" id="f_clr"> 去掉加签密钥</label>` : ""}
@@ -1221,11 +1252,14 @@ function chSheet(u, ch) {
     ${ch ? `<button class="btn del" id="dl">删除这个推送对象</button>` : ""}`;
   sheet(`${esc(u.name)} · ${ch ? "推送对象" : "加推送对象"}`, body(), (m, close) => {
     const q = s => m.querySelector(s);
-    const bindAll = () => { const a = q("#f_all"); if (a) a.onchange = () => (q("#f_userbox").style.display = a.checked ? "none" : ""); };
+    const bindAll = () => {
+      const a = q("#f_all"); if (a) a.onchange = () => (q("#f_userbox").style.display = a.checked ? "none" : "");
+      const bt = q("#f_bot"); if (bt) bt.onchange = () => (q("#f_urlbox").style.display = bt.value ? "none" : "");
+    };
     bindAll();
     q("#f_type").onchange = e => { type = e.target.value; q("#ff").innerHTML = chFields(type, ch); bindAll(); };
     const val = id => (q("#" + id) ? q("#" + id).value : "");
-    const payload = () => ({ uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), all: !!q("#f_all")?.checked, app: val("f_app"), url: val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } });
+    const payload = () => ({ uid: u.id, ch: { id: ch?.id, name: val("f_name"), type, users: val("f_users"), all: !!q("#f_all")?.checked, app: val("f_app"), bot: val("f_bot"), url: q("#f_bot")?.value ? "" : val("f_url"), secret: val("f_secret"), token: val("f_token"), clearSecret: q("#f_clr")?.checked } });
     q("#ok").onclick = () => act("ch", payload(), "保存好了", close);
     if (ch) {
       q("#tst").onclick = async e => {
@@ -1248,9 +1282,9 @@ else { if (location.hash) history.replaceState(null, "", location.pathname); use
 /* ---------- 设置搬家：和另一个工具（定时提醒 / 记账本）互相导入导出 ---------- */
 function moveExport() {
   api("/api/admin/export", {}).then(j => {
-    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
+    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用、${j.bots} 个群机器人${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
       <textarea class="field" id="mvc" rows="5" readonly style="font-size:12px;word-break:break-all">${esc(j.code)}</textarea>
-      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret 和 Key，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
+      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret、Key 和机器人地址，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
       <button class="btn pri" id="mvcp">复制</button>`, m => {
       m.querySelector("#mvcp").onclick = () => copy(j.code, "设置码");
     });
