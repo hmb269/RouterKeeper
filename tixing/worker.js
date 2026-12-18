@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.9";
+const VERSION = "6.0";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1220,7 +1220,10 @@ function oneOffDates(s) {
     if (k < 0) return null;
     dates.add(ymdAdd(k)); used.push(x[0]);
   }
-  const s3 = s2.replace(/[一二两三四五六七八九十]+(?=[号日月])/g, t => { const n = CNUM(t); return isNaN(n) ? t : String(n); });
+  const s3 = s2.replace(/[一二两三四五六七八九十]+(?=[号日月])/g, t => { const n = CNUM(t); return isNaN(n) ? t : String(n); })
+    .replace(/(月)([一二三四五六七八九十]+)/g, (m, a, t) => { const n = CNUM(t); return isNaN(n) ? m : a + n; })
+    // 「3月18早上」没说「号」：补上
+    .replace(/(\d{1,2}月)(\d{1,2})(?![\d号日点时:：.分])/g, "$1$2号");
   for (const x of s3.matchAll(/(?:(\d{1,2})月)?(\d{1,2})[号日](?:到|至|-)(\d{1,2})[号日]/g)) {
     const mo = x[1] ? +x[1] : today.m;
     for (let dd = +x[2]; dd <= +x[3]; dd++) { const t = `${today.y}-${p2(mo)}-${p2(dd)}`; dates.add(t < today.ymd ? `${today.y + 1}${t.slice(4)}` : t); }
@@ -1260,6 +1263,9 @@ function quickParse(say, u) {
   const sb = ev0 ? ev0.used.reduce((a, x) => a.split(x).join(" "), s) : s;
   if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(sb.replace(rel, ""))) return null;
   s = s.replace(/[一二两三四五六七八九十廿]+(?=[点时号日月]|个月)/g, t => { const n = cnNum(t); return isNaN(n) ? t : String(n); });
+  // 「三月十八」后面没说「号」的日子也转成数字
+  s = s.replace(/(月)([一二三四五六七八九十廿]+)/g, (m, a, t) => { const n = cnNum(t); return isNaN(n) ? m : a + n; });
+  s = s.replace(/(\d{1,2}月)(\d{1,2})(?![\d号日点时:：.分])/g, "$1$2号");
   const used = [];
   // 时间
   const times = new Set();
