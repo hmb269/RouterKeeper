@@ -1,0 +1,995 @@
+"use strict";
+const $ = s => document.querySelector(s);
+const app = $("#app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const DAY = 864e5, WK = "日一二三四五六";
+const PAL = {
+  吃喝: ["#FFF1E6", "#C25E14"], 买菜: ["#E5F6EE", "#1E7F50"], 交通: ["#E8EFFF", "#2F5BD3"], 购物: ["#FDE7F3", "#B0306E"],
+  日用: ["#E3F5F5", "#16797A"], 住房: ["#EFEAFF", "#6440C8"], 医疗: ["#FDECEC", "#C0392B"], 孩子: ["#FFF8DB", "#8A6A00"],
+  人情: ["#FFE9EC", "#B8354B"], 娱乐: ["#ECEBFF", "#4B47C2"], 话费网费: ["#E3F2FD", "#1565A8"], 其它: ["#EEF0F4", "#5B6080"],
+  工资: ["#E5F6EE", "#1E7F50"], 红包转账: ["#FFE9EC", "#B8354B"], 其它收入: ["#E5F6EE", "#1E7F50"],
+};
+const PAL2 = [["#FFF1E6", "#C25E14"], ["#E8EFFF", "#2F5BD3"], ["#E5F6EE", "#1E7F50"], ["#FDE7F3", "#B0306E"], ["#EFEAFF", "#6440C8"], ["#FFF8DB", "#8A6A00"], ["#E3F5F5", "#16797A"]];
+function colOf(c) {
+  if (PAL[c]) return PAL[c];
+  let h = 0; for (const ch of String(c)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PAL2[h % PAL2.length];
+}
+const icHtml = c => { const [bg, fg] = colOf(c); return `<div class="ic" style="background:${bg};color:${fg}">${esc(String(c).slice(0, 1))}</div>`; };
+const SVG = {
+  month: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  year: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  all: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/></svg>',
+  set: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>',
+  cam: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+};
+
+let S = null, VIEW = "home", V = {}, BUSY = false;
+
+function toast(msg, bad) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => (t.className = bad ? "bad" : ""), bad ? 4000 : 2600);
+}
+async function api(path, data) {
+  const opt = data === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
+  let res, j;
+  try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error("网络不通，稍后再试"); }
+  if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
+  if (!res.ok || j.error) throw new Error(j.error || "出错了");
+  return j;
+}
+function fail(e) { if (e.login) return (MODE === "admin" ? adminLogin() : userLogin()); toast(e.message, true); }
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
+function rid(n = 10) { const a = "abcdefghijkmnpqrstuvwxyz23456789"; return [...crypto.getRandomValues(new Uint8Array(n))].map(x => a[x % a.length]).join(""); }
+const sum = (list, k = "out") => list.filter(e => e.k === k).reduce((a, e) => a + e.a, 0);
+const ymName = ym => { const [y, m] = ym.split("-").map(Number); return y === localParts(Date.now()).y ? `${m} 月` : `${y} 年 ${m} 月`; };
+const shiftYM = (ym, n) => { let [y, m] = ym.split("-").map(Number); m += n; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return `${y}-${String(m).padStart(2, "0")}`; };
+function dayName(d) {
+  const t = localParts(Date.now()), y = localParts(Date.now() - DAY);
+  const w = "周" + WK[new Date(d + "T00:00:00Z").getUTCDay()];
+  if (d === t.ymd) return "今天 · " + w;
+  if (d === y.ymd) return "昨天 · " + w;
+  const [yy, m, dd] = d.split("-").map(Number);
+  return (yy === t.y ? "" : yy + "年") + `${m}月${dd}日 · ${w}`;
+}
+function sheet(title, body, mount) {
+  const m = document.createElement("div");
+  m.className = "mask";
+  m.innerHTML = `<div class="sheet"><h3><span>${title}</span><button class="link" data-close>关闭</button></h3>${body}</div>`;
+  document.body.appendChild(m);
+  const close = () => m.remove();
+  m.onclick = e => { if (e.target === m || e.target.hasAttribute("data-close")) close(); };
+  mount && mount(m, close);
+  return m;
+}
+async function copy(s, what) {
+  try { await navigator.clipboard.writeText(s); toast((what || "内容") + "已复制"); }
+  catch { prompt("复制这个：", s); }
+}
+const catsOf = k => (S?.cats || []).filter(c => c.k === k).map(c => c.n);
+
+/* ======================= 用户页 ======================= */
+const UB = "/api/u/" + CODE;
+async function userLoad(quiet) {
+  let j;
+  try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
+  if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
+  S = j;
+  if (quiet && busy()) return;
+  render();
+}
+function userLogin() {
+  app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>记账本</h1><div class="s13">这是你的私人账本，输入密码打开</div>
+    <input class="field" id="pw" type="password" placeholder="密码" autocomplete="current-password"><button class="btn pri" id="go">打开</button></div>`;
+  const go = async () => {
+    try { await api(UB + "/login", { pass: $("#pw").value }); userLoad(); } catch (e) { toast(e.message, true); }
+  };
+  $("#go").onclick = go;
+  $("#pw").onkeydown = e => e.key === "Enter" && go();
+}
+const busy = () => BUSY || REC || document.querySelector(".mask") || document.activeElement?.id === "say" || ["set", "import", "short"].includes(VIEW);
+function go(view, opts = {}) { VIEW = view; V = opts; scrollTo(0, 0); render(); }
+function render() {
+  if (!S) return;
+  ({ home: renderHome, month: renderMonth, year: renderYear, all: renderAll, set: renderSet, import: renderImport, short: renderShort }[VIEW] || renderHome)();
+}
+
+/* ---------- 列表 ---------- */
+function listHtml(list, max) {
+  if (!list.length) return "";
+  let h = "", last = "";
+  const shown = max ? list.slice(0, max) : list;
+  const daySum = {};
+  for (const e of list) if (e.k === "out") daySum[e.d] = (daySum[e.d] || 0) + e.a;
+  for (const e of shown) {
+    if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${daySum[e.d] ? "支出 ¥" + yuan(daySum[e.d]) : ""}</span></div><div class="list">`; last = e.d; }
+    h += `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${e.t}${e.m ? " · " + esc(e.m) : ""}${e.s === "shot" ? " · 截图" : e.s === "import" ? " · 导入" : e.s === "siri" ? " · Siri" : ""}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`;
+  }
+  return h + "</div>";
+}
+function bindList(list, after) {
+  app.querySelectorAll(".it[data-id]").forEach(el => el.onclick = () => {
+    const e = list.find(x => x.id === el.dataset.id);
+    if (e) editSheet(e, after);
+  });
+}
+function flash(ids) {
+  for (const id of ids) { const el = app.querySelector(`.it[data-id="${id}"]`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "nearest" }); } }
+}
+
+/* ---------- 首页 ---------- */
+function renderHome() {
+  const now = localParts(Date.now()), list = S.list || [];
+  const out = sum(list), inc = sum(list, "in"), b = S.budget;
+  const pct = b ? Math.min(100, Math.round(out / b * 100)) : 0;
+  const daysLeft = new Date(Date.UTC(now.y, now.m, 0)).getUTCDate() - now.d + 1;
+  app.innerHTML = `
+    <div class="top"><div class="kicker">${now.m}月 · ${esc(S.name)}</div><div class="lock">🔒 只有你能看</div></div>
+    <div class="card" style="margin-top:12px">
+      <div class="s13">这个月花了</div>
+      <div class="big">¥${yuan(out)}</div>
+      ${b ? `<div class="barbg${out > b ? " over" : ""}"><div style="width:${pct}%"></div></div>
+        <div class="row s13" style="margin-top:8px"><span>预算 ¥${yuan(b)} · ${out > b ? `超了 ¥${yuan(out - b)}` : `还剩 ¥${yuan(b - out)}`}</span><span>${out <= b && daysLeft > 0 ? `每天可花 ¥${yuan(Math.floor((b - out) / daysLeft))}` : ""}</span></div>` : ""}
+      <div class="row s13" style="margin-top:${b ? 4 : 8}px"><span>${S.prevOut ? `上个月一共 ¥${yuan(S.prevOut)}` : `记了 ${list.length} 笔`}</span><span>${inc ? `收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
+    </div>
+    <div class="nav">
+      <button data-v="month">${SVG.month}月报</button><button data-v="year">${SVG.year}年报</button>
+      <button data-v="all">${SVG.all}全部</button><button data-v="set">${SVG.set}设置</button>
+    </div>
+    ${list.length ? listHtml(list, 60) + (list.length > 60 ? `<button class="btn out" id="more">看这个月全部 ${list.length} 笔</button>` : "")
+      : `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`}
+    <div class="dockfade"></div>
+    <div class="dock">
+      <button class="rb mic" id="mic" aria-label="说一句">${SVG.mic}</button>
+      <input id="say" placeholder="说一句或打字" enterkeyhint="done" autocomplete="off" value="${esc(store("jz_say") || "")}">
+      <button class="go" id="add">记一笔</button>
+      ${S.shot ? `<button class="rb cam" id="cam" aria-label="截图识别">${SVG.cam}</button>` : ""}
+    </div>`;
+  app.querySelectorAll(".nav [data-v]").forEach(x => x.onclick = () => go(x.dataset.v, x.dataset.v === "month" ? { ym: now.ym } : x.dataset.v === "year" ? { y: now.y } : {}));
+  const more = $("#more"); if (more) more.onclick = () => go("month", { ym: now.ym });
+  bindList(list, () => userLoad(true));
+  const say = $("#say");
+  say.oninput = () => store("jz_say", say.value);
+  say.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addSay(); } };
+  $("#add").onclick = () => addSay();
+  $("#mic").onclick = () => REC ? stopRec() : startMR();
+  const cam = $("#cam"); if (cam) cam.onclick = pickShot;
+  if (window.__hl) { flash(window.__hl); window.__hl = null; }
+}
+async function addSay(fromVoice) {
+  const say = $("#say"), v = say.value.trim();
+  if (!v) return toast("先说一句或打字，比如：午饭 25", true);
+  if (BUSY) return;
+  BUSY = true;
+  const btn = $("#add"); btn.disabled = true; btn.textContent = "认…";
+  try {
+    const j = await api(UB + "/parse", { say: v, voice: !!fromVoice });
+    const items = j.items.map(x => ({ ...x, id: rid() }));
+    say.value = ""; store("jz_say", "");
+    if (items.length === 1) await saveItems(items, [], true);
+    else confirmSheet(items, `听出了 ${items.length} 笔，对一下`);
+  } catch (e) { fail(e); }
+  BUSY = false;
+  const b2 = $("#add"); if (b2) { b2.disabled = false; b2.textContent = "记一笔"; }
+}
+async function saveItems(items, learn, single) {
+  const j = await api(UB + "/save", { items, learn });
+  S.list = j.list;
+  window.__hl = j.items.map(e => e.id);
+  if (VIEW === "home") render(); else userLoad(true);
+  const e = j.items[0];
+  if (single) toast(e.q ? `记好了：${e.n} ¥${yuan(e.a)}\n分类拿不准，点它选一下` : `✓ ${e.c} · ${e.n} ¥${yuan(e.a)}`);
+  else toast(`✓ 记好了 ${j.items.length} 笔，共 ¥${yuan(j.items.reduce((a, x) => a + (x.k === "out" ? x.a : 0), 0))}`);
+  return j;
+}
+// 一句话说了几笔 / 截图：先对一下再记
+function confirmSheet(items, title) {
+  const orig = items.map(e => e.c);
+  const rowHtml = (e, i) => {
+    const cats = catsOf(e.k);
+    return `<div class="pitem" data-i="${i}">
+      <div class="row2"><input data-f="n" value="${esc(e.n)}" placeholder="花在什么上"><input data-f="a" value="${yuan(e.a).replace(/,/g, "")}" inputmode="decimal" style="flex:0 0 96px;text-align:right"><button class="x" data-del title="删掉这笔">✕</button></div>
+      <div class="row2" style="margin-top:8px"><select data-f="c">${cats.map(c => `<option${c === e.c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select><select data-f="k" style="flex:0 0 80px"><option value="out"${e.k === "out" ? " selected" : ""}>支出</option><option value="in"${e.k === "in" ? " selected" : ""}>收入</option></select><input data-f="d" type="date" value="${e.d || localParts(Date.now()).ymd}" style="flex:0 0 140px"></div>
+      ${e.q ? '<div class="s12" style="margin-top:6px;color:#8A6A00">分类拿不准，看一下对不对</div>' : ""}
+    </div>`;
+  };
+  sheet(title, `<div id="pl"></div><button class="btn pri" id="ok">都记上</button>`, (m, close) => {
+    const pl = m.querySelector("#pl");
+    const draw = () => { pl.innerHTML = items.map(rowHtml).join("") || '<div class="empty">都删掉了</div>'; };
+    draw();
+    pl.oninput = pl.onchange = ev => {
+      const box = ev.target.closest(".pitem"); if (!box) return;
+      const e = items[+box.dataset.i], f = ev.target.dataset.f;
+      if (f === "a") e.a = Math.round(parseFloat(ev.target.value) * 100) || 0;
+      else if (f === "k") { e.k = ev.target.value; e.c = catsOf(e.k).slice(-1)[0]; draw(); }
+      else if (f === "c") { e.c = ev.target.value; e.q = 0; }
+      else e[f] = ev.target.value;
+    };
+    pl.onclick = ev => { if (ev.target.hasAttribute("data-del")) { const i = +ev.target.closest(".pitem").dataset.i; items.splice(i, 1); orig.splice(i, 1); draw(); } };
+    m.querySelector("#ok").onclick = async ev => {
+      if (!items.length) return close();
+      if (items.some(e => !(e.a > 0))) return toast("有一笔金额不对", true);
+      ev.target.disabled = true;
+      const learn = items.filter((e, i) => e.c !== orig[i]).map(e => e.id);
+      items.forEach(e => { e.q = 0; });
+      try { await saveItems(items, learn); close(); } catch (er) { fail(er); ev.target.disabled = false; }
+    };
+  });
+}
+// 改一笔
+function editSheet(e0, after) {
+  const e = { ...e0 }, fromYM = e0.d.slice(0, 7);
+  const body = () => `
+    <div class="seg" style="margin-bottom:4px"><button data-k="out" class="${e.k === "out" ? "on" : ""}">支出</button><button data-k="in" class="${e.k === "in" ? "on" : ""}">收入</button></div>
+    <div class="row2"><div><div class="lbl">花在什么上</div><input class="field" id="en" value="${esc(e.n)}"></div><div style="flex:0 0 120px"><div class="lbl">金额（元）</div><input class="field" id="ea" inputmode="decimal" value="${yuan(e.a).replace(/,/g, "")}"></div></div>
+    <div class="lbl">分类${e0.q ? '（AI 拿不准，选一个，以后同样的就记住了）' : "（改了以后，同样的名字会自动记住）"}</div>
+    <div class="chips" id="ec">${catsOf(e.k).map(c => `<button class="${c === e.c ? "on" : ""}">${esc(c)}</button>`).join("")}</div>
+    <div class="row2"><div><div class="lbl">日期</div><input class="field" id="ed" type="date" value="${e.d}"></div><div><div class="lbl">时间</div><input class="field" id="et" type="time" value="${e.t}"></div></div>
+    <div class="lbl">备注</div><input class="field" id="em" value="${esc(e.m || "")}" placeholder="可以不填">
+    <button class="btn pri" id="sv">保存</button><button class="btn del" id="dl">删除这笔</button>`;
+  sheet("改一笔", `<div id="eb"></div>`, (m, close) => {
+    const eb = m.querySelector("#eb");
+    const keep = () => { e.n = m.querySelector("#en").value; e.a = Math.round(parseFloat(m.querySelector("#ea").value) * 100) || 0; e.d = m.querySelector("#ed").value; e.t = m.querySelector("#et").value; e.m = m.querySelector("#em").value; };
+    const draw = () => {
+      eb.innerHTML = body();
+      eb.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { keep(); e.k = b.dataset.k; if (!catsOf(e.k).includes(e.c)) e.c = catsOf(e.k).slice(-1)[0]; draw(); });
+      eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { keep(); e.c = b.textContent; draw(); });
+      eb.querySelector("#sv").onclick = async ev => {
+        keep();
+        if (!(e.a > 0)) return toast("金额不对", true);
+        if (!e.d) return toast("选一个日期", true);
+        ev.target.disabled = true;
+        const learn = e.c !== e0.c || e0.q ? [e.id] : [];
+        try {
+          const j = await api(UB + "/save", { items: [{ ...e, q: 0 }], learn, from: fromYM });
+          S.list = j.list;
+          close(); toast("已保存" + (learn.length && e.c !== e0.c ? `，以后「${e.n.slice(0, 12)}」都记到${e.c}` : ""));
+          after ? after() : render();
+        } catch (er) { fail(er); ev.target.disabled = false; }
+      };
+      eb.querySelector("#dl").onclick = async () => {
+        if (!confirm(`删除「${e0.n} ¥${yuan(e0.a)}」？`)) return;
+        try { const j = await api(UB + "/del", { id: e0.id, ym: fromYM }); S.list = j.list; close(); toast("已删除"); after ? after() : render(); } catch (er) { fail(er); }
+      };
+    };
+    draw();
+  });
+}
+
+/* ---------- 截图 / 照片识别 ---------- */
+function pickShot() {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*";
+  inp.onchange = () => inp.files[0] && sendShot(inp.files[0]);
+  inp.click();
+}
+async function shrink(file, max = 1280) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.82).split(",")[1];
+  } finally { URL.revokeObjectURL(url); }
+}
+async function sendShot(file) {
+  if (BUSY) return;
+  BUSY = true;
+  toast("⏳ 正在看图…");
+  try {
+    const image = await shrink(file);
+    const j = await api(UB + "/shot", { image, mime: "image/jpeg" });
+    confirmSheet(j.items.map(x => ({ ...x, id: rid() })), "从图里认出来的，对一下");
+  } catch (e) { fail(e); }
+  BUSY = false;
+}
+
+/* ---------- 语音：每次录音都重新开麦克风，录完马上关，交给服务器听写 ---------- */
+let REC = null;
+const MIC = { stream: null };
+function stopMic() { if (MIC.stream) { MIC.stream.getTracks().forEach(t => t.stop()); MIC.stream = null; } }
+document.addEventListener("visibilitychange", () => { if (document.hidden && REC) stopRec(true); });
+function micUI(on, busy) {
+  const m = $("#mic"), say = $("#say");
+  if (m) { m.classList.toggle("on", !!on); m.innerHTML = busy ? "⏳" : on ? SVG.stop : SVG.mic; m.disabled = !!busy; }
+  if (say) say.placeholder = on ? "🔴 正在录音 0 秒…说完点 ■" : busy ? "⏳ 正在转成文字…" : "说一句或打字";
+}
+async function startMR() {
+  if (!S.asr) return toast("管理员还没开语音听写。可以点输入框，用键盘上的话筒说", true);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast("这个浏览器不能录音，可以点输入框，用键盘上的话筒说", true);
+  if (REC) return;
+  stopMic();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { return toast("没有麦克风权限。到 设置 里允许这个网站（或 Safari）用麦克风", true); }
+  MIC.stream = stream;
+  let mr;
+  try { mr = new MediaRecorder(stream); } catch { stopMic(); return toast("录音没开起来，再点一次", true); }
+  const chunks = [];
+  let cancel = false;
+  mr.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
+  mr.onstop = () => { stopMic(); if (!cancel) sendVoice(new Blob(chunks, { type: mr.mimeType || "audio/mp4" })); else micUI(false); };
+  try { mr.start(); } catch { stopMic(); return toast("录音没开起来，再点一次", true); }
+  REC = { mr, t0: Date.now(), timer: setTimeout(stopRec, 30000), cancel: () => { cancel = true; } };
+  REC.tick = setInterval(() => { const say = $("#say"); if (say && REC) say.placeholder = `🔴 正在录音 ${Math.floor((Date.now() - REC.t0) / 1000)} 秒…说完点 ■`; }, 250);
+  const say = $("#say"); if (say) say.value = "";
+  micUI(true);
+}
+function stopRec(cancel) {
+  if (!REC) return;
+  const r = REC; REC = null;
+  clearTimeout(r.timer); clearInterval(r.tick);
+  if (cancel) r.cancel();
+  if (r.mr.state !== "inactive") r.mr.stop(); else stopMic();
+  micUI(false, !cancel);
+}
+async function toWav16k(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
+  const ab = await blob.arrayBuffer();
+  const buf = await new Promise((res, rej) => { const p = ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
+  try { ctx.close(); } catch {}
+  const len = Math.max(1, Math.ceil(buf.duration * 16000));
+  const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext, off = new OC(1, len, 16000);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start(0);
+  const out = await off.startRendering(), pcm = out.getChannelData(0);
+  const dv = new DataView(new ArrayBuffer(44 + pcm.length * 2)), w = (o, str) => [...str].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); dv.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) { const v = Math.max(-1, Math.min(1, pcm[i])); dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true); }
+  const u8 = new Uint8Array(dv.buffer);
+  let bin = "";
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function sendVoice(blob) {
+  let ok = false;
+  try {
+    if (blob.size < 1500) throw new Error("没录到声音，再说一次");
+    const audio = await toWav16k(blob);
+    const j = await api(UB + "/voice", { audio });
+    const say = $("#say"); if (say) say.value = j.text;
+    ok = true;
+  } catch (e) { fail(e); }
+  micUI(false);
+  if (ok) addSay(true);
+}
+
+/* ---------- 月报 ---------- */
+function catBars(cats, total, sel) {
+  const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+  if (!arr.length) return '<div class="s13">还没有支出</div>';
+  const max = arr[0][1];
+  return arr.map(([c, a]) => `<div class="cbar${sel === c ? " on" : ""}" data-c="${esc(c)}"><div class="row"><span>${esc(c)}</span><span>¥${yuan(a)} <span class="s12">${Math.round(a / total * 100)}%</span></span></div><div class="barbg"><div style="width:${Math.max(2, a / max * 100)}%;background:${colOf(c)[1]}"></div></div></div>`).join("");
+}
+function sumCats(list, k = "out") { const r = {}; for (const e of list) if (e.k === k) r[e.c] = (r[e.c] || 0) + e.a; return r; }
+async function renderMonth() {
+  const ym = V.ym || localParts(Date.now()).ym, cur = localParts(Date.now()).ym;
+  if (!V.data || V.data.ym !== ym) {
+    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+    $("#bk").onclick = () => go("home");
+    try { V.data = await api(UB + "/month", { ym }); } catch (e) { return fail(e); }
+    if (VIEW !== "month" || V.ym !== ym && V.ym) return;
+  }
+  const d = V.data, list = d.list, out = sum(list), inc = sum(list, "in"), cats = sumCats(list);
+  const shown = V.cat ? list.filter(e => e.c === V.cat) : list;
+  const diff = out - d.prevOut;
+  app.innerHTML = `
+    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${ymName(ym)}</h1><button class="circ" id="nx"${ym >= cur ? " disabled" : ""}>›</button></div>
+    <div class="card">
+      <div class="s13">支出</div><div class="big">¥${yuan(out)}</div>
+      <div class="row s13" style="margin-top:6px"><span>${d.prevOut ? `比上个月${diff >= 0 ? "多" : "少"} ¥${yuan(Math.abs(diff))}` : "上个月没记账"}</span><span>${list.length} 笔${inc ? ` · 收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
+    </div>
+    <div class="card"><div class="row" style="margin-bottom:4px"><b>花在哪了</b><span class="s12">${V.cat ? "点同一个取消" : "点一项只看它"}</span></div>${catBars(cats, out, V.cat)}</div>
+    <div class="card"><div class="row"><b>✨ AI 小结</b><button class="link" id="ai">${d.summary ? "重新生成" : "生成"}</button></div>
+      <div class="ai" id="ait">${d.summary ? esc(d.summary.text) : list.length ? '<span class="s13">点「生成」，AI 帮你看看这个月钱花哪了、怎么省</span>' : '<span class="s13">这个月还没账</span>'}</div></div>
+    <h2>${V.cat ? esc(V.cat) + " 的账" : "这个月的账"}<small>${V.cat ? "¥" + yuan(sum(shown)) : ""}</small></h2>
+    ${listHtml(shown) || '<div class="empty">没有</div>'}
+    <button class="btn out" id="bk2">返回首页</button>`;
+  $("#pv").onclick = () => go("month", { ym: shiftYM(ym, -1) });
+  $("#nx").onclick = () => go("month", { ym: shiftYM(ym, 1) });
+  $("#bk2").onclick = () => go("home");
+  app.querySelectorAll(".cbar").forEach(x => x.onclick = () => { V.cat = V.cat === x.dataset.c ? "" : x.dataset.c; renderMonth(); });
+  bindList(list, () => { V.data = null; renderMonth(); });
+  $("#ai").onclick = async ev => {
+    if (!list.length) return toast("这个月还没账", true);
+    ev.target.disabled = true; $("#ait").innerHTML = '<span class="s13">⏳ AI 正在看…</span>';
+    try { const j = await api(UB + "/summary", { ym }); d.summary = j.summary; } catch (e) { fail(e); }
+    renderMonth();
+  };
+}
+
+/* ---------- 年报 ---------- */
+async function renderYear() {
+  const y = V.y || localParts(Date.now()).y, cy = localParts(Date.now()).y;
+  if (!V.data || V.data.y !== y) {
+    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+    $("#bk").onclick = () => go("home");
+    try { V.data = await api(UB + "/year", { y }); } catch (e) { return fail(e); }
+    if (VIEW !== "year") return;
+  }
+  const d = V.data, max = Math.max(1, ...d.months.map(m => m.out));
+  const done = d.months.filter(m => m.n);
+  const avg = done.length ? Math.round(d.out / done.length) : 0;
+  const hi = done.slice().sort((a, b) => b.out - a.out)[0];
+  app.innerHTML = `
+    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${y} 年</h1><button class="circ" id="nx"${y >= cy ? " disabled" : ""}>›</button></div>
+    <div class="card">
+      <div class="s13">一年花了</div><div class="big">¥${yuan(d.out)}</div>
+      <div class="row s13" style="margin-top:6px"><span>收入 <b style="color:var(--ok)">¥${yuan(d.inc)}</b>${d.inc ? ` · 结余 ¥${yuan(d.inc - d.out)}` : ""}</span><span>${d.n} 笔</span></div>
+      <div class="row s13"><span>${avg ? `平均每月 ¥${yuan(avg)}` : ""}</span><span>${d.lastOut ? `去年 ¥${yuan(d.lastOut)}` : ""}</span></div>
+      <div class="bars">${d.months.map((m, i) => `<div data-ym="${m.ym}"><i style="height:${Math.max(2, m.out / max * 90)}px;${hi && hi.ym === m.ym ? "background:var(--bad)" : m.n ? "" : "background:#DADCEB"}"></i><span>${i + 1}</span></div>`).join("")}</div>
+      ${hi ? `<div class="s12" style="margin-top:6px">花得最多是 ${+hi.ym.slice(5)} 月 ¥${yuan(hi.out)} · 点柱子看那个月</div>` : ""}
+    </div>
+    <div class="card"><b>花在哪了</b><div style="margin-top:4px">${catBars(d.cats, d.out)}</div></div>
+    ${d.topNames.length ? `<div class="card"><b>最常花钱的</b><div class="kv" style="margin-top:8px">${d.topNames.map(x => `<div class="row"><span>${esc(x.n)}</span><span class="s13">${x.c} 次 · ¥${yuan(x.a)}</span></div>`).join("")}</div></div>` : ""}
+    <div class="card"><div class="row"><b>✨ AI 年度小结</b><button class="link" id="ai">${d.summary ? "重新生成" : "生成"}</button></div>
+      <div class="ai" id="ait">${d.summary ? esc(d.summary.text) : d.n ? '<span class="s13">点「生成」，AI 帮你回顾这一年</span>' : '<span class="s13">这一年还没账</span>'}</div></div>
+    <button class="btn out" id="bk2">返回首页</button>`;
+  $("#pv").onclick = () => go("year", { y: y - 1 });
+  $("#nx").onclick = () => go("year", { y: y + 1 });
+  $("#bk2").onclick = () => go("home");
+  app.querySelectorAll(".bars [data-ym]").forEach(x => x.onclick = () => go("month", { ym: x.dataset.ym }));
+  $("#ai").onclick = async ev => {
+    if (!d.n) return toast("这一年还没账", true);
+    ev.target.disabled = true; $("#ait").innerHTML = '<span class="s13">⏳ AI 正在看…</span>';
+    try { const j = await api(UB + "/summary", { y }); d.summary = j.summary; } catch (e) { fail(e); }
+    renderYear();
+  };
+}
+
+/* ---------- 全部：搜索、筛选、导出 ---------- */
+async function renderAll() {
+  V.f = V.f || { q: "", y: "", c: "", k: "" };
+  const f = V.f;
+  if (!V.data) {
+    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+    $("#bk").onclick = () => go("home");
+    try { V.data = await api(UB + "/all", f); } catch (e) { return fail(e); }
+    if (VIEW !== "all") return;
+  }
+  const d = V.data, cats = [...new Set((S.cats || []).map(c => c.n))];
+  app.innerHTML = `
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>全部账单</h1><span style="width:48px"></span></div>
+    <div class="search">${SVG.all.replace("<svg", '<svg width="18" height="18" stroke="#8A8FAA"')}<input id="q" placeholder="搜名字、备注，比如：火锅" value="${esc(f.q)}" enterkeyhint="search"></div>
+    <div class="filters">
+      <select id="fy"><option value="">全部年份</option>${(d.years || []).map(y => `<option${f.y === y ? " selected" : ""}>${y}</option>`).join("")}</select>
+      <select id="fc"><option value="">全部分类</option>${cats.map(c => `<option${f.c === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select id="fk"><option value="">收支都看</option><option value="out"${f.k === "out" ? " selected" : ""}>只看支出</option><option value="in"${f.k === "in" ? " selected" : ""}>只看收入</option></select>
+    </div>
+    <div class="stat">找到 <b>${d.total}</b> 笔 · 支出 <b>¥${yuan(d.out)}</b>${d.inc ? ` · 收入 <b>¥${yuan(d.inc)}</b>` : ""}${d.total > d.list.length ? `<br>只显示最近 ${d.list.length} 笔，导出能拿到全部` : ""}</div>
+    ${listHtml(d.list) || '<div class="empty">没找到</div>'}
+    <button class="btn acc" id="ex">导出成表格（Excel 能打开）</button>
+    <div class="s12" style="text-align:center;margin-top:6px">按上面的筛选条件导出</div>`;
+  $("#bk").onclick = () => go("home");
+  const refetch = () => { V.data = null; renderAll(); };
+  let tm;
+  $("#q").oninput = e => { f.q = e.target.value; clearTimeout(tm); tm = setTimeout(refetch, 500); };
+  $("#q").onkeydown = e => { if (e.key === "Enter") { e.target.blur(); clearTimeout(tm); refetch(); } };
+  $("#fy").onchange = e => { f.y = e.target.value; refetch(); };
+  $("#fc").onchange = e => { f.c = e.target.value; refetch(); };
+  $("#fk").onchange = e => { f.k = e.target.value; refetch(); };
+  bindList(d.list, refetch);
+  $("#ex").onclick = () => exportCSV(f);
+}
+async function exportCSV(f) {
+  let j;
+  try { j = await api(UB + "/all", { ...f, full: 1 }); } catch (e) { return fail(e); }
+  if (!j.list.length) return toast("没有可导出的", true);
+  const q = s => /[",\n]/.test(s) ? `"${String(s).replace(/"/g, '""')}"` : s;
+  const rows = [["日期", "时间", "收支", "分类", "名称", "金额", "备注"]].concat(j.list.map(e => [e.d, e.t, e.k === "in" ? "收入" : "支出", e.c, e.n, (e.a / 100).toFixed(2), e.m || ""]));
+  const csv = "\uFEFF" + rows.map(r => r.map(x => q(String(x))).join(",")).join("\r\n");
+  const name = `记账本_${f.y || "全部"}${f.c ? "_" + f.c : ""}_${localParts(Date.now()).ymd}.csv`;
+  const file = new File([csv], name, { type: "text/csv" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`已导出 ${j.list.length} 笔`);
+}
+
+/* ---------- 设置：预算、分类、记住的改法 ---------- */
+function renderSet() {
+  const outs = catsOf("out"), ins = catsOf("in"), rules = Object.entries(S.rules || {});
+  const grid = (arr, k) => `<div class="catgrid">${arr.map(c => { const [bg, fg] = colOf(c); return `<button data-c="${esc(c)}" data-k="${k}"><b style="background:${bg};color:${fg}">${esc(c.slice(0, 1))}</b>${esc(c)}</button>`; }).join("")}<button class="add" data-add="${k}"><b>＋</b>加一个</button></div>`;
+  app.innerHTML = `
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
+    <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
+      <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
+    <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
+      <div style="margin-top:16px"><b>收入分类</b></div><div style="margin-top:10px">${grid(ins, "in")}</div></div>
+    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过分类，以后同样的名字就自动这样分</div>
+      ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
+    <div class="card" style="padding:4px 18px">
+      <div class="it" id="gimp"><div class="ic" style="background:#FFF1E6;color:#C25E14">⇩</div><div class="tx"><div class="nm">导入账单</div><div class="sb">支付宝、微信导出的账单，或别的记账软件的表格</div></div><span class="s13">›</span></div>
+      <div class="it" id="gsc"><div class="ic" style="background:#ECECFB;color:#5B5BD6">⌘</div><div class="tx"><div class="nm">快捷指令 / Siri / 截图记账</div><div class="sb">说一句就记上；轻点手机背面截图记账</div></div><span class="s13">›</span></div>
+      <div class="it" id="gpw"><div class="ic" style="background:#EEF0F4;color:#5B6080">🔑</div><div class="tx"><div class="nm">改密码</div></div><span class="s13">›</span></div>
+      <div class="it" id="glo"><div class="ic" style="background:#FDECEC;color:#C0392B">⎋</div><div class="tx"><div class="nm">退出登录</div><div class="sb">这台手机上要重新输密码才能看</div></div></div>
+    </div>
+    <div class="s12" style="text-align:center;margin:16px 0">记账本 ${esc(window.APPV)} · 账只有你自己能看，管理员也看不到</div>`;
+  $("#bk").onclick = () => go("home");
+  const saveSet = async (data, msg) => {
+    try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg || "已保存"); renderSet(); } catch (e) { fail(e); }
+  };
+  $("#bds").onclick = () => saveSet({ budget: Math.round((parseFloat($("#bd").value) || 0) * 100) }, "预算已保存");
+  app.querySelectorAll(".catgrid [data-c]").forEach(b => b.onclick = () => {
+    const c = b.dataset.c, k = b.dataset.k;
+    sheet(`分类「${esc(c)}」`, `<div class="lbl">改名（以前的账也会跟着改）</div><input class="field" id="cn" value="${esc(c)}" maxlength="8"><button class="btn pri" id="cs">改名</button><button class="btn del" id="cd">删掉这个分类</button><div class="help">删掉后，以前记在「${esc(c)}」的账还在，只是以后选不到它。</div>`, (m, close) => {
+      m.querySelector("#cs").onclick = () => {
+        const n = m.querySelector("#cn").value.trim();
+        if (!n || n === c) return close();
+        if (S.cats.some(x => x.n === n && x.k === k)) return toast("已经有这个分类了", true);
+        close(); saveSet({ cats: S.cats.map(x => x.n === c && x.k === k ? { n, k } : x), rename: { from: c, to: n, k } }, "已改名");
+      };
+      m.querySelector("#cd").onclick = () => { close(); saveSet({ cats: S.cats.filter(x => !(x.n === c && x.k === k)) }, "已删掉"); };
+    });
+  });
+  app.querySelectorAll(".catgrid [data-add]").forEach(b => b.onclick = () => {
+    const k = b.dataset.add;
+    const n = (prompt(k === "in" ? "新的收入分类叫什么？（最多 8 个字）" : "新的支出分类叫什么？（最多 8 个字，比如：宠物）") || "").trim().slice(0, 8);
+    if (!n) return;
+    if (S.cats.some(x => x.n === n && x.k === k)) return toast("已经有这个分类了", true);
+    saveSet({ cats: [...S.cats, { n, k }] }, "加好了");
+  });
+  app.querySelectorAll("[data-rk]").forEach(b => b.onclick = () => { const r = { ...S.rules }; delete r[b.dataset.rk]; saveSet({ rules: r }, "已删掉"); });
+  $("#gimp").onclick = () => go("import");
+  $("#gsc").onclick = () => go("short");
+  $("#gpw").onclick = () => sheet("改密码", `<input class="field" id="np" type="password" placeholder="新密码，至少 4 位" autocomplete="new-password"><button class="btn pri" id="ok">保存</button><div class="help" style="margin-top:8px">改了以后，别的手机上要用新密码重新登录。</div>`, (m, close) => {
+    m.querySelector("#ok").onclick = async () => { try { await api(UB + "/pass", { pass: m.querySelector("#np").value }); close(); toast("密码已改"); } catch (e) { fail(e); } };
+  });
+  $("#glo").onclick = async () => { if (!confirm("退出登录？")) return; await api("/api/ulogout", {}).catch(() => {}); location.reload(); };
+}
+
+/* ---------- 导入账单 ---------- */
+const SRC = [
+  ["ali", "支付宝", "#E8EFFF", "#1677FF", "支", "CSV 文件"],
+  ["wx", "微信", "#E5F6EE", "#07C160", "微", "Excel 文件"],
+  ["other", "其它", "#EEF0F4", "#5B6080", "表", "CSV / Excel"],
+];
+const HOWTO = {
+  ali: `<ol class="steps"><li>打开支付宝 → <b>我的</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>开具交易流水证明</b> → <b>用于个人对账</b></li><li>选时间范围，填邮箱，申请</li><li>邮件里的压缩包解压（密码在支付宝通知里），里面的 <b>.csv</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
+  wx: `<ol class="steps"><li>打开微信 → <b>我</b> → <b>服务</b> → <b>钱包</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>下载账单</b> → <b>用于个人对账</b></li><li>选时间，发到邮箱</li><li>邮件里的压缩包解压（密码在微信支付公众号里），里面的 <b>.xlsx</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
+  other: `<div class="help" style="margin:8px 0">别的记账软件导出的 CSV 或 Excel 都行，只要第一行有「日期/时间」和「金额」这样的表头。本记账本「全部 → 导出」的表格也能导回来。</div>`,
+};
+function renderImport() {
+  V.src = V.src || "ali";
+  const r = V.res;
+  app.innerHTML = `
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>导入账单</h1><span style="width:48px"></span></div>
+    <div class="src">${SRC.map(([k, n, bg, fg, g, sub]) => `<button data-s="${k}" class="${V.src === k ? "on" : ""}"><b style="background:${bg};color:${fg}">${g}</b>${n}<small>${sub}</small></button>`).join("")}</div>
+    ${HOWTO[V.src]}
+    <button class="btn acc" id="pick">${V.busy ? "⏳ 正在读…" : "选账单文件"}</button>
+    ${r ? `<div class="card" style="margin-top:14px">
+      <div class="row"><b>${esc(V.fname || "")}</b></div>
+      <div class="s13" style="margin:4px 0 10px">${r.from ? `${r.from} 到 ${r.to}` : ""}</div>
+      <div class="kv">
+        <div class="row"><span>读到</span><b>${r.read + (V.refund || 0)} 笔</b></div>
+        <div class="row"><span>要导入</span><b style="color:var(--acc)">${r.fresh} 笔</b></div>
+        ${r.skip.dup ? `<div class="row"><span>已经记过的（同一时间同金额）</span><span>跳过 ${r.skip.dup}</span></div>` : ""}
+        ${r.skip.self ? `<div class="row"><span>转给自己 / 提现 / 理财，不算花钱</span><span>跳过 ${r.skip.self}</span></div>` : ""}
+        ${V.refund ? `<div class="row"><span>退款（已从原来那笔里扣掉）</span><span>${V.refund}</span></div>` : ""}
+        ${r.skip.bad ? `<div class="row"><span>失败 / 关闭的交易</span><span>跳过 ${r.skip.bad}</span></div>` : ""}
+        <div class="row"><span>支出 / 收入</span><span>¥${yuan(r.out)} / ¥${yuan(r.inc)}</span></div>
+      </div>
+      ${r.unknown ? `<div class="note">有 ${r.unknown} 个商家分不出类，导入时交给 AI 分；还分不出的放「其它」，标黄让你确认</div>` : ""}
+      ${r.dry ? `${r.sample.length ? `<div class="lbl">前几笔看一下</div><div class="list">${r.sample.map(e => `<div class="it">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}</div><div class="sb">${esc(e.c)} · ${e.d} ${e.t}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`).join("")}</div>` : ""}
+        ${r.fresh ? `<button class="btn pri" id="doit">导入这 ${r.fresh} 笔</button>` : '<div class="note ok-note">没有新的账要导入</div>'}`
+      : `<div class="note ok-note">✓ 导入好了 ${r.fresh} 笔</div><button class="btn pri" id="home">回首页看看</button>`}
+    </div>` : ""}`;
+  $("#bk").onclick = () => go("set");
+  app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { V.src = b.dataset.s; renderImport(); });
+  $("#pick").onclick = () => {
+    if (V.busy) return;
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = ".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    inp.onchange = () => inp.files[0] && readBill(inp.files[0]);
+    inp.click();
+  };
+  const doit = $("#doit");
+  if (doit) doit.onclick = async () => {
+    doit.disabled = true; doit.textContent = "⏳ 正在导入（AI 在分类，可能要几十秒）…";
+    try { V.res = await api(UB + "/import", { rows: V.rows, commit: 1 }); V.res.dry = false; V.rows = null; } catch (e) { fail(e); }
+    renderImport();
+  };
+  const h = $("#home"); if (h) h.onclick = () => { go("home"); userLoad(true); };
+}
+async function readBill(file) {
+  V.busy = true; V.res = null; V.fname = file.name; renderImport();
+  try {
+    let table;
+    if (/\.xlsx$/i.test(file.name)) table = await readXlsx(await file.arrayBuffer());
+    else if (/\.xls$/i.test(file.name)) throw new Error("老的 .xls 格式读不了：用 Excel 或 Numbers 打开，另存为 .xlsx 或 .csv 再导入");
+    else table = parseCSV(decodeText(await file.arrayBuffer()));
+    const { rows, refund } = billRows(table);
+    if (!rows.length) throw new Error("没在文件里找到账单（要有「时间」「金额」这样的表头）");
+    V.rows = rows; V.refund = refund;
+    V.res = await api(UB + "/import", { rows });
+  } catch (e) { fail(e); }
+  V.busy = false;
+  renderImport();
+}
+// 支付宝的 CSV 是 GBK 编码，别的多半是 UTF-8
+function decodeText(buf) {
+  const u = new TextDecoder("utf-8").decode(buf);
+  if (!u.includes("\uFFFD")) return u.replace(/^\uFEFF/, "");
+  try { return new TextDecoder("gbk").decode(buf); } catch { return u; }
+}
+function parseCSV(s) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; continue; }
+    if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && s[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.map(r => r.map(x => x.trim().replace(/^\t+|\t+$/g, "")));
+}
+// 读 .xlsx（其实是个 zip 压缩包）：只取第一张表
+async function readXlsx(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("这个 Excel 文件打不开");
+  const n = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const files = {};
+  for (let k = 0; k < n; k++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
+    files[name] = { method, csize, off };
+    p += 46 + nl + el + cl;
+  }
+  const read = async name => {
+    const f = files[name]; if (!f) return "";
+    const lp = f.off, start = lp + 30 + dv.getUint16(lp + 26, true) + dv.getUint16(lp + 28, true);
+    const data = u8.subarray(start, start + f.csize);
+    if (f.method === 0) return new TextDecoder().decode(data);
+    if (!window.DecompressionStream) throw new Error("这个浏览器读不了 Excel，请先另存为 CSV 再导入");
+    const ds = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return await new Response(ds).text();
+  };
+  const xml = s => new DOMParser().parseFromString(s, "application/xml");
+  const ss = [];
+  const sst = await read("xl/sharedStrings.xml");
+  if (sst) for (const si of xml(sst).getElementsByTagName("si")) ss.push([...si.getElementsByTagName("t")].map(t => t.textContent).join(""));
+  const sheetName = Object.keys(files).filter(x => /^xl\/worksheets\/sheet\d+\.xml$/.test(x)).sort()[0];
+  if (!sheetName) throw new Error("Excel 里没找到表格");
+  const doc = xml(await read(sheetName)), out = [];
+  const colIdx = ref => { let c = 0; for (const ch of ref.replace(/\d+/g, "")) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+  for (const r of doc.getElementsByTagName("row")) {
+    const row = [];
+    for (const c of r.getElementsByTagName("c")) {
+      const t = c.getAttribute("t"), v = c.getElementsByTagName("v")[0]?.textContent ?? "";
+      let val = t === "s" ? ss[+v] ?? "" : t === "inlineStr" ? [...c.getElementsByTagName("t")].map(x => x.textContent).join("") : v;
+      row[colIdx(c.getAttribute("r") || "A")] = String(val).trim();
+    }
+    out.push([...row].map(x => x ?? ""));
+  }
+  return out;
+}
+function parseTime(s) {
+  s = String(s || "").trim();
+  if (/^\d{5}(\.\d+)?$/.test(s)) { const t = new Date((parseFloat(s) - 25569) * DAY); const p = n => String(n).padStart(2, "0"); return { d: `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`, t: `${p(t.getUTCHours())}:${p(t.getUTCMinutes())}` }; }
+  const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[ T]+(\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const p = n => String(n).padStart(2, "0");
+  return { d: `${m[1]}-${p(m[2])}-${p(m[3])}`, t: m[4] ? `${p(m[4])}:${m[5]}` : "" };
+}
+const money = s => { const v = parseFloat(String(s || "").replace(/[¥￥,\s元]/g, "")); return isNaN(v) ? NaN : v; };
+// 把表格变成一笔一笔：自动找表头，认支付宝 / 微信 / 通用格式
+function billRows(table) {
+  let hi = -1, H = [];
+  for (let i = 0; i < Math.min(table.length, 60); i++) {
+    const r = table[i].map(x => String(x || "").replace(/\s/g, ""));
+    if (r.some(x => /时间|日期/.test(x)) && r.some(x => /金额/.test(x))) { hi = i; H = r; break; }
+  }
+  if (hi < 0) return { rows: [], refund: 0 };
+  const col = (...res) => { for (const re of res) { const i = H.findIndex(h => re.test(h)); if (i >= 0) return i; } return -1; };
+  const C = {
+    time: col(/^交易时间$/, /交易创建时间/, /付款时间/, /^时间$/, /日期/, /时间/),
+    tm2: H.findIndex(h => /^时间$/.test(h)),
+    amt: col(/^金额/, /金额/),
+    io: col(/^收\/支$/, /收支/, /^类型$/),
+    name: col(/交易对方/, /商户|商家/, /^名称$/, /对方/, /摘要/),
+    memo: col(/商品说明/, /商品名称/, /^商品$/, /备注/, /说明/),
+    cat: col(/交易分类/, /^分类$/, /类别/, /分类/),
+    ty: col(/交易类型/),
+    st: col(/交易状态/, /当前状态/, /状态/),
+  };
+  const isWx = H.includes("交易类型") && H.some(h => /当前状态/.test(h));
+  const rows = [], refunds = [];
+  for (const r of table.slice(hi + 1)) {
+    const g = i => (i >= 0 ? String(r[i] ?? "").trim() : "");
+    const tt = parseTime(g(C.time));
+    if (!tt) continue;
+    if (!tt.t && C.tm2 >= 0 && C.tm2 !== C.time) tt.t = (g(C.tm2).match(/\d{1,2}:\d{2}/) || [""])[0].padStart(5, "0");
+    let a = money(g(C.amt)), io = g(C.io), st = g(C.st), ty = g(C.ty), memo = g(C.memo), name = g(C.name);
+    if (isNaN(a) || a === 0) continue;
+    let k = /收入/.test(io) ? "in" : /支出/.test(io) ? "out" : a < 0 ? "out" : "";
+    a = Math.abs(a);
+    const row = { d: tt.d, t: tt.t || "12:00", a, k: k || "out", n: name && name !== "/" ? name : memo, m: memo && memo !== "/" && memo !== name ? memo : "", ty };
+    if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); }
+    if (/关闭|失败|撤销/.test(st)) { row.bad = 1; rows.push({ ...row, a: NaN }); continue; }
+    // 退款：先收着，等会儿从原来那笔里扣
+    if (/退款/.test(st + ty + (k === "in" ? memo : "")) && (k === "in" || /^(不计收支|\/)?$/.test(io)) && !/已全额退款|已退款/.test(st)) { refunds.push(row); continue; }
+    if (isWx && /已全额退款/.test(st)) { refunds.push({ ...row, full: 1 }); continue; }
+    if (!k) { row.skip = 1; rows.push(row); continue; }   // 不计收支、「/」：转给自己、提现、理财
+    if (isWx) { const pm = st.match(/已退款[（(]?[¥￥]?([\d.]+)/); if (pm) { row.a = Math.max(0, a - parseFloat(pm[1])); if (!row.a) { refunds.push({ ...row, full: 1 }); continue; } } }
+    rows.push(row);
+  }
+  // 支付宝的退款是单独一行：找同一个商家、金额够的那笔支出扣掉
+  let refund = 0;
+  for (const f of refunds) {
+    refund++;
+    if (f.full) continue;
+    const o = rows.filter(x => x.k === "out" && !x.skip && x.a >= f.a && x.n === f.n && x.d <= f.d).sort((x, y) => (y.d + y.t).localeCompare(x.d + x.t))[0];
+    if (o) o.a = Math.round((o.a - f.a) * 100) / 100;
+  }
+  return { rows: rows.filter(x => !(x.a === 0 && !x.skip)).map(x => isNaN(x.a) ? { ...x, a: 0 } : x).slice(0, 5000), refund };
+}
+
+/* ---------- 快捷指令 ---------- */
+async function renderShort() {
+  if (!V.key) {
+    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+    $("#bk").onclick = () => go("set");
+    try { V.key = (await api(UB + "/shortcut", { reset: false })).key; } catch (e) { return fail(e); }
+    if (VIEW !== "short") return;
+  }
+  const url = location.origin + "/api/s/" + CODE, back = `webapp://${location.origin}/u/${CODE}#refresh`;
+  app.innerHTML = `
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>快捷指令</h1><span style="width:48px"></span></div>
+    <div class="help" style="margin-bottom:10px">在 iPhone「快捷指令」App 里建好，就能对 Siri 说「<b>记一笔</b>」直接记账，轻点手机背面两下截图记账，问 Siri「这个月花了多少」。</div>
+    <div class="lbl">地址</div><div class="code"><code>${esc(url)}</code><button id="cu">复制</button></div>
+    <div class="lbl">密钥（相当于密码，别发给别人）</div><div class="code"><code>${esc(V.key)}</code><button id="ck">复制</button></div>
+    <h2>① 记一笔（Siri 说一句）</h2>
+    <ol class="steps">
+      <li>「快捷指令」App → 右上角 <b>＋</b> → 名字改成「<b>记一笔</b>」</li>
+      <li>添加操作「<b>听写文本</b>」，语言选 中文（中国大陆）</li>
+      <li>添加「<b>获取 URL 内容</b>」：URL 粘贴上面的<b>地址</b>；展开后方法选 <b>POST</b>，请求体选 <b>JSON</b>；加「文本」字段 键 <b>key</b> 值粘贴<b>密钥</b>；再加「文本」字段 键 <b>say</b>，值选「听写的文本」</li>
+      <li>添加「<b>显示结果</b>」（想听 Siri 念就换「朗读文本」）</li>
+    </ol>
+    <h2>② 截图记账（轻点背面）</h2>
+    <ol class="steps">
+      <li>新建快捷指令「<b>截图记账</b>」，添加「<b>截屏</b>」</li>
+      <li>添加「<b>调整图像大小</b>」，宽度填 <b>1000</b>（图小传得快）</li>
+      <li>添加「<b>获取 URL 内容</b>」：URL 同上，方法 <b>POST</b>，请求体选 <b>表单</b>；加「文本」字段 <b>key</b> = 密钥；加「<b>文件</b>」字段 键 <b>image</b>，值选「调整大小后的图像」</li>
+      <li>添加「<b>显示通知</b>」，内容选「URL 的内容」</li>
+      <li>到 iPhone <b>设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下</b>，选「截图记账」</li>
+    </ol>
+    <div class="help">付完钱停在「支付成功」页面，轻点手机背面两下，就记好了。同一张图发两次不会重复记。<br>想从相册里选截图或小票：在这个快捷指令的设置里打开「<b>在共享表单中显示</b>」，把第一步「截屏」换成「快捷指令输入」，以后在相册里点分享 → 截图记账。</div>
+    <h2>③ 问花了多少</h2>
+    <ol class="steps"><li>新建「<b>花了多少</b>」，和 ① 一样，但不要「听写文本」，say 直接填「<b>这个月花了多少</b>」</li><li>想问某一类：填「这个月吃喝花了多少」</li></ol>
+    <h2>记完自动打开记账本</h2>
+    <div class="help">先把这个页面「添加到主屏幕」，再在快捷指令最后加「<b>打开 URL</b>」，填下面这个，记完会跳到桌面上的记账本并自动刷新：</div>
+    <div class="code"><code>${esc(back)}</code><button id="cb">复制</button></div>
+    <button class="btn out" id="rs">换一个新密钥（旧的快捷指令会失效）</button>`;
+  $("#bk").onclick = () => go("set");
+  $("#cu").onclick = () => copy(url, "地址");
+  $("#ck").onclick = () => copy(V.key, "密钥");
+  $("#cb").onclick = () => copy(back, "链接");
+  $("#rs").onclick = async () => {
+    if (!confirm("换了以后，之前建的快捷指令要把密钥改成新的才能用。确定？")) return;
+    try { V.key = (await api(UB + "/shortcut", { reset: true })).key; toast("已换新密钥"); renderShort(); } catch (e) { fail(e); }
+  };
+}
+
+/* ---------- 刷新：回到页面、快捷指令 #refresh、页面开着时每 15 秒、下拉 ---------- */
+let LASTLOAD = Date.now();
+function backRefresh() {
+  if (document.hidden || MODE !== "user" || !S || Date.now() - LASTLOAD < 2000) return;
+  LASTLOAD = Date.now();
+  pollOnce();
+}
+document.addEventListener("visibilitychange", backRefresh);
+addEventListener("focus", backRefresh);
+addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
+async function pollOnce() {
+  if (MODE !== "user" || document.hidden || !S || busy()) return;
+  let j;
+  try { j = await api(UB + "?poll=1"); } catch { return; }
+  if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
+  if (busy() || JSON.stringify(j.list) === JSON.stringify(S.list)) return;
+  const old = new Set(S.list.map(e => e.id)), added = j.list.filter(e => !old.has(e.id));
+  S = j;
+  if (VIEW === "home") { window.__hl = added.map(e => e.id); render(); }
+  else if (VIEW === "month" && V.data && V.data.ym === j.ym) { V.data = null; render(); }
+  if (added.length) toast(`✓ 新记了 ${added.length === 1 ? `${added[0].n} ¥${yuan(added[0].a)}` : added.length + " 笔"}`);
+}
+setInterval(pollOnce, 15000);
+let BURST = [];
+function burst() { BURST.forEach(clearTimeout); BURST = [2000, 5000, 9000, 14000].map(t => setTimeout(pollOnce, t)); }
+addEventListener("blur", burst);
+addEventListener("focus", burst);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) burst(); });
+function hashRefresh() {
+  if (!/^#refresh/i.test(location.hash)) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  if (MODE === "user" && S) { LASTLOAD = Date.now(); if (VIEW !== "home" && !busy()) VIEW = "home"; pollOnce(); }
+}
+addEventListener("hashchange", hashRefresh);
+(function pullToRefresh() {
+  let y0 = null, dy = 0, el = null;
+  const ok = e => !(REC || document.querySelector(".mask")) && (document.scrollingElement || document.documentElement).scrollTop <= 0 && !e.target.closest("textarea,input,select,.dock");
+  addEventListener("touchstart", e => { if (e.touches.length === 1 && ok(e)) { y0 = e.touches[0].clientY; dy = 0; } else y0 = null; }, { passive: true });
+  addEventListener("touchmove", e => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0) { if (el) el.style.opacity = 0; return; }
+    if (!el) { el = document.createElement("div"); el.id = "ptr"; document.body.appendChild(el); }
+    const d = Math.min(dy * 0.5, 90);
+    el.style.opacity = Math.min(1, d / 40);
+    el.style.transform = `translateX(-50%) translateY(${d}px)`;
+    el.textContent = d >= 60 ? "↻ 松手刷新" : "↓ 下拉刷新";
+  }, { passive: true });
+  addEventListener("touchend", () => {
+    if (y0 == null) return;
+    const goR = Math.min(dy * 0.5, 90) >= 60;
+    y0 = null;
+    if (!el) return;
+    if (goR) { el.textContent = "刷新中…"; setTimeout(() => location.reload(), 150); }
+    else { el.style.opacity = 0; el.style.transform = "translateX(-50%) translateY(0)"; }
+  });
+})();
+
+/* ======================= 管理页：只管人、推送、AI，看不到任何人的账 ======================= */
+let A = null;
+async function adminLoad() {
+  try { A = await api("/api/admin/state"); renderAdmin(); } catch (e) { fail(e); }
+}
+function adminLogin() {
+  app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>记账本 · 管理</h1><div class="s13">输入管理密码</div>
+    <input class="field" id="pw" type="password" placeholder="管理密码" autocomplete="current-password"><button class="btn pri" id="go">登录</button></div>`;
+  const goL = async () => { try { await api("/api/admin/login", { pass: $("#pw").value }); adminLoad(); } catch (e) { toast(e.message, true); } };
+  $("#go").onclick = goL;
+  $("#pw").onkeydown = e => e.key === "Enter" && goL();
+}
+async function act(path, data, okMsg, close) {
+  try { const j = await api("/api/admin/" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }
+}
+const linkOf = u => `${location.origin}/u/${u.code}`;
+const pushName = p => !p ? "没设" : p.type === "wxapp" ? `企业微信 · ${p.user}` : p.type === "bark" ? "Bark" : "PushPlus";
+function useHtml(U) {
+  const rows = [["quick", "程序直接认（不花钱）"], ["deepseek", "DeepSeek"], ["zhipu", "智谱 文字"], ["vision", "智谱 看图"], ["cf", "Cloudflare AI"], ["asr_zhipu", "智谱 听写"], ["asr_cf", "Cloudflare 听写"], ["import", "导入笔数"]];
+  const cell = e => !e ? "—" : `${e.n}${e.tok ? `<br><span>${e.tok > 9999 ? Math.round(e.tok / 1000) + "k" : e.tok} tok</span>` : ""}${e.sec ? `<br><span>${Math.round(e.sec / 6) / 10} 分钟</span>` : ""}`;
+  const any = rows.filter(([k]) => U.d30[k]);
+  if (!any.length) return '<div class="s13">还没用过</div>';
+  return `<table class="usetb"><tr><th></th><td><b>今天</b></td><td><b>7 天</b></td><td><b>30 天</b></td></tr>${any.map(([k, n]) => `<tr><th>${n}</th><td>${cell(U.today[k])}</td><td>${cell(U.d7[k])}</td><td>${cell(U.d30[k])}</td></tr>`).join("")}</table>
+    ${U.last ? `<div class="s12" style="margin-top:6px">最近一次用：${esc(U.last.model)}${U.last.ms ? ` · ${(U.last.ms / 1000).toFixed(1)} 秒` : ""}</div>` : ""}`;
+}
+function renderAdmin() {
+  const a = A, ai = a.ai;
+  const order = [["deepseek", "DeepSeek", ai.hasDs], ["zhipu", "智谱", ai.hasZhipu], ["cf", "Cloudflare", ai.bound]];
+  app.innerHTML = `
+    <div class="top"><div class="kicker">记账本 ${esc(a.version)} · 管理</div><button class="link" id="lo">退出</button></div>
+    <h1>管理</h1>
+    <div class="note ok-note">🔒 每个人的账只有他自己（用他的密码）能看，这里只显示记了多少笔。</div>
+    <h2>用的人<small>${a.users.length} 人</small></h2>
+    <div class="card" style="padding:4px 18px">${a.users.map(u => `<div class="uitem" data-id="${u.id}">
+      <div class="row"><b>${esc(u.name)}</b><span class="s13">记了 ${u.count} 笔</span></div>
+      <div class="s12">月报推送：${esc(pushName(u.push))}${u.push && !u.report ? "（已关）" : ""}</div>
+      <div class="acts"><button data-a="link">复制链接</button><button data-a="push">月报推送</button><button data-a="pass">改密码</button><button data-a="more">更多</button></div>
+    </div>`).join("") || '<div class="empty">还没有人，点下面加一个</div>'}</div>
+    <button class="btn acc" id="addu">＋ 加一个人</button>
+    <h2>AI</h2>
+    <div class="card">
+      <div class="kv">
+        ${order.map(([k, n, on]) => `<div class="row"><span>${n}${ai.first === k ? " <span class='qtag' style='background:var(--acc2);color:var(--acc)'>先用</span>" : ""}</span><span class="s13">${on ? "✓ 已开" : "没开"}</span></div>`).join("")}
+      </div>
+      <div class="s12" style="margin-top:8px">「午饭 25」这种程序自己认，不花钱；一句话几笔、导入分类、月报小结才用 AI。截图识别要智谱。</div>
+      <button class="btn out" id="aiset">设置 AI</button>
+      <div class="row2"><button class="btn out" id="aitest">试一句</button>${ai.hasDs ? '<button class="btn out" id="bal">DeepSeek 余额</button>' : ""}</div>
+    </div>
+    <h2>用量</h2><div class="card">${useHtml(a.usage)}</div>
+    <h2>企业微信应用<small>用来推月报</small></h2>
+    <div class="card" style="padding:4px 18px">${a.apps.map(x => `<div class="uitem"><div class="row"><b>${esc(x.name)}</b><button class="link" data-app="${x.id}">改</button></div><div class="s12">${esc(x.corpid)} · ${esc(x.agentid)}</div></div>`).join("") || '<div class="s13" style="padding:12px 0">还没有。也可以用 Bark 或 PushPlus 推</div>'}</div>
+    <button class="btn out" id="adda">＋ 加企业微信应用</button>
+    <h2>月报</h2>
+    <div class="card"><div class="help">每月 1 号早上 9 点给设了推送的人发上个月账单小结；1 月 1 号再加上去年的年度小结。（要在 Worker 里加 Cron 触发器 <b>0 1 * * *</b>）</div>
+      ${a.lastReport ? `<div class="s12" style="margin-top:8px">上次发送：${new Date(a.lastReport.at).toLocaleString("zh-CN")}（${esc(a.lastReport.ym)}）<br>${a.lastReport.log.map(l => `${esc(l.u)} ${l.ok ? "✓" : "✗ " + esc(l.err)}`).join("<br>") || "没人设推送"}</div>` : ""}</div>`;
+  $("#lo").onclick = async () => { await api("/api/logout", {}).catch(() => {}); location.reload(); };
+  $("#addu").onclick = () => sheet("加一个人", `<div class="lbl">名字</div><input class="field" id="un" placeholder="比如：老婆"><div class="lbl">密码（他打开账本要输，至少 4 位）</div><input class="field" id="up" type="text" autocomplete="off"><div class="help" style="margin-top:6px">账本是私人的，所以一定要设密码。建好后把链接和密码发给他，他自己可以改密码。</div><button class="btn pri" id="ok">建好</button>`, (m, close) => {
+    m.querySelector("#ok").onclick = () => act("user", { name: m.querySelector("#un").value, pass: m.querySelector("#up").value }, "建好了，点「复制链接」发给他", close);
+  });
+  app.querySelectorAll(".uitem[data-id]").forEach(el => {
+    const u = a.users.find(x => x.id === el.dataset.id);
+    el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ link: () => copy(linkOf(u), "链接"), push: () => pushSheet(u), pass: () => passSheet(u), more: () => moreSheet(u) })[b.dataset.a]());
+  });
+  $("#aiset").onclick = aiSheet;
+  $("#aitest").onclick = () => sheet("试一句", `<input class="field" id="ts" value="早上包子八块，打车二十三，晚上吃火锅两百一"><button class="btn pri" id="ok">试</button><div id="tr" class="help" style="margin-top:10px"></div>`, m => {
+    m.querySelector("#ok").onclick = async ev => {
+      ev.target.disabled = true; m.querySelector("#tr").textContent = "⏳ …";
+      try { const j = await api("/api/admin/aitest", { say: m.querySelector("#ts").value }); m.querySelector("#tr").innerHTML = `用的：${esc(j.model)} · ${(j.ms / 1000).toFixed(1)} 秒<br>` + j.items.map(e => `${esc(e.c)} · ${esc(e.n)} ¥${yuan(e.a)}${e.t ? " " + e.t : ""}`).join("<br>"); }
+      catch (e) { m.querySelector("#tr").textContent = "✗ " + e.message; }
+      ev.target.disabled = false;
+    };
+  });
+  const bal = $("#bal"); if (bal) bal.onclick = async () => { try { const j = await api("/api/admin/dsbal", {}); toast(`DeepSeek 余额 ¥${j.bal.total}${+j.bal.granted ? `（赠送 ¥${j.bal.granted}）` : ""}${j.bal.ok ? "" : "\n余额不足，用不了"}`, !j.bal.ok); } catch (e) { fail(e); } };
+  $("#adda").onclick = () => appSheet({});
+  app.querySelectorAll("[data-app]").forEach(b => b.onclick = () => appSheet(a.apps.find(x => x.id === b.dataset.app)));
+}
+function passSheet(u) {
+  sheet(`${esc(u.name)} 的密码`, `<input class="field" id="np" type="text" placeholder="新密码，至少 4 位" autocomplete="off"><div class="help" style="margin-top:6px">他忘了密码时用。改了以后他所有手机都要用新密码重新登录。</div><button class="btn pri" id="ok">保存</button>`, (m, close) => {
+    m.querySelector("#ok").onclick = () => act("pass", { id: u.id, pass: m.querySelector("#np").value }, "密码已改，告诉他新密码", close);
+  });
+}
+function moreSheet(u) {
+  sheet(esc(u.name), `<div class="lbl">名字</div><input class="field" id="nm" value="${esc(u.name)}"><button class="btn pri" id="rn">改名</button>
+    <button class="btn out" id="rl">换一个新链接（旧链接和他的快捷指令失效）</button>
+    <button class="btn del" id="dl">删除这个人和他的全部账</button>`, (m, close) => {
+    m.querySelector("#rn").onclick = () => act("user", { id: u.id, name: m.querySelector("#nm").value }, "已改名", close);
+    m.querySelector("#rl").onclick = () => confirm("换新链接后，旧链接打不开了，要把新链接发给他。确定？") && act("relink", { id: u.id }, "已换，记得把新链接发给他", close);
+    m.querySelector("#dl").onclick = () => confirm(`删除「${u.name}」和他记的 ${u.count} 笔账？删了找不回来。`) && confirm("真的删？") && act("deluser", { id: u.id }, "已删除", close);
+  });
+}
+function pushSheet(u) {
+  const p = u.push || { type: "" };
+  const body = t => `
+    <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="lbl">成员账号（通讯录里的「账号」，不是名字）</div><input class="field" id="pu" value="${esc(p.user || "")}">` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
+    ${t === "bark" ? `<div class="lbl">Bark 地址（App 里复制，形如 https://api.day.app/xxxx）</div><input class="field" id="pb" value="">` : ""}
+    ${t === "pushplus" ? `<div class="lbl">PushPlus token</div><input class="field" id="pp" value="">` : ""}
+    ${t ? `<label class="row" style="margin-top:12px;justify-content:flex-start;gap:8px"><input type="checkbox" id="rp"${u.report !== false ? " checked" : ""}> 每月 1 号推月报</label>` : ""}
+    <button class="btn pri" id="ok">保存</button>
+    ${u.push ? '<div class="row2"><button class="btn out" id="ts">发条测试</button><button class="btn out" id="rn">现在发上个月月报</button></div>' : ""}`;
+  sheet(`${esc(u.name)} 的月报推送`, `<div id="pb0"></div>`, (m, close) => {
+    let t = p.type || "";
+    const draw = () => {
+      m.querySelector("#pb0").innerHTML = body(t);
+      m.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { t = b.dataset.t; draw(); });
+      m.querySelector("#ok").onclick = () => {
+        const q = s => m.querySelector(s)?.value || "";
+        act("push", { id: u.id, type: t, app: q("#pa"), user: q("#pu"), url: q("#pb"), token: q("#pp"), report: m.querySelector("#rp") ? m.querySelector("#rp").checked : true }, "已保存", close);
+      };
+      const ts = m.querySelector("#ts"); if (ts) ts.onclick = () => act("pushtest", { id: u.id }, "发出去了，看看收到没有");
+      const rn = m.querySelector("#rn"); if (rn) rn.onclick = () => act("reportnow", { id: u.id }, "月报发出去了");
+    };
+    draw();
+  });
+}
+function appSheet(x) {
+  sheet(x.id ? "改企业微信应用" : "加企业微信应用", `
+    <div class="lbl">名字（自己看的）</div><input class="field" id="an" value="${esc(x.name || "记账本")}">
+    <div class="lbl">企业ID（我的企业 → 企业信息，最下面）</div><input class="field" id="ac" value="${esc(x.corpid || "")}">
+    <div class="lbl">AgentId（应用管理 → 点进应用）</div><input class="field" id="ag" value="${esc(x.agentid || "")}" inputmode="numeric">
+    <div class="lbl">Secret</div><input class="field" id="as" value="${esc(x.secret || "")}" autocomplete="off">
+    <div class="help" style="margin-top:6px">可以和「定时提醒」用同一个应用。Secret 存在服务器上，网页里不会再显示出来。</div>
+    <button class="btn pri" id="ok">保存</button>${x.id ? '<button class="btn del" id="dl">删除</button>' : ""}`, (m, close) => {
+    const q = s => m.querySelector(s).value;
+    m.querySelector("#ok").onclick = () => act("app", { app: { id: x.id, name: q("#an"), corpid: q("#ac"), agentid: q("#ag"), secret: q("#as") } }, "已保存", close);
+    const dl = m.querySelector("#dl"); if (dl) dl.onclick = () => confirm(`删除「${x.name}」？`) && act("delapp", { id: x.id }, "已删除", close);
+  });
+}
+function aiSheet() {
+  const ai = A.ai;
+  sheet("设置 AI", `
+    <div class="lbl">先用哪个</div>
+    <select class="field" id="fi"><option value="">自动（DeepSeek → 智谱 → Cloudflare）</option><option value="deepseek"${ai.first === "deepseek" ? " selected" : ""}>DeepSeek</option><option value="zhipu"${ai.first === "zhipu" ? " selected" : ""}>智谱</option><option value="cf"${ai.first === "cf" ? " selected" : ""}>Cloudflare</option></select>
+    <div class="lbl">DeepSeek API Key ${ai.hasDs ? "（已填，不改就空着）" : ""}</div><input class="field" id="dk" autocomplete="off" placeholder="${ai.hasDs ? "已填写" : "sk-…"}">
+    ${ai.hasDs ? '<label class="row" style="justify-content:flex-start;gap:8px;margin-top:6px"><input type="checkbox" id="dc"> 删掉 DeepSeek Key</label>' : ""}
+    <div class="lbl">DeepSeek 模型</div><input class="field" id="dm" value="${esc(ai.dsModel)}" placeholder="空着就用 deepseek-flash">
+    <div class="lbl">智谱 API Key ${ai.hasZhipu ? "（已填，不改就空着）" : "（语音听写、截图识别要用）"}</div><input class="field" id="zk" autocomplete="off" placeholder="${ai.hasZhipu ? "已填写" : "可以和定时提醒用同一个"}">
+    ${ai.hasZhipu ? '<label class="row" style="justify-content:flex-start;gap:8px;margin-top:6px"><input type="checkbox" id="zc"> 删掉智谱 Key</label>' : ""}
+    <div class="row2"><div><div class="lbl">智谱文字模型</div><input class="field" id="zm" value="${esc(ai.zhipuModel)}" placeholder="glm-4-flash"></div><div><div class="lbl">智谱看图模型</div><input class="field" id="vm" value="${esc(ai.visionModel)}" placeholder="glm-4v-flash"></div></div>
+    <div class="help" style="margin-top:6px">Cloudflare AI 不用填，在 Worker 绑定 Workers AI（变量名 AI）就有。${ai.bound ? "现在已经绑了。" : "现在还没绑。"}</div>
+    <button class="btn pri" id="ok">保存</button>`, (m, close) => {
+    const q = s => m.querySelector(s)?.value || "";
+    m.querySelector("#ok").onclick = () => act("ai", { first: q("#fi"), dsKey: q("#dk"), dsModel: q("#dm"), zhipuKey: q("#zk"), zhipuModel: q("#zm"), visionModel: q("#vm"), clearDs: !!m.querySelector("#dc")?.checked, clearZhipu: !!m.querySelector("#zc")?.checked }, "已保存", close);
+  });
+}
+
+/* ---------- 启动 ---------- */
+if (MODE === "admin") adminLoad();
+else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }
