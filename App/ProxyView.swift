@@ -47,6 +47,49 @@ struct ProxyEntryCard: View {
     }
 }
 
+/// 任务页 TR3000 卡片里的一行「代理」
+struct ProxyRow: View {
+    @EnvironmentObject var api: RouterAPI
+    @State private var st: ProxyStatus?
+
+    var body: some View {
+        NavigationLink {
+            ProxySettingsView()
+        } label: {
+            HStack(spacing: 12) {
+                GradientIcon(symbol: "globe.asia.australia.fill",
+                             colors: (Color(red: 0.55, green: 0.45, blue: 1.0), Color(red: 0.25, green: 0.75, blue: 0.95)),
+                             size: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("代理").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(summary ?? "脚本「走代理」时用路由器上的 mihomo").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!api.isConnected)
+        .task(id: api.connectGeneration) {
+            guard api.isConnected else { return }
+            st = try? await api.get("proxy.status", as: ProxyStatus.self)
+        }
+    }
+
+    private var summary: String? {
+        guard let st else { return nil }
+        if !st.installed { return "路由器上没装 mihomo" }
+        if !st.running { return "mihomo 没在运行" }
+        var s = "运行中"
+        if let m = st.rssMb { s += " · 占内存 \(Int(m.rounded())) MB" }
+        let n = st.providers.compactMap(\.nodes).reduce(0, +)
+        if n > 0 { s += " · \(n) 个节点" }
+        return s
+    }
+}
+
 /// 代理详情：状态、订阅、测速、重启
 struct ProxySettingsView: View {
     @EnvironmentObject var api: RouterAPI

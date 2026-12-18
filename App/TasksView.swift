@@ -6,6 +6,8 @@ struct TasksView: View {
     @State private var info: PingInfo?
     @State private var toast: String?
     @State private var confirmTask: TaskItem?
+    @State private var showOrder = false
+    @AppStorage("homeCardOrder") private var orderRaw = ""
 
     private var builtin: [TaskItem] { tasks.filter { !$0.isScript } }
     private var subtitle: String {
@@ -19,28 +21,33 @@ struct TasksView: View {
     var body: some View {
         NavigationStack {
             PageScroll(title: "路由管家", subtitle: subtitle) {
-                NavigationLink {
-                    LogView()
-                } label: {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
-                        .glassCapsule()
+                HStack(spacing: 10) {
+                    Button { showOrder = true } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, height: 42)
+                            .glassCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    NavigationLink {
+                        LogView()
+                    } label: {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, height: 42)
+                            .glassCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!api.isConnected)
                 }
-                .buttonStyle(.plain)
                 .padding(.top, 6)
-                .disabled(!api.isConnected)
             } content: {
                 if api.isConnected {
-                    if let info {
-                        RouterHeroCard(info: info)
+                    ForEach(HomeCard.order(orderRaw)) { k in
+                        card(k)
                     }
-                    PresenceCard()
-                    CookerCard()
-                    SpeakerCard()
-                    CameraHealthCard()
-                    BoardAirCard()
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(builtin) { t in
                             NavigationLink(value: t) {
@@ -75,6 +82,9 @@ struct TasksView: View {
                 }
             }
             .toast($toast)
+            .sheet(isPresented: $showOrder) {
+                HomeCardOrderSheet(orderRaw: $orderRaw)
+            }
         }
         .task(id: api.connectGeneration) {
             guard api.isConnected else { return }
@@ -86,6 +96,32 @@ struct TasksView: View {
                     await loadTasks()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ k: HomeCard) -> some View {
+        switch k {
+        case .router:
+            if let info {
+                RouterHeroCard(info: info) { v in
+                    Task {
+                        // 等路由器重启完，再读一次版本
+                        for _ in 0..<15 {
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            if let p = try? await api.get("ping", as: PingInfo.self) {
+                                info = p
+                                if p.version == v { break }
+                            }
+                        }
+                    }
+                }
+            }
+        case .presence: PresenceCard()
+        case .cooker: CookerCard()
+        case .speaker: SpeakerCard()
+        case .camera: CameraHealthCard()
+        case .boardAir: BoardAirCard()
         }
     }
 
@@ -133,6 +169,80 @@ struct RunButton: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// 任务页上面那几张卡片，顺序可以自己调（存在这台手机里）
+enum HomeCard: String, CaseIterable, Identifiable {
+    case router, presence, cooker, speaker, camera, boardAir
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .router: return "TR3000 路由器"
+        case .presence: return "在家"
+        case .cooker: return "电饭锅"
+        case .speaker: return "小爱音箱"
+        case .camera: return "摄像头体检"
+        case .boardAir: return "看板和空气"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .router: return "wifi.router.fill"
+        case .presence: return "house.fill"
+        case .cooker: return "fork.knife"
+        case .speaker: return "speaker.wave.2.fill"
+        case .camera: return "video.fill"
+        case .boardAir: return "rectangle.on.rectangle.angled"
+        }
+    }
+
+    static func order(_ raw: String) -> [HomeCard] {
+        var list = raw.split(separator: ",").compactMap { HomeCard(rawValue: String($0)) }
+        var seen = Set<HomeCard>()
+        list = list.filter { seen.insert($0).inserted }
+        for c in allCases where !list.contains(c) { list.append(c) }       // 以后新加的卡片排在最后
+        return list
+    }
+}
+
+struct HomeCardOrderSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var orderRaw: String
+    @State private var list: [HomeCard] = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(list) { c in
+                        Label(c.name, systemImage: c.symbol)
+                    }
+                    .onMove { from, to in
+                        list.move(fromOffsets: from, toOffset: to)
+                        orderRaw = list.map(\.rawValue).joined(separator: ",")
+                    }
+                } footer: {
+                    Text("按住右边的 ≡ 上下拖。顺序只存在这台手机里。")
+                }
+                Section {
+                    Button("恢复默认顺序") {
+                        orderRaw = ""
+                        list = HomeCard.allCases
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("卡片顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .onAppear { list = HomeCard.order(orderRaw) }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -215,6 +325,7 @@ struct TaskCard: View {
 /// 顶部的路由器状态卡片
 struct RouterHeroCard: View {
     let info: PingInfo
+    var onUpdated: (String) -> Void = { _ in }
 
     private var uptime: String {
         guard let up = info.uptimeH else { return "—" }
@@ -264,6 +375,34 @@ struct RouterHeroCard: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            // 路由器端、代理、路由器文件（从设置页挪过来的）
+            VStack(alignment: .leading, spacing: 0) {
+                RouterUpdateRows(routerVersion: info.version, onUpdated: onUpdated)
+                RowDivider()
+                ProxyRow()
+                RowDivider()
+                NavigationLink {
+                    FolderView(path: "/root")
+                } label: {
+                    HStack(spacing: 12) {
+                        GradientIcon(symbol: "folder.fill",
+                                     colors: (Color(red: 0.40, green: 0.70, blue: 1.0), Color(red: 0.30, green: 0.45, blue: 0.95)),
+                                     size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("路由器文件").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                            Text("只在家里 Wi-Fi 下能用，改之前自动备份原文件").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .padding(18)
         .glassCard(26)

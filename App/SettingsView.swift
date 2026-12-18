@@ -10,10 +10,11 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            PageScroll(title: "设置", subtitle: "连接 · 外观 · 云端兜底") {
+            PageScroll(title: "设置", subtitle: "连接 · 备份 · 外观") {
                 EmptyView()
             } content: {
-                CardSection {
+                CardSection(title: "连接",
+                            footer: "服务器、端口、用户名、密码跟路由器 task_trigger.py 里的 MQTT_HOST / MQTT_PORT / MQTT_USERNAME / MQTT_PASSWORD 一样；令牌是里面的 HTTP_TOKEN；内网地址用来在家里 Wi-Fi 下改脚本（端口 8089）。") {
                     statusRow.padding(.vertical, 10)
                     RowDivider()
                     Button {
@@ -27,10 +28,7 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(api.status == .connecting)
-                }
-
-                CardSection(title: "MQTT 服务器（EMQX）",
-                            footer: "跟路由器 task_trigger.py 里的 MQTT_HOST / MQTT_PORT / MQTT_USERNAME / MQTT_PASSWORD 填一样的。") {
+                    RowDivider()
                     field("服务器") {
                         TextField("xxxx.emqxsl.cn", text: $draft.host)
                             .keyboardType(.URL)
@@ -47,10 +45,7 @@ struct SettingsView: View {
                     field("密码") {
                         SecureField("密码", text: $draft.password)
                     }
-                }
-
-                CardSection(title: "令牌和内网",
-                            footer: "令牌就是 task_trigger.py 里的 HTTP_TOKEN。内网地址用来在家里 Wi-Fi 下改脚本（端口 8089）。") {
+                    RowDivider()
                     field("令牌") {
                         SecureField("HTTP_TOKEN", text: $draft.token)
                     }
@@ -61,35 +56,16 @@ struct SettingsView: View {
                     }
                 }
 
-                WebConsoleCard()
-
                 if draft != api.settings {
                     PrimaryButton(title: "保存并重新连接", symbol: "arrow.triangle.2.circlepath") { saveAndConnect() }
                 }
 
-                BackupEntryCard { restored in
+                WebConsoleCard()
+
+                SafetyCard { restored in
                     draft = restored
                     saveAndConnect()
                 }
-
-                RouterUpdateCard(routerVersion: info?.version) { v in
-                    Task {
-                        // 等路由器重启完，再读一次版本
-                        for _ in 0..<15 {
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            if let p = try? await api.get("ping", as: PingInfo.self) {
-                                info = p
-                                if p.version == v { break }
-                            }
-                        }
-                    }
-                }
-
-                ProxyEntryCard()
-
-                FilesEntryCard()
-
-                TheftEntryCard()
 
                 AppearanceCard()
 
@@ -100,23 +76,6 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             GradientIcon(symbol: "person.badge.key.fill", colors: (Color(red: 1.0, green: 0.55, blue: 0.25), Color(red: 1.0, green: 0.35, blue: 0.35)), size: 34)
                             Text("小米账号").font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!api.isConnected)
-                }
-
-                CardSection(footer: "路由器没按时推送时由 Cloudflare 补发；路由器离线时提醒你。") {
-                    NavigationLink {
-                        CloudSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            GradientIcon(symbol: "icloud.fill", colors: (Color(red: 0.40, green: 0.80, blue: 1.0), Color(red: 0.35, green: 0.45, blue: 1.0)), size: 34)
-                            Text("云端兜底").font(.subheadline.weight(.semibold))
                             Spacer()
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }
@@ -224,6 +183,68 @@ struct SettingsView: View {
     }
 }
 
+// MARK: - 备份与安全：备份与恢复、云端兜底、被盗应急清单（合成一张卡片）
+
+struct SafetyCard: View {
+    @EnvironmentObject var api: RouterAPI
+    let onRestore: (ConnSettings) -> Void
+    @ObservedObject private var auto = AutoBackup.shared
+    @ObservedObject private var mig = MigrateRunner.shared
+    @AppStorage("theftChecked") private var theftRaw = ""
+
+    init(onRestore: @escaping (ConnSettings) -> Void) { self.onRestore = onRestore }
+
+    var body: some View {
+        CardSection(title: "备份与安全") {
+            NavigationLink {
+                BackupCenterView(onRestore: onRestore)
+            } label: {
+                row("备份与恢复", backupSummary, "lock.shield.fill", (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
+                    subColor: MigKeychain.load() == nil ? .orange : .secondary)
+            }
+            .buttonStyle(.plain)
+            RowDivider()
+            NavigationLink {
+                CloudSettingsView()
+            } label: {
+                row("云端兜底", "路由器没按时推送时由 Cloudflare 补发；离线时提醒你", "icloud.fill",
+                    (Color(red: 0.40, green: 0.80, blue: 1.0), Color(red: 0.35, green: 0.45, blue: 1.0)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!api.isConnected)
+            RowDivider()
+            NavigationLink {
+                TheftChecklistView()
+            } label: {
+                row("被盗应急清单", theftRaw.isEmpty ? "路由器丢了，照着清单把存过的密码一项项换掉" : "已处理 \(theftRaw.split(separator: ",").count) 项",
+                    "exclamationmark.shield.fill", (Color(red: 1.0, green: 0.45, blue: 0.40), Color(red: 0.85, green: 0.25, blue: 0.35)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var backupSummary: String {
+        guard MigKeychain.load() != nil else { return "还没设备份密码，自动备份暂停中" }
+        var parts = ["设置备份 \(auto.count) 份"]
+        if let d = mig.lastDone { parts.append("整机备份 \(MigFmt.day(d))") } else { parts.append("还没整机备份") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func row(_ title: String, _ sub: String, _ symbol: String, _ colors: (Color, Color), subColor: Color = .secondary) -> some View {
+        HStack(spacing: 12) {
+            GradientIcon(symbol: symbol, colors: colors, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Text(sub).font(.caption).foregroundStyle(subColor).lineLimit(2)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+}
+
 // MARK: - 外观（主题颜色）
 
 struct AppearanceCard: View {
@@ -326,7 +347,8 @@ enum BundledRouter {
     }
 }
 
-struct RouterUpdateCard: View {
+/// 路由器端：版本和更新、内存与运行状态、重启服务（放在任务页 TR3000 卡片里）
+struct RouterUpdateRows: View {
     @EnvironmentObject var api: RouterAPI
     let routerVersion: String?
     let onUpdated: (String) -> Void
@@ -357,18 +379,20 @@ struct RouterUpdateCard: View {
     }
 
     var body: some View {
-        CardSection(title: "路由器端", footer: "App 里带着对应版本的 app_api.py，点更新会通过家里内网发给路由器：先检查语法、备份旧版，再自动重启服务。要连家里 Wi-Fi。"
-                    + (needs ? (UserDefaults.standard.string(forKey: "routerAutoUpdateErr").map { "\n" + $0 } ?? "") : "")) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 GradientIcon(symbol: needs ? "arrow.down.circle.fill" : "checkmark.seal.fill",
                              colors: needs ? (.orange, Color(red: 1.0, green: 0.4, blue: 0.4)) : (Theme.up, Color(red: 0.15, green: 0.65, blue: 0.55)),
-                             size: 38)
+                             size: 32)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(needs ? "有新版本" : "已是最新")
+                    Text(needs ? "路由器端有新版本" : "路由器端已是最新")
                         .font(.subheadline.weight(.semibold))
                     Text("路由器 v" + (routerVersion ?? "?") + " · App 内置 v" + bundled)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if needs, let e = UserDefaults.standard.string(forKey: "routerAutoUpdateErr") {
+                        Text(e).font(.caption2).foregroundStyle(.orange)
+                    }
                 }
                 Spacer()
                 if busy {
