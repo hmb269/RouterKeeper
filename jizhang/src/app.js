@@ -860,7 +860,7 @@ async function act(path, data, okMsg, close) {
   try { const j = await api("/api/admin/" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }
 }
 const linkOf = u => `${location.origin}/u/${u.code}`;
-const pushName = p => !p ? "没设" : p.type === "wxapp" ? `企业微信 · ${p.user}` : p.type === "wxbot" ? `群机器人 · ${(A.bots.find(x => x.id === p.bot) || {}).name || "已删"}` : p.type === "bark" ? "Bark" : "PushPlus";
+const pushName = p => !p ? "没设" : p.type === "wxapp" ? `企业微信 · ${(A.apps.find(x => x.id === p.app) || {}).name || "应用已删"}${p.user && p.user !== "@all" ? " · " + p.user : ""}` : p.type === "wxbot" ? `群机器人 · ${(A.bots.find(x => x.id === p.bot) || {}).name || "已删"}` : p.type === "bark" ? "Bark" : "PushPlus";
 function useHtml(U) {
   const rows = [["quick", "程序直接认（不花钱）"], ["deepseek", "DeepSeek"], ["zhipu", "智谱 文字"], ["vision", "智谱 看图"], ["cf", "Cloudflare AI"], ["asr_zhipu", "智谱 听写"], ["asr_cf", "Cloudflare 听写"], ["import", "导入笔数"]];
   const cell = e => !e ? "—" : `${e.n}${e.tok ? `<br><span>${e.tok > 9999 ? Math.round(e.tok / 1000) + "k" : e.tok} tok</span>` : ""}${e.sec ? `<br><span>${Math.round(e.sec / 6) / 10} 分钟</span>` : ""}`;
@@ -948,7 +948,7 @@ function pushSheet(u) {
   const p = u.push || { type: "" };
   const body = t => `
     <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["wxbot", "群机器人"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
-    ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="lbl">成员账号（通讯录里的「账号」，不是名字）</div><input class="field" id="pu" value="${esc(p.user || "")}">` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
+    ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="help" style="margin-top:8px">月报会发给这个应用「可见范围」里的人，不用填成员账号。</div><details style="margin-top:8px"${p.user && p.user !== "@all" ? " open" : ""}><summary class="s13" style="cursor:pointer">只发给某几个人（一般不用）</summary><input class="field" id="pu" style="margin-top:8px" placeholder="成员账号，多个用 | 隔开；不填就是所有人" value="${esc(p.user && p.user !== "@all" ? p.user : "")}"></details>` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
     ${t === "wxbot" ? (A.bots.length ? `<div class="lbl">发到哪个群</div><select class="field" id="pbt">${A.bots.map(x => `<option value="${x.id}"${p.bot === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="note">群里的人都能看到这个人的月报</div>` : '<div class="note">先在管理页下面加一个群机器人</div>') : ""}
     ${t === "bark" ? `<div class="lbl">Bark 地址（App 里复制，形如 https://api.day.app/xxxx）</div><input class="field" id="pb" value="">` : ""}
     ${t === "pushplus" ? `<div class="lbl">PushPlus token</div><input class="field" id="pp" value="">` : ""}

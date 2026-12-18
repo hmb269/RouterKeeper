@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.3";
+const VERSION = "1.4";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -754,7 +754,7 @@ async function adminApi(act, b, env) {
     case "push": {
       const u = findU(), t = b.type;
       if (!t) delete u.push;
-      else if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return json({ error: "先选企业微信应用" }, 400); const user = String(b.user || "").trim().slice(0, 200); if (!user) return json({ error: "填这个人在企业微信里的成员账号" }, 400); u.push = { type: t, app: b.app, user }; }
+      else if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return json({ error: "先选企业微信应用" }, 400); const user = String(b.user || "").trim().replace(/[,，、\s]+/g, "|").slice(0, 200); u.push = { type: t, app: b.app, user: user || "@all" }; }
       else if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return json({ error: "先选一个群机器人" }, 400); u.push = { type: t, bot: b.bot }; }
       else if (t === "bark") { const x = String(b.url || "").trim(); if (!/^https:\/\/[^\s]+$/.test(x)) return json({ error: "Bark 地址要以 https:// 开头" }, 400); u.push = { type: t, url: x }; }
       else if (t === "pushplus") { const x = String(b.token || "").trim(); if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return json({ error: "PushPlus token 不对" }, 400); u.push = { type: t, token: x }; }
