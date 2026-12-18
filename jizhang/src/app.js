@@ -893,27 +893,30 @@ async function renderShort() {
     <div class="help" style="margin-bottom:10px">在 iPhone「快捷指令」App 里建好，就能对 Siri 说「<b>记一笔</b>」直接记账，轻点手机背面两下截图记账，问 Siri「这个月花了多少」。</div>
     <div class="lbl">地址</div><div class="code"><code>${esc(url)}</code><button id="cu">复制</button></div>
     <div class="lbl">密钥（相当于密码，别发给别人）</div><div class="code"><code>${esc(V.key)}</code><button id="ck">复制</button></div>
+    <div class="lbl">打开链接（记完跳回记账本并刷新）</div><div class="code"><code>${esc(back)}</code><button id="cb">复制</button></div>
+    <div class="note">先在 Safari 里把记账本「添加到主屏幕」，打开链接才会跳到桌面上的记账本。</div>
     <h2>① 记一笔（Siri 说一句）</h2>
     <ol class="steps">
       <li>「快捷指令」App → 右上角 <b>＋</b> → 名字改成「<b>记一笔</b>」</li>
       <li>添加操作「<b>听写文本</b>」，语言选 中文（中国大陆）</li>
       <li>添加「<b>获取 URL 内容</b>」：URL 粘贴上面的<b>地址</b>；展开后方法选 <b>POST</b>，请求体选 <b>JSON</b>；加「文本」字段 键 <b>key</b> 值粘贴<b>密钥</b>；再加「文本」字段 键 <b>say</b>，值选「听写的文本」</li>
-      <li>添加「<b>显示结果</b>」（想听 Siri 念就换「朗读文本」）</li>
+      <li>添加「<b>显示通知</b>」，内容选「URL 的内容」（想听 Siri 念就换「朗读文本」）</li>
+      <li>添加「<b>打开 URL</b>」，粘贴上面的<b>打开链接</b>（带 #refresh 的那个）</li>
     </ol>
+    <div class="help">说完就记上，然后自动打开记账本，新记的那笔会马上出现并闪一下。不想跳过去就不加最后这步。</div>
     <h2>② 截图记账（轻点背面）</h2>
     <ol class="steps">
       <li>新建快捷指令「<b>截图记账</b>」，添加「<b>截屏</b>」</li>
       <li>添加「<b>调整图像大小</b>」，宽度填 <b>1000</b>（图小传得快）</li>
       <li>添加「<b>获取 URL 内容</b>」：URL 同上，方法 <b>POST</b>，请求体选 <b>表单</b>；加「文本」字段 <b>key</b> = 密钥；加「<b>文件</b>」字段 键 <b>image</b>，值选「调整大小后的图像」</li>
       <li>添加「<b>显示通知</b>」，内容选「URL 的内容」</li>
+      <li>添加「<b>打开 URL</b>」，粘贴上面的<b>打开链接</b>（不想跳过去就不加）</li>
       <li>到 iPhone <b>设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下</b>，选「截图记账」</li>
     </ol>
     <div class="help">付完钱停在「支付成功」页面，轻点手机背面两下，就记好了。同一张图发两次不会重复记。<br>想从相册里选截图或小票：在这个快捷指令的设置里打开「<b>在共享表单中显示</b>」，把第一步「截屏」换成「快捷指令输入」，以后在相册里点分享 → 截图记账。</div>
     <h2>③ 问花了多少</h2>
     <ol class="steps"><li>新建「<b>花了多少</b>」，和 ① 一样，但不要「听写文本」，say 直接填「<b>这个月花了多少</b>」</li><li>想问某一类：填「这个月吃喝花了多少」</li></ol>
-    <h2>记完自动打开记账本</h2>
-    <div class="help">先把这个页面「添加到主屏幕」，再在快捷指令最后加「<b>打开 URL</b>」，填下面这个，记完会跳到桌面上的记账本并自动刷新：</div>
-    <div class="code"><code>${esc(back)}</code><button id="cb">复制</button></div>
+    <div class="help">问花了多少只要听答案，最后用「朗读文本」或「显示结果」，不用打开记账本。</div>
     <button class="btn out" id="rs">换一个新密钥（旧的快捷指令会失效）</button>`;
   $("#bk").onclick = () => go("set");
   $("#cu").onclick = () => copy(url, "地址");
@@ -956,7 +959,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) burs
 function hashRefresh() {
   if (!/^#refresh/i.test(location.hash)) return;
   history.replaceState(null, "", location.pathname + location.search);
-  if (MODE === "user" && S) { LASTLOAD = Date.now(); if (VIEW !== "home" && !busy()) VIEW = "home"; pollOnce(); }
+  if (MODE === "user" && S) {
+    LASTLOAD = Date.now();
+    document.querySelectorAll(".mask").forEach(m => m.remove());
+    if (VIEW !== "home") { VIEW = "home"; V = {}; scrollTo(0, 0); render(); }
+    pollOnce();
+  }
 }
 addEventListener("hashchange", hashRefresh);
 (function pullToRefresh() {
