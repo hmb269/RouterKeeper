@@ -161,15 +161,23 @@ function render() {
 }
 
 /* ---------- 列表 ---------- */
-function listHtml(list, max) {
+// 两种排法（设置里选）：按记账先后（新记的在最上面）／按账上的日期时间（按天分组）
+const shortDay = d => { const t = localParts(Date.now()), y = localParts(Date.now() - DAY), [yy, m, dd] = d.split("-").map(Number); return d === t.ymd ? "今天" : d === y.ymd ? "昨天" : (yy === t.y ? "" : yy + "年") + `${m}月${dd}日`; };
+const srcTag = e => e.s === "shot" ? " · 截图" : e.s === "import" ? " · 导入" : e.s === "siri" ? " · Siri" : "";
+function listHtml(list, max, byTime) {
   if (!list.length) return "";
+  if (!byTime && (S?.sort || "at") === "at") {
+    const arr = list.slice().sort((a, b) => (b.at || 0) - (a.at || 0) || (b.d + b.t).localeCompare(a.d + a.t));
+    const shown = max ? arr.slice(0, max) : arr;
+    return `<div class="dayh"><span>新记的在最上面</span><span></span></div><div class="list">` + shown.map(e => `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${shortDay(e.d)} ${e.t}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`).join("") + "</div>";
+  }
   let h = "", last = "";
   const shown = max ? list.slice(0, max) : list;
   const daySum = {};
   for (const e of list) if (e.k === "out") daySum[e.d] = (daySum[e.d] || 0) + e.a;
   for (const e of shown) {
     if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${daySum[e.d] ? "支出 ¥" + yuan(daySum[e.d]) : ""}</span></div><div class="list">`; last = e.d; }
-    h += `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${e.t}${e.m ? " · " + esc(e.m) : ""}${e.s === "shot" ? " · 截图" : e.s === "import" ? " · 导入" : e.s === "siri" ? " · Siri" : ""}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`;
+    h += `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${e.t}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`;
   }
   return h + "</div>";
 }
@@ -611,7 +619,7 @@ async function renderAll() {
       <select id="fk"><option value="">收支都看</option><option value="out"${f.k === "out" ? " selected" : ""}>只看支出</option><option value="in"${f.k === "in" ? " selected" : ""}>只看收入</option></select>
     </div>
     <div class="stat">找到 <b>${d.total}</b> 笔 · 支出 <b>¥${yuan(d.out)}</b>${d.inc ? ` · 收入 <b>¥${yuan(d.inc)}</b>` : ""}${d.total > d.list.length ? `<br>只显示最近 ${d.list.length} 笔，导出能拿到全部` : ""}</div>
-    ${listHtml(d.list) || '<div class="empty">没找到</div>'}
+    ${listHtml(d.list, 0, true) || '<div class="empty">没找到</div>'}
     <button class="btn acc" id="ex">导出成表格（Excel 能打开）</button>
     <div class="s12" style="text-align:center;margin-top:6px">按上面的筛选条件导出</div>`;
   $("#bk").onclick = () => go("home");
@@ -652,12 +660,15 @@ function renderSet() {
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
     <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
       <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["吃喝"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
+    <div class="card"><b>账单怎么排</b>
+      <div class="seg" style="margin-top:10px;background:var(--bg)"><button data-sort="at" class="${(S.sort || "at") === "at" ? "on" : ""}">新记的在最上面</button><button data-sort="time" class="${S.sort === "time" ? "on" : ""}">按日期时间分天</button></div>
+      <div class="s12" style="margin-top:8px">${(S.sort || "at") === "at" ? "刚记的不管是几点花的，都排第一个，补记早上的也看得到" : "按花钱的日期和时间排，每天一组，显示当天花了多少"}</div></div>
     <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
       <div style="margin-top:16px"><b>收入分类</b></div><div style="margin-top:10px">${grid(ins, "in")}</div></div>
-    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过分类，以后同样的名字就自动这样分</div>
-      ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
+    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过一笔的分类，就记下来：以后名字里带这几个字的，自动分到你选的类。不对就删掉。</div>
+      ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>名字里有「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
     <div class="card" style="padding:4px 18px">
       <div class="it" id="gimp"><div class="ic" style="background:#FFF1E6;color:#C25E14">⇩</div><div class="tx"><div class="nm">导入账单</div><div class="sb">支付宝、微信导出的账单，或别的记账软件的表格</div></div><span class="s13">›</span></div>
       <div class="it" id="gsc"><div class="ic" style="background:#ECECFB;color:#5B5BD6">⌘</div><div class="tx"><div class="nm">快捷指令 / Siri / 截图记账</div><div class="sb">说一句就记上；轻点手机背面截图记账</div></div><span class="s13">›</span></div>
@@ -669,6 +680,7 @@ function renderSet() {
   const saveSet = async (data, msg) => {
     try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg || "已保存"); renderSet(); } catch (e) { fail(e); }
   };
+  app.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { if (b.dataset.sort !== (S.sort || "at")) saveSet({ sort: b.dataset.sort }, "排序已改"); });
   app.querySelectorAll("[data-th]").forEach(b => b.onclick = async () => {
     const t = b.dataset.th; if (t === theme()) return;
     S.theme = t; store("jz_theme", t); applyTheme(t); renderSet(); toast("换好了，回首页看看");

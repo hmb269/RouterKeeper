@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.0";
+const VERSION = "2.1";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -164,6 +164,7 @@ function cleanEntry(e, set) {
   if (["say", "voice", "shot", "import", "hand", "siri"].includes(e.s)) out.s = e.s;
   if (e.q) out.q = 1;              // 分类拿不准，页面上标黄
   if (e.h) out.h = String(e.h).slice(0, 40);
+  out.at = Number(e.at) > 1.6e12 && Number(e.at) <= Date.now() + 864e5 ? Math.round(Number(e.at)) : Date.now();   // 什么时候记的（按记账先后排用）
   return out;
 }
 // 存几笔（可能跨月）
@@ -476,7 +477,7 @@ async function userApi(act, b, env, u, url) {
         const p = localParts(Date.now() - i * 864e5);
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
-      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
@@ -589,9 +590,10 @@ async function userApi(act, b, env, u, url) {
         set.rules = r;
       }
       if (["a", "b", "c"].includes(b.theme)) set.theme = b.theme;
+      if (["at", "time"].includes(b.sort)) set.sort = b.sort;
       if ("budget" in b) set.budget = Math.max(0, Math.min(MAX_AMT, Math.round(Number(b.budget) || 0)));
       await putJ(env, "set:" + u.id, set);
-      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, theme: set.theme || "a" });
+      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, theme: set.theme || "a", sort: set.sort || "at" });
     }
     case "import": {
       const rows = Array.isArray(b.rows) ? b.rows.slice(0, 5000) : [];
