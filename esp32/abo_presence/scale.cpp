@@ -8,6 +8,10 @@
 static volatile uint16_t lastRaw   = 0;
 static volatile uint32_t lastPktMs = 0;
 static volatile uint32_t pktCount  = 0;
+// 排查用：最近收到的几种不同的广播包（十六进制）
+static char     frames[6][48];
+static uint8_t  frameNext = 0;
+static volatile bool frameBusy = false;
 
 static std::vector<ScaleRec> recs;
 static uint32_t nextId      = 1;
@@ -25,6 +29,16 @@ static int32_t  lockedRaw   = -1;     // 刚记过的这次，数字没明显变
 // 在 NimBLE 任务里调用：只记下最新一包
 void scaleOnAdv(const uint8_t* m, size_t n) {
   if (n < 14 || m[0] != 0x00 || m[1] != 0x01 || m[2] != 0x02 || m[3] != 0x03) return;
+  // 记下不同的包（去掉最后两个滚动字节再比），排查秤会发几种包
+  if (!frameBusy) {
+    frameBusy = true;
+    char hex[48]; size_t k = 0;
+    for (size_t i = 0; i < n && i < 20 && k + 3 < sizeof(hex); i++) k += sprintf(hex + k, "%02X", m[i]);
+    bool dup = false;
+    for (auto& f : frames) if (strncmp(f, hex, 32) == 0) { dup = true; break; }
+    if (!dup) { strncpy(frames[frameNext], hex, sizeof(frames[0]) - 1); frameNext = (frameNext + 1) % 6; }
+    frameBusy = false;
+  }
   uint16_t raw = (uint16_t)m[12] << 8 | m[13];
   if (raw > 25000) return;
   lastRaw = raw;
@@ -37,6 +51,11 @@ uint32_t scalePktCount() { return pktCount; }
 static void lockNow(uint16_t raw) {
   lockedRaw = raw;
   stableSince = 0;
+  // 两分钟内同样的体重（差不到 0.3 公斤）只记一次：秤会反复发，中间偶尔夹一包别的
+  if (!recs.empty()) {
+    const ScaleRec& last = recs.back();
+    if (millis() - last.ms < 120000UL && abs((int)last.raw - (int)raw) < 30) return;
+  }
   ScaleRec r;
   r.id = nextId++;
   r.ms = millis();
@@ -73,7 +92,7 @@ void scaleLoop() {
     if (seenPkt && abs((int)w - (int)stableRaw) >= 5) sawChange = true;
     seenPkt = pm;
     if (w < 500) {                     // 秤上没人（小于 5 公斤）
-      sawChange = true; lockedRaw = -1; stableSince = 0; stableRaw = w;
+      sawChange = true; stableSince = 0; stableRaw = w;
       return;
     }
     if (lockedRaw >= 0) {
@@ -87,6 +106,19 @@ void scaleLoop() {
 }
 
 const std::vector<ScaleRec>& scaleRecs() { return recs; }
+
+bool scaleDelete(uint32_t id) {
+  for (size_t i = 0; i < recs.size(); i++) if (recs[i].id == id) { recs.erase(recs.begin() + i); return true; }
+  return false;
+}
+void scaleClear() { recs.clear(); }
+
+void scaleFrames(JsonArray a) {
+  for (int i = 0; i < 6; i++) {
+    const char* f = frames[(frameNext + i) % 6];
+    if (f[0]) a.add(f);
+  }
+}
 
 ScaleRec* scaleFind(uint32_t id) {
   for (auto& r : recs) if (r.id == id) return &r;

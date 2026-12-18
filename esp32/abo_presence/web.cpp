@@ -649,6 +649,7 @@ static void hRestore() {
 
 
 // ---------- 体脂秤：手机来领体重 ----------
+void scaleFrames(JsonArray a);
 static String personName(uint8_t id) { Person* p = findPerson(id); return p ? p->name : String(""); }
 
 static void hScale() {
@@ -665,6 +666,7 @@ static void hScale() {
     JsonObject o = pa.add<JsonObject>();
     o["id"] = p.id; o["name"] = p.name; o["home"] = perRt[p.id].home;
   }
+  scaleFrames(d["frames"].to<JsonArray>());
   JsonArray a = d["items"].to<JsonArray>();
   for (auto& r : scaleRecs()) {
     JsonObject o = a.add<JsonObject>();
@@ -699,6 +701,14 @@ static void hScaleClaim() {
   r->claimedBy = who;
   Serial.printf("[体重] %.2f kg 归 %s\n", r->raw / 100.0, who.c_str());
   reply(true);
+}
+
+// 删一条 {"id":3}，或者全部 {"all":true}
+static void hScaleDel() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  if (d["all"] | false) { scaleClear(); reply(true); return; }
+  reply(scaleDelete(d["id"] | 0));
 }
 
 // 领错了还回去：{"id":3,"who":"阿波"}
@@ -773,6 +783,7 @@ void webBegin() {
   server.on("/api/scale", HTTP_GET, hScale);
   server.on("/api/scale/claim", HTTP_POST, hScaleClaim);
   server.on("/api/scale/release", HTTP_POST, hScaleRelease);
+  server.on("/api/scale/del", HTTP_POST, hScaleDel);
   server.onNotFound([]() { server.send(404, "text/plain", "not found"); });
   server.begin();
   Serial.printf("[网页] http://%s/  或  http://abo-presence.local/\n", WiFi.localIP().toString().c_str());

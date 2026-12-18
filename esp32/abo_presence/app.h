@@ -5,7 +5,7 @@
 #include <vector>
 #include <time.h>
 
-#define FW_VERSION      "1.7.0"
+#define FW_VERSION      "1.7.1"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -295,6 +295,8 @@ uint32_t scalePktCount();
 const std::vector<ScaleRec>& scaleRecs();
 ScaleRec* scaleFind(uint32_t id);
 float scaleLiveKg(uint32_t& agoMs);
+bool scaleDelete(uint32_t id);
+void scaleClear();
 void mqttPublishScale(const ScaleRec& r);
 
 // web.cpp
