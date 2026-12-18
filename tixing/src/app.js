@@ -970,6 +970,9 @@ function renderAdmin() {
       <div class="f"><div class="lbl">Cloudflare 模型</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div>
       <div class="row2"><button class="btn out" id="ait">试一句</button><button class="btn pri" id="ais">保存</button></div>
     </div>
+<h2>设置搬家</h2>
+    <div class="card"><div class="help" style="margin-top:0">企业微信应用和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
+      <div class="row2"><button class="btn out" id="mvx">导出设置</button><button class="btn pri" id="mvm">导入设置</button></div></div>
     <h2>发送失败通知你</h2>
     <div class="card">
       <div class="sm" style="margin-top:0">有提醒没发出去、或者自检发现问题时，用这个应用发一条给你。${A.notifyMe ? `账号不填，就发到「${esc(A.notifyMe)}」页面的推送方式。` : "账号不填就不通知。"}</div>
@@ -990,6 +993,8 @@ function renderAdmin() {
     <div class="sm" style="text-align:center">定时提醒 ${esc(A.version)}</div>`;
 
   $("#addu").onclick = () => userSheet();
+  $("#mvx").onclick = moveExport;
+  $("#mvm").onclick = moveImport;
   if ($("#simlo")) $("#simlo").onclick = async () => { await api("/api/ulogout", {}).catch(() => {}); toast("好了，再打开设了密码的页面会要你重新输"); };
   $("#simon").onchange = e => { store("tx_sim", e.target.checked ? "1" : "0"); toast(e.target.checked ? "已打开模拟" : "已关闭模拟：看别人页面时会带管理按钮"); };
   $("#cks").onclick = () => act("checkcfg", { time: $("#ckt").value, weekly: $("#ckw").checked, off: $("#cko").value === "0" }, $("#cko").value === "0" ? "已关闭每天自检" : `保存好了，每天 ${$("#ckt").value} 自检`);
@@ -1240,3 +1245,28 @@ function chSheet(u, ch) {
 /* ---------- 启动 ---------- */
 if (MODE === "admin") { document.documentElement.classList.add("admin"); adminLoad(); }
 else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }
+/* ---------- 设置搬家：和另一个工具（定时提醒 / 记账本）互相导入导出 ---------- */
+function moveExport() {
+  api("/api/admin/export", {}).then(j => {
+    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
+      <textarea class="field" id="mvc" rows="5" readonly style="font-size:12px;word-break:break-all">${esc(j.code)}</textarea>
+      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret 和 Key，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
+      <button class="btn pri" id="mvcp">复制</button>`, m => {
+      m.querySelector("#mvcp").onclick = () => copy(j.code, "设置码");
+    });
+  }).catch(fail);
+}
+function moveImport() {
+  sheet("导入设置", `<div class="help" style="margin:-4px 0 10px">在另一个工具（定时提醒 / 记账本）的管理页点「导出设置」→「复制」，再回来粘贴到下面。已经有的不会重复加。</div>
+    <textarea class="field" id="mvi" rows="5" placeholder="ABOSET1:…" style="font-size:12px;word-break:break-all"></textarea>
+    <div class="row2"><button class="btn out" id="mvp">从剪贴板粘贴</button><button class="btn pri" id="mvok">导入</button></div>`, (m, close) => {
+    m.querySelector("#mvp").onclick = async () => {
+      try { m.querySelector("#mvi").value = await navigator.clipboard.readText(); } catch { toast("读不了剪贴板，长按框里手动粘贴", true); }
+    };
+    m.querySelector("#mvok").onclick = async e => {
+      e.target.disabled = true;
+      try { const j = await api("/api/admin/import", { code: m.querySelector("#mvi").value }); close(); alert("✅ 导入好了\n\n" + j.done.join("\n")); await adminLoad(); }
+      catch (err) { fail(err); e.target.disabled = false; }
+    };
+  });
+}

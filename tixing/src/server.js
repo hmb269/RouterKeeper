@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.3";
+const VERSION = "6.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -582,6 +582,15 @@ async function adminApi(act, b, env, ip) {
       cfg.aiFirst = ["zhipu", "deepseek", "cf"].includes(b.first) ? b.first : "";
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
+    }
+    case "export": return json({ ok: true, ...exportSettings(await getCfg(env), "定时提醒") });
+    case "import": {
+      const cfg = await getCfg(env);
+      const done = await importSettings(env, cfg, b.code);
+      if (!cfg.notify.app) cfg.notify.app = cfg.apps[0]?.id || "";
+      await putJ(env, "cfg", cfg);
+      wxTok.clear();
+      return json({ ok: true, done });
     }
     case "dsbal": {
       const cfg = await getCfg(env);
@@ -1651,4 +1660,46 @@ function page(mode, code, title) {
     .replace("__BOOT__", `<script>window.MODE=${JSON.stringify(mode)};window.CODE=${JSON.stringify(code)};window.APPV=${JSON.stringify(VERSION)};\n${shared}<\/script>`)
     .replace("__APP__", () => `<script>${APP_JS}<\/script>`)
     .replace("__CSS__", () => `<style>${APP_CSS}</style>`));
+}
+
+/* ---------- 设置搬家：「定时提醒」和「记账本」通用的设置码（企业微信应用 + AI Key） ---------- */
+const MOVE_AI = ["dsKey", "dsModel", "zhipuKey", "zhipuModel", "visionModel", "aiFirst"];
+function exportSettings(cfg, from) {
+  const o = { v: 1, from, at: Date.now(), apps: cfg.apps.filter(a => a.secret).map(a => ({ name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret })), ai: {} };
+  for (const k of MOVE_AI) if (cfg[k]) o.ai[k] = cfg[k];
+  if (!o.apps.length && !Object.keys(o.ai).length) throw new Error("还没有可以导出的：企业微信应用和 AI Key 都没填");
+  return { code: "ABOSET1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), apps: o.apps.length, ai: Object.keys(o.ai).filter(k => /Key$/.test(k)).map(k => k === "dsKey" ? "DeepSeek" : "智谱") };
+}
+async function importSettings(env, cfg, code) {
+  const m = String(code || "").replace(/\s/g, "").match(/ABOSET1:([A-Za-z0-9+/=]+)/);
+  if (!m) throw new Error("这不是导出的设置码（应该以 ABOSET1: 开头），重新复制一遍");
+  let o;
+  try { o = JSON.parse(decodeURIComponent(escape(atob(m[1])))); } catch { throw new Error("设置码不完整，重新复制一遍"); }
+  const done = [];
+  for (const a of Array.isArray(o.apps) ? o.apps.slice(0, 20) : []) {
+    const corpid = String(a.corpid || "").trim(), agentid = String(a.agentid || "").trim(), secret = String(a.secret || "").trim();
+    if (!/^ww[0-9a-z]{6,}$/i.test(corpid) || !/^\d{4,}$/.test(agentid) || !secret) continue;
+    let x = cfg.apps.find(y => y.corpid === corpid && String(y.agentid) === agentid);
+    if (x) { if (x.secret !== secret) { x.secret = secret; done.push(`企业微信应用「${x.name}」更新了 Secret`); } else done.push(`企业微信应用「${x.name}」已经有了`); }
+    else {
+      if (cfg.apps.length >= 20) break;
+      x = { id: rid(8), name: String(a.name || "企业微信应用").slice(0, 20), corpid, agentid, secret };
+      cfg.apps.push(x);
+      done.push(`加了企业微信应用「${x.name}」`);
+    }
+    await delK(env, "tok:" + x.id);
+  }
+  const ai = o.ai && typeof o.ai === "object" ? o.ai : {};
+  for (const k of MOVE_AI) {
+    let v = String(ai[k] || "").trim();
+    if (!v) continue;
+    if (k === "aiFirst" && !["deepseek", "zhipu", "cf"].includes(v)) continue;
+    v = v.slice(0, 200);
+    if (cfg[k] === v) continue;
+    cfg[k] = v;
+    if (k === "dsKey") done.push("填好了 DeepSeek Key");
+    if (k === "zhipuKey") done.push("填好了智谱 Key");
+  }
+  if (!done.length) done.push("没有新的设置（这边都已经有了）");
+  return done;
 }

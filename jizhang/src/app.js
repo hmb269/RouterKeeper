@@ -893,6 +893,9 @@ function renderAdmin() {
       <div class="row2"><button class="btn out" id="aitest">试一句</button>${ai.hasDs ? '<button class="btn out" id="bal">DeepSeek 余额</button>' : ""}</div>
     </div>
     <h2>用量</h2><div class="card">${useHtml(a.usage)}</div>
+<h2>设置搬家</h2>
+    <div class="card"><div class="help" style="margin-top:0">企业微信应用和 AI Key（DeepSeek、智谱）在「定时提醒」和「记账本」之间一键搬过去，不用再填一遍。</div>
+      <div class="row2"><button class="btn out" id="mvx">导出设置</button><button class="btn pri" id="mvm">导入设置</button></div></div>
     <h2>企业微信应用<small>用来推月报</small></h2>
     <div class="card" style="padding:4px 18px">${a.apps.map(x => `<div class="uitem"><div class="row"><b>${esc(x.name)}</b><button class="link" data-app="${x.id}">改</button></div><div class="s12">${esc(x.corpid)} · ${esc(x.agentid)}</div></div>`).join("") || '<div class="s13" style="padding:12px 0">还没有。也可以用 Bark 或 PushPlus 推</div>'}</div>
     <button class="btn out" id="adda">＋ 加企业微信应用</button>
@@ -918,6 +921,8 @@ function renderAdmin() {
   });
   const bal = $("#bal"); if (bal) bal.onclick = async () => { try { const j = await api("/api/admin/dsbal", {}); toast(`DeepSeek 余额 ¥${j.bal.total}${+j.bal.granted ? `（赠送 ¥${j.bal.granted}）` : ""}${j.bal.ok ? "" : "\n余额不足，用不了"}`, !j.bal.ok); } catch (e) { fail(e); } };
   $("#adda").onclick = () => appSheet({});
+  $("#mvx").onclick = moveExport;
+  $("#mvm").onclick = moveImport;
   app.querySelectorAll("[data-app]").forEach(b => b.onclick = () => appSheet(a.apps.find(x => x.id === b.dataset.app)));
 }
 function passSheet(u) {
@@ -993,3 +998,28 @@ function aiSheet() {
 /* ---------- 启动 ---------- */
 if (MODE === "admin") adminLoad();
 else { if (location.hash) history.replaceState(null, "", location.pathname); userLoad(); }
+/* ---------- 设置搬家：和另一个工具（定时提醒 / 记账本）互相导入导出 ---------- */
+function moveExport() {
+  api("/api/admin/export", {}).then(j => {
+    sheet("导出设置", `<div class="help" style="margin:-4px 0 10px">里面有 ${j.apps} 个企业微信应用${j.ai.length ? "，" + j.ai.join("、") + " 的 Key" : ""}。到另一个工具的管理页点「导入设置」粘贴进去就行。</div>
+      <textarea class="field" id="mvc" rows="5" readonly style="font-size:12px;word-break:break-all">${esc(j.code)}</textarea>
+      <div class="note" style="background:#FFF3E0;color:#8A4B00;border-radius:12px;padding:10px 12px;font-size:13px;margin-top:10px">⚠️ 这串字里有 Secret 和 Key，相当于密码。只粘到你自己的管理页，别发到群里、别发给别人。</div>
+      <button class="btn pri" id="mvcp">复制</button>`, m => {
+      m.querySelector("#mvcp").onclick = () => copy(j.code, "设置码");
+    });
+  }).catch(fail);
+}
+function moveImport() {
+  sheet("导入设置", `<div class="help" style="margin:-4px 0 10px">在另一个工具（定时提醒 / 记账本）的管理页点「导出设置」→「复制」，再回来粘贴到下面。已经有的不会重复加。</div>
+    <textarea class="field" id="mvi" rows="5" placeholder="ABOSET1:…" style="font-size:12px;word-break:break-all"></textarea>
+    <div class="row2"><button class="btn out" id="mvp">从剪贴板粘贴</button><button class="btn pri" id="mvok">导入</button></div>`, (m, close) => {
+    m.querySelector("#mvp").onclick = async () => {
+      try { m.querySelector("#mvi").value = await navigator.clipboard.readText(); } catch { toast("读不了剪贴板，长按框里手动粘贴", true); }
+    };
+    m.querySelector("#mvok").onclick = async e => {
+      e.target.disabled = true;
+      try { const j = await api("/api/admin/import", { code: m.querySelector("#mvi").value }); close(); alert("✅ 导入好了\n\n" + j.done.join("\n")); await adminLoad(); }
+      catch (err) { fail(err); e.target.disabled = false; }
+    };
+  });
+}
