@@ -20,6 +20,8 @@ static bool     sawChange   = false;  // 开机时秤上可能还亮着上一次
 static uint16_t stableRaw   = 0;
 static uint32_t stableSince = 0;
 static int32_t  lockedRaw   = -1;     // 刚记过的这次，数字没明显变就不重复记
+static uint32_t sessionId   = 0;      // 这次称重记下的那条（秤上数字最后还会微调，比如 43.70 → 43.65）
+static uint32_t adjSince    = 0;
 
 #define STABLE_MS   2000UL
 #define IDLE_MS     30000UL           // 秤这么久没广播就算睡了，下次亮屏是新的一次
@@ -67,6 +69,7 @@ static void lockNow(uint16_t raw) {
   }
   r.owner = homeCnt == 1 ? only : 0;
   recs.push_back(r);
+  sessionId = r.id;
   while (recs.size() > MAX_RECS) recs.erase(recs.begin());
   Person* o = findPerson(r.owner);
   Serial.printf("[体重] %.2f kg，%s\n", raw / 100.0, o ? ("只有" + o->name + "在家").c_str() : "等认领");
@@ -96,12 +99,28 @@ void scaleLoop() {
       return;
     }
     if (lockedRaw >= 0) {
-      if (abs((int)w - lockedRaw) < 20) { stableRaw = w; return; }
+      if (abs((int)w - lockedRaw) < 50) {        // 还是这一次：数字在微调
+        if (w != stableRaw) { stableRaw = w; adjSince = now | 1; }
+        return;
+      }
       lockedRaw = -1;
     }
     if (!stableSince || abs((int)w - (int)stableRaw) >= 5) { stableRaw = w; stableSince = now | 1; }
   }
-  if (!sawChange || !stableSince || lockedRaw >= 0) return;
+  // 记下之后秤上的数又稳定到另一个值（秤自己最后锁定的数）：还没人领就改成这个
+  if (lockedRaw >= 0) {
+    if (adjSince && (int)stableRaw != lockedRaw && now - adjSince >= 1500 && quiet < 3000) {
+      ScaleRec* r = scaleFind(sessionId);
+      if (r && r->claimedBy.length() == 0) {
+        Serial.printf("[体重] 改成最后锁定的 %.2f kg（原来 %.2f）\n", stableRaw / 100.0, r->raw / 100.0);
+        r->raw = stableRaw;
+      }
+      lockedRaw = stableRaw;
+      adjSince = 0;
+    }
+    return;
+  }
+  if (!sawChange || !stableSince) return;
   if (quiet < 3000 && now - stableSince >= STABLE_MS) lockNow(stableRaw);
 }
 

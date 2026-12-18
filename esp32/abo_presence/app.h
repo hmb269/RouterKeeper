@@ -5,7 +5,7 @@
 #include <vector>
 #include <time.h>
 
-#define FW_VERSION      "1.7.1"
+#define FW_VERSION      "1.7.2"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
