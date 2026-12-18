@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.7";
+const VERSION = "6.8";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1877,9 +1877,9 @@ function planPrompt() {
 - 说了「吃到几月几号」「吃一个月」才写 until（算出具体日期），没说就 null
 - from：没特别说就是今天；说「明天开始」就是明天
 - 时间：说了几点就用几点；早上 08:00、中午 12:00、晚上 20:00、睡前 21:30；都没说默认 08:00；一天几次就写几个
-- text 用 {量} 代表当天的内容、{明天量} 代表明天的内容，比如「今天吃 {量}（明天 {明天量}）」
+- text 用 {量} 代表当天的内容，比如吃药就写「今天吃 {量}」；不要写明天的量，除非用户自己要求
 - v 只写量或要做的事，不要写日期、不要写「今天」
-例子：「每天早上8点吃药，今天1.5颗明天1颗，一直轮着来」→ {"name":"吃药","times":["08:00"],"from":"${t.ymd}","steps":[{"n":1,"v":"1.5 颗"},{"n":1,"v":"1 颗"}],"after":"loop","until":null,"wk":null,"text":"今天吃 {量}（明天 {明天量}）"}`;
+例子：「每天早上8点吃药，今天1.5颗明天1颗，一直轮着来」→ {"name":"吃药","times":["08:00"],"from":"${t.ymd}","steps":[{"n":1,"v":"1.5 颗"},{"n":1,"v":"1 颗"}],"after":"loop","until":null,"wk":null,"text":"今天吃 {量}"}`;
 }
 async function planParse(env, cfg, say) {
   const sys = planPrompt();
