@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.8";
+const VERSION = "6.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -58,6 +58,15 @@ function planVal(pl, ymd) {
   if (!pl || !/^\d{4}-\d\d-\d\d$/.test(pl.from || "") || ymd < pl.from || (pl.until && ymd > pl.until)) return "";
   const D = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
   if (Array.isArray(pl.wk) && pl.wk.length === 7) return String(pl.wk[(new Date(D(ymd)).getUTCDay() + 6) % 7] || "");
+  if (Array.isArray(pl.mon) && pl.mon.length) {
+    // 按每月：days 是几号（-1 月底最后一天，-2 倒数第二天；31 号在小月就是月底）；nth+dow 是第几个星期几（nth -1 = 最后一个）
+    const y = +ymd.slice(0, 4), m = +ymd.slice(5, 7), d = +ymd.slice(8, 10), last = new Date(Date.UTC(y, m, 0)).getUTCDate(), dow = (new Date(D(ymd)).getUTCDay() + 6) % 7 + 1;
+    for (const x of pl.mon) {
+      if (Array.isArray(x.days) && x.days.some(n => n === d || (n < 0 && d === last + 1 + n) || (n > last && d === last && !x.days.includes(last)))) return String(x.v || "");
+      if (x.dow === dow && (x.nth === Math.ceil(d / 7) || (x.nth === -1 && d + 7 > last))) return String(x.v || "");
+    }
+    return "";
+  }
   const st = Array.isArray(pl.steps) ? pl.steps : [], total = st.reduce((a, x) => a + (x.n | 0), 0);
   if (!total) return "";
   let i = Math.round((D(ymd) - D(pl.from)) / 864e5);
@@ -70,6 +79,7 @@ function planDesc(pl) {
   const md = s => `${+s.slice(5, 7)}月${+s.slice(8, 10)}日`;
   let s;
   if (Array.isArray(pl.wk) && pl.wk.length === 7) s = "按星期：" + pl.wk.map((v, i) => v ? "周" + "一二三四五六日"[i] + " " + v : "").filter(Boolean).join("，");
+  else if (Array.isArray(pl.mon) && pl.mon.length) s = "每月：" + pl.mon.map(x => (Array.isArray(x.days) ? x.days.map(n => n === -1 ? "最后一天" : n < -1 ? `倒数第${-n}天` : n + "号").join("、") : (x.nth === -1 ? "最后一个" : `第${x.nth}个`) + "周" + "一二三四五六日"[x.dow - 1]) + " " + (x.v || "")).join("；");
   else {
     const st = pl.steps || [], part = x => (x.v || "不提醒") + ((x.n | 0) > 1 ? ` ${x.n}天` : "");
     if (pl.after === "loop") s = "轮流：" + st.map(part).join(" → ") + " → 再从头";
@@ -547,6 +557,18 @@ function cleanPlan(p) {
   const from = re.test(p.from || "") ? p.from : localParts(Date.now()).ymd;
   const out = { from };
   if (Array.isArray(p.wk) && p.wk.length === 7 && p.wk.some(x => v(x))) out.wk = p.wk.map(v);
+  else if (Array.isArray(p.mon) && p.mon.length) {
+    const mon = [];
+    for (const x of p.mon.slice(0, 20)) {
+      if (!x || !v(x.v)) continue;
+      if (Array.isArray(x.days)) {
+        const days = [...new Set(x.days.map(n => Math.trunc(Number(n))).filter(n => (n >= 1 && n <= 31) || (n <= -1 && n >= -3)))].slice(0, 31);
+        if (days.length) mon.push({ days, v: v(x.v) });
+      } else if ((x.nth === -1 || (x.nth >= 1 && x.nth <= 5)) && x.dow >= 1 && x.dow <= 7) mon.push({ nth: Math.trunc(x.nth), dow: Math.trunc(x.dow), v: v(x.v) });
+    }
+    if (!mon.length) throw new Error("每月的规律里至少要有一条写上日子和内容");
+    out.mon = mon;
+  }
   else {
     const steps = (Array.isArray(p.steps) ? p.steps : []).slice(0, 20).map(x => ({ n: Math.max(1, Math.min(365, Math.floor(Number(x && x.n) || 1))), v: v(x && x.v) }));
     if (!steps.some(x => x.v)) throw new Error("规律里至少要有一段写上提醒的内容（比如 1.5 颗）");
@@ -1863,22 +1885,31 @@ function isPlanSay(say) {
     || /周[一二三四五六日天].{0,8}(颗|片|粒|次|毫升|ml|袋).{0,12}(其它|其他|别的|剩下)/.test(s);
 }
 function planPrompt() {
-  const t = localParts(Date.now()), tm = localParts(Date.now() + 864e5);
+  const t = localParts(Date.now()), tm = localParts(Date.now() + 864e5), me = `${t.y}-${String(t.m).padStart(2, "0")}-${String(t.last).padStart(2, "0")}`;
   return `你帮用户把一句话写成「规律提醒」。只输出 JSON，不要别的文字。
-今天 ${t.ymd}（星期${"一二三四五六日"[t.dow - 1]}），明天 ${tm.ymd}。
-格式：{"name":"提醒名字，2~8 个字","times":["HH:MM"],"from":"YYYY-MM-DD，规律的第 1 天","steps":[{"n":天数,"v":"这几天提醒的内容，很短，比如 1.5 颗"}],"after":"loop 或 last 或 stop","until":"YYYY-MM-DD 或 null","wk":null,"text":"推送内容"}
-规则：
-- 轮流（今天 A 明天 B，一直轮着/重复）：steps=[{"n":1,"v":"A"},{"n":1,"v":"B"}]，after="loop"
-- 分段（前 7 天 2 颗，再 7 天 1.5 颗，之后 1 颗）：steps=[{"n":7,"v":"2 颗"},{"n":7,"v":"1.5 颗"},{"n":1,"v":"1 颗"}]，after="last"
-- 做完就停（吃 10 天）：after="stop"
-- 吃几天停几天（吃 5 天停 2 天）：steps=[{"n":5,"v":"…"},{"n":2,"v":""}]，after="loop"（v 为空 = 那几天不提醒）
-- 按星期不一样（周一三五 2 颗，其它 1 颗）：wk=["周一的","周二的",…,"周日的"] 共 7 个，steps 写 []
-- 说了「吃到几月几号」「吃一个月」才写 until（算出具体日期），没说就 null
-- from：没特别说就是今天；说「明天开始」就是明天
-- 时间：说了几点就用几点；早上 08:00、中午 12:00、晚上 20:00、睡前 21:30；都没说默认 08:00；一天几次就写几个
-- text 用 {量} 代表当天的内容，比如吃药就写「今天吃 {量}」；不要写明天的量，除非用户自己要求
-- v 只写量或要做的事，不要写日期、不要写「今天」
-例子：「每天早上8点吃药，今天1.5颗明天1颗，一直轮着来」→ {"name":"吃药","times":["08:00"],"from":"${t.ymd}","steps":[{"n":1,"v":"1.5 颗"},{"n":1,"v":"1 颗"}],"after":"loop","until":null,"wk":null,"text":"今天吃 {量}"}`;
+今天 ${t.ymd}（星期${"一二三四五六日"[t.dow - 1]}），明天 ${tm.ymd}，这个月最后一天 ${me}，今年最后一天 ${t.y}-12-31。
+格式：{"name":"提醒名字，2~8 个字","times":["HH:MM"],"from":"YYYY-MM-DD","until":"YYYY-MM-DD 或 null","steps":[...],"after":"loop/last/stop","wk":null,"mon":null,"text":"推送内容"}
+规律有三种写法，挑最合适的一种，其它两种写 null 或 []：
+A. 按天数一段段（steps + after）：
+  - 轮流（今天 A 明天 B 一直轮着）：steps=[{"n":1,"v":"A"},{"n":1,"v":"B"}]，after="loop"
+  - 分段（前 7 天 2 颗，再 7 天 1.5 颗，之后 1 颗）：steps=[{"n":7,"v":"2 颗"},{"n":7,"v":"1.5 颗"},{"n":1,"v":"1 颗"}]，after="last"
+  - 吃几天停几天（吃 5 天停 2 天）：steps=[{"n":5,"v":"…"},{"n":2,"v":""}]，after="loop"（v 空 = 那几天不提醒）
+  - 隔几天一次（每 3 天一次）：steps=[{"n":1,"v":"…"},{"n":2,"v":""}]，after="loop"
+  - 做 10 天就停：after="stop"
+B. 按星期几（wk）：7 个内容，周一到周日，不提醒的写 ""。比如「周一三五 2 颗其它 1 颗」→ wk=["2 颗","1 颗","2 颗","1 颗","2 颗","1 颗","1 颗"]
+C. 按每月（mon）：列表，每条是 {"days":[几号…],"v":"内容"} 或 {"nth":第几个,"dow":星期几1~7,"v":"内容"}
+  - 几号：1~31；月底最后一天写 -1，倒数第二天 -2
+  - 第几个星期几：nth 1~5，最后一个写 -1；dow 1=周一 … 7=周日
+  - 例：「每月最后一天」→ mon=[{"days":[-1],"v":"…"}]；「每月 1 号和 15 号」→ [{"days":[1,15],"v":"…"}]；「每月第一个周一」→ [{"nth":1,"dow":1,"v":"…"}]
+  - 单数日吃 A、双数日吃 B → [{"days":[1,3,5,…,31],"v":"A"},{"days":[2,4,…,30],"v":"B"}]
+其它规则：
+- from：规律从哪天开始算，没说就是今天；说「明天开始」就是明天
+- until：说了「今年」就到 ${t.y}-12-31；「这个月」到 ${me}；「吃到几月几号」「吃一个月」算出具体日期；没说就 null
+- 时间：说了几点用几点；早上 08:00、中午 12:00、晚上 20:00、睡前 21:30；都没说 08:00；一天几次就写几个
+- v 只写要做的事或量，很短，比如「1.5 颗」「吃饭」「交水费」；不要写日期
+- text 用 {量} 代表当天的内容：吃药写「今天吃 {量}」；其它事情直接写「{量}」或一句话里带 {量}
+例子1：「每天早上8点吃药，今天1.5颗明天1颗，一直轮着来」→ {"name":"吃药","times":["08:00"],"from":"${t.ymd}","until":null,"steps":[{"n":1,"v":"1.5 颗"},{"n":1,"v":"1 颗"}],"after":"loop","wk":null,"mon":null,"text":"今天吃 {量}"}
+例子2：「今年每个月最后一天早上八点提醒我交房租」→ {"name":"交房租","times":["08:00"],"from":"${t.ymd}","until":"${t.y}-12-31","steps":[],"after":"stop","wk":null,"mon":[{"days":[-1],"v":"交房租"}],"text":"{量}"}`;
 }
 async function planParse(env, cfg, say) {
   const sys = planPrompt();
@@ -1895,7 +1926,11 @@ async function planParse(env, cfg, say) {
         if (!o) continue;
       } else ({ o, model, tok } = await (who === "zhipu" ? zhipuCall : dsCall)(cfg, sys, say));
       const times = [...new Set((Array.isArray(o.times) ? o.times : []).map(x => String(x).trim()).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].slice(0, MAX_TIMES);
-      const plan = cleanPlan({ from: o.from, steps: o.steps, after: o.after, until: o.until, wk: o.wk });
+      const plan = cleanPlan({ from: o.from, steps: o.steps, after: o.after, until: o.until, wk: o.wk, mon: o.mon });
+      // 写出来的规律一年内一次都不提醒，就是没写对
+      let hit = false;
+      for (let d = 0; d < 400 && !hit; d++) if (planVal(plan, localParts(Date.now() + d * 864e5).ymd)) hit = true;
+      if (!hit) throw new Error("写出来的规律一年内一次都不会提醒，换个说法再试");
       await useAdd(env, who === "cf" ? "cf" : who, { tok, model, ms: Date.now() - t0 });
       aiLast = model;
       let txt = String(o.text || "").slice(0, 300);

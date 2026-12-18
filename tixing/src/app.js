@@ -110,7 +110,9 @@ function modeText0(r) {
     case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
     case "plan": {
       const a = planVal(r.plan, localParts(Date.now()).ymd), b = planVal(r.plan, localParts(Date.now() + DAY).ymd);
-      return `✨ 规律 · 今天 ${a || "不提醒"} · 明天 ${b || "不提醒"}`;
+      if (a || b) return `✨ 规律 · 今天 ${a || "不提醒"} · 明天 ${b || "不提醒"}`;
+      for (let d = 2; d < 400; d++) { const p = localParts(Date.now() + d * DAY), v = planVal(r.plan, p.ymd); if (v) return `✨ 规律 · 下次 ${p.m}月${p.d}日 ${v}`; }
+      return "✨ 规律 · 已经没有要提醒的了";
     }
   }
   return "";
@@ -774,20 +776,29 @@ function dayPart() {
 }
 // AI 规律：一句话让 AI 写，也能自己改每一段
 function planPart() {
-  const pl = E.plan, wk = Array.isArray(pl.wk) && pl.wk.length === 7;
+  const pl = E.plan, wk = Array.isArray(pl.wk) && pl.wk.length === 7, mon = !wk && Array.isArray(pl.mon) && pl.mon.length > 0;
   const p0 = localParts(Date.now()), days = [];
-  for (let d = 0; d < 14; d++) { const p = localParts(Date.now() + d * DAY); days.push({ p, v: planVal(pl, p.ymd) }); }
-  const lab = p => p.ymd === p0.ymd ? "今天" : `${p.m}/${p.d} 周${WK[p.dow - 1]}`;
+  if (Array.isArray(pl.mon) && pl.mon.length && !(Array.isArray(pl.wk) && pl.wk.length === 7)) {
+    for (let d = 0; d < 400 && days.length < 8; d++) { const p = localParts(Date.now() + d * DAY), v = planVal(pl, p.ymd); if (v) days.push({ p, v }); }
+  } else for (let d = 0; d < 14; d++) { const p = localParts(Date.now() + d * DAY); days.push({ p, v: planVal(pl, p.ymd) }); }
+  const lab = p => p.ymd === p0.ymd ? "今天" : `${p.y !== p0.y ? p.y + "/" : ""}${p.m}/${p.d} 周${WK[p.dow - 1]}`;
   return `<div class="f" style="margin-top:12px"><div class="lbl">说一句，让 AI 写规律</div>
       <div style="display:flex;gap:8px;align-items:center"><input class="field" id="plansay" style="flex:1;min-width:0" placeholder="比如：今天 1.5 颗明天 1 颗，一直轮着来" value="${esc(E.planSay || "")}"><button class="btn pri" id="plango" style="margin:0;width:auto;flex:none;padding:0 16px;height:46px">✨ 写</button></div></div>
     <div class="note gray" style="margin-top:6px">现在是：${esc(planDesc(pl))}</div>
-    <div class="seg" style="margin-top:12px;grid-template-columns:1fr 1fr"><button data-pk="seq" class="${wk ? "" : "on"}">按天数一段段</button><button data-pk="wk" class="${wk ? "on" : ""}">按星期几</button></div>
-    ${wk ? `<div class="plrows">${pl.wk.map((v, i) => `<div class="plrow"><span class="pln">周${WK[i]}</span><input class="field" data-pw="${i}" value="${esc(v)}" placeholder="不提醒就空着"></div>`).join("")}</div>`
+    <div class="seg" style="margin-top:12px;grid-template-columns:1fr 1fr 1fr"><button data-pk="seq" class="${wk || mon ? "" : "on"}">按天数</button><button data-pk="wk" class="${wk ? "on" : ""}">按星期几</button><button data-pk="mon" class="${mon ? "on" : ""}">按每月</button></div>
+    ${mon ? `<div class="plrows">${pl.mon.map((x, i) => `<div class="plrow">${Array.isArray(x.days)
+        ? `<select class="field pld" data-mt="${i}"><option value="d" selected>几号</option><option value="n">第几个周几</option></select><input class="field" data-md2="${i}" style="flex:0 0 92px" value="${esc(x.days.map(n => n === -1 ? "最后" : n < -1 ? "倒" + -n : n).join(","))}" placeholder="1,15,最后">`
+        : `<select class="field pld" data-mt="${i}"><option value="d">几号</option><option value="n" selected>第几个周几</option></select><select class="field" data-mn="${i}" style="flex:0 0 64px">${[[1, "第1个"], [2, "第2个"], [3, "第3个"], [4, "第4个"], [-1, "最后"]].map(([n, t]) => `<option value="${n}" ${x.nth === n ? "selected" : ""}>${t}</option>`).join("")}</select><select class="field" data-mw="${i}" style="flex:0 0 64px">${[1, 2, 3, 4, 5, 6, 7].map(n => `<option value="${n}" ${x.dow === n ? "selected" : ""}>周${WK[n - 1]}</option>`).join("")}</select>`}
+        <input class="field" data-mv="${i}" value="${esc(x.v)}" placeholder="提醒什么">${pl.mon.length > 1 ? `<button class="x" data-mdel="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
+        ${pl.mon.length < 20 ? `<button class="addt" id="madd">＋ 再加一条</button>` : ""}</div>
+        <div class="note gray">几号可以填几个，用逗号隔开；「最后」= 每月最后一天，「倒2」= 倒数第二天。填 31 号的话，小月在月底那天发</div>`
+    : wk ? `<div class="plrows">${pl.wk.map((v, i) => `<div class="plrow"><span class="pln">周${WK[i]}</span><input class="field" data-pw="${i}" value="${esc(v)}" placeholder="不提醒就空着"></div>`).join("")}</div>`
       : `<div class="plrows">${pl.steps.map((x, i) => `<div class="plrow"><select class="field pld" data-pn="${i}">${[1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 21, 28, 30, 60, 90].concat(x.n).filter((n, j, a) => a.indexOf(n) === j).sort((a, b) => a - b).map(n => `<option value="${n}" ${n === x.n ? "selected" : ""}>${n} 天</option>`).join("")}</select><input class="field" data-pv="${i}" value="${esc(x.v)}" placeholder="这几天提醒什么，空着=不提醒">${pl.steps.length > 1 ? `<button class="x" data-pdel="${i}" aria-label="删掉这一段">✕</button>` : ""}</div>`).join("")}
         ${pl.steps.length < 20 ? `<button class="addt" id="padd">＋ 加一段</button>` : ""}</div>
         <div class="f" style="margin-top:10px"><div class="lbl">这几段都过完以后</div><select class="field" id="pafter">${[["loop", "再从第一段开始，一直轮着"], ["last", "一直按最后一段"], ["stop", "就不提醒了"]].map(([k, v]) => `<option value="${k}" ${pl.after === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>`}
     <div class="row2" style="margin-top:10px"><div class="f"><div class="lbl">第一天</div><input class="field" type="date" id="pfrom" value="${pl.from}"></div><div class="f"><div class="lbl">到哪天为止（可空）</div><input class="field" type="date" id="puntil" value="${pl.until || ""}"></div></div>
     <div class="lbl" style="margin-top:12px">接下来会这样提醒</div>
+    ${days.length ? "" : `<div class="note">⚠️ 按现在的规律，一年内一次都不会提醒，检查一下上面的设置</div>`}
     <div class="pldays">${days.map(x => `<div class="${x.v ? "" : "off"}"><span>${lab(x.p)}</span><b>${esc(x.v || "不提醒")}</b></div>`).join("")}</div>
     <div class="note gray">内容里的「当天的量」会换成上面这一天的内容。程序每天照着规律算，不会每次都问 AI。</div>`;
 }
@@ -810,8 +821,10 @@ function bindPlan() {
     } catch (e) { fail(e); pg.disabled = false; pg.textContent = "✨ 写"; }
   };
   app.querySelectorAll("[data-pk]").forEach(b => (b.onclick = () => {
-    if (b.dataset.pk === "wk") { if (!pl.wk) pl.wk = ["", "", "", "", "", "", ""]; }
-    else delete pl.wk;
+    const k = b.dataset.pk, first = (pl.steps || []).find(x => x.v)?.v || "";
+    if (k === "wk") { if (!pl.wk) pl.wk = Array(7).fill(first); delete pl.mon; }
+    else if (k === "mon") { delete pl.wk; if (!pl.mon || !pl.mon.length) pl.mon = [{ days: [-1], v: first }]; }
+    else { delete pl.wk; delete pl.mon; }
     if (!pl.steps || !pl.steps.length) { pl.steps = [{ n: 1, v: "" }]; pl.after = pl.after || "loop"; }
     re();
   }));
@@ -819,6 +832,14 @@ function bindPlan() {
   app.querySelectorAll("[data-pv]").forEach(i => (i.onchange = () => { pl.steps[+i.dataset.pv].v = i.value.trim(); re(); }));
   app.querySelectorAll("[data-pn]").forEach(i => (i.onchange = () => { pl.steps[+i.dataset.pn].n = +i.value; re(); }));
   app.querySelectorAll("[data-pdel]").forEach(b => (b.onclick = () => { pl.steps.splice(+b.dataset.pdel, 1); re(); }));
+  const daysOf = t => [...new Set(String(t).split(/[,，、\s]+/).map(x => /最后|月底/.test(x) ? -1 : /倒/.test(x) ? -Math.max(1, Math.min(3, parseInt(x.replace(/\D/g, "")) || 1)) : parseInt(x)).filter(n => (n >= 1 && n <= 31) || (n <= -1 && n >= -3)))];
+  app.querySelectorAll("[data-mt]").forEach(i => (i.onchange = () => { const x = pl.mon[+i.dataset.mt]; pl.mon[+i.dataset.mt] = i.value === "n" ? { nth: 1, dow: 1, v: x.v } : { days: [1], v: x.v }; re(); }));
+  app.querySelectorAll("[data-md2]").forEach(i => (i.onchange = () => { const d = daysOf(i.value); if (d.length) pl.mon[+i.dataset.md2].days = d; else toast("几号没看懂，比如：1,15,最后", true); re(); }));
+  app.querySelectorAll("[data-mn]").forEach(i => (i.onchange = () => { pl.mon[+i.dataset.mn].nth = +i.value; re(); }));
+  app.querySelectorAll("[data-mw]").forEach(i => (i.onchange = () => { pl.mon[+i.dataset.mw].dow = +i.value; re(); }));
+  app.querySelectorAll("[data-mv]").forEach(i => (i.onchange = () => { pl.mon[+i.dataset.mv].v = i.value.trim(); re(); }));
+  app.querySelectorAll("[data-mdel]").forEach(b => (b.onclick = () => { pl.mon.splice(+b.dataset.mdel, 1); re(); }));
+  const ma = $("#madd"); if (ma) ma.onclick = () => { pl.mon.push({ days: [1], v: "" }); re(); };
   const pa = $("#padd"); if (pa) pa.onclick = () => { pl.steps.push({ n: 1, v: "" }); re(); };
   const af = $("#pafter"); if (af) af.onchange = () => { pl.after = af.value; re(); };
   const pf = $("#pfrom"); pf.onchange = () => { if (/^\d{4}-\d\d-\d\d$/.test(pf.value)) pl.from = pf.value; re(); };
