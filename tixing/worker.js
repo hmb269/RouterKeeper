@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "5.8";
+const VERSION = "5.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1136,7 +1136,7 @@ JSON 字段：
 - times：时间数组，24 小时制 "HH:MM"。可以有多个。只说早上没说几点用 "08:00"，中午 "12:00"，下午 "15:00"，晚上 "20:00"。
 - mode：下面之一
   "daily" 每天；"workday" 工作日（周一到周五）；"weekly" 每周几（填 days，必须是数字数组，1=周一…7=周日，比如每周三 → [3]，每周一三五 → [1,3,5]）；
-  "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日）；
+  "monthly" 每月几号（填 mdays，数字数组）；"yearly" 每年（填 ycal："lunar" 农历/阴历，"solar" 公历；ym 月 1-12；yd 日；只有说了「每年」或者是生日、纪念日才用 yearly，「明年农历三月二十」这种只发一次，要用 dates + ldates）；
   "every" 每隔几天一次（填 every：几天一次，比如「隔一天」「隔天」= 2，「隔两天」= 3，「每三天」= 3；from：从哪天开始，"YYYY-MM-DD"，没说就是今天）；
   "dates" 指定的某几天（只发这几天，填 dates，"YYYY-MM-DD" 数组，按上面的日历算；如果用户说的是农历的某几天，改填 ldates：[{"m":月,"d":日}]）
 - pre：提前几天开始提醒（0-30）。比如「提前三天每天提醒」就是 3：正日子前 3 天起每天都发，正日子当天也发。只有 monthly、yearly、dates 能用。
@@ -1394,6 +1394,16 @@ function everyOf(say) {
   if (f) { const od = oneOffDates(f[1]); if (od) { from = od.dates[0]; used.push(f[0]); } }
   return { n, from, used };
 }
+// 农历某年某月某日 → 公历 YYYY-MM-DD（找不到就 null；闰月不算）
+function lunarToSolar(ly, lm, ld) {
+  const start = Date.UTC(ly, 0, 1);
+  for (let i = 0; i < 430; i++) {
+    const dt = new Date(start + i * 864e5), y = dt.getUTCFullYear(), m = dt.getUTCMonth() + 1, d = dt.getUTCDate();
+    const L = lunarOf(y, m, d);
+    if (L && !L.leap && L.y === ly && L.m === lm && L.d === ld) return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+  return null;
+}
 function aiHints(d, say) {
   const s = String(say).replace(/\s/g, "");
   const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
@@ -1401,6 +1411,27 @@ function aiHints(d, say) {
   if (d.kind !== "bday" && !/农历|阴历|每(?:个)?月|每年|每周|每星期/.test(s)) {
     const ev = everyOf(s);
     if (ev) { d.mode = "every"; d.every = ev.n; d.from = ev.from; d.days = []; d.mdays = []; d.dates = []; delete d.pre; return d; }
+  }
+  // 「明年农历三月二十」「今年8月1号」：没说每年，AI 却设成每年的，改成只发一次的指定日期
+  if (d.kind !== "bday" && d.mode === "yearly" && !/每年|年年|每一年|生日|周年|纪念日|忌日/.test(s)) {
+    const t = localParts(Date.now()), p2 = n => String(n).padStart(2, "0");
+    const yo = /后年/.test(s) ? 2 : /明年/.test(s) ? 1 : /今年/.test(s) ? 0 : null;
+    let ymd = null;
+    if (d.ycal === "lunar") {
+      const ly0 = (lunarOf(t.y, t.m, t.d) || { y: t.y }).y;
+      for (const ly of yo !== null ? [t.y + yo] : [ly0, ly0 + 1]) { const x = lunarToSolar(ly, d.ym, d.yd); if (x && x >= t.ymd) { ymd = x; break; } }
+    } else {
+      for (const y of yo !== null ? [t.y + yo] : [t.y, t.y + 1]) {
+        const x = `${y}-${p2(d.ym)}-${p2(d.yd)}`, dt = new Date(x + "T00:00:00Z");
+        if (dt.getUTCMonth() + 1 === d.ym && x >= t.ymd) { ymd = x; break; }
+      }
+    }
+    if (ymd) {
+      if (d.ycal === "lunar") d.dcal = "lunar";
+      d.mode = "dates"; d.dates = [ymd]; delete d.ycal; delete d.ym; delete d.yd;
+      if (d.pre > 0) d.text = leadText(d.text);
+      return d;
+    }
   }
   // 「5天后」「明天」「下周二」这种只响一次的，AI 说成每天也改回指定日期
   if (d.kind !== "bday" && d.mode !== "yearly" && d.dcal !== "lunar" && !/每|天天|逢|工作日|农历|阴历/.test(s)) {
