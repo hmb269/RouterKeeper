@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 // MARK: - 空气传感器：实时读数、地址、虚拟传感器规则（给苹果家庭做自动化）
 
@@ -26,6 +27,22 @@ struct AirEntryCard: View {
     }
 }
 
+@ViewBuilder func airSwatch(_ bg: WidgetBG) -> some View {
+    switch bg.kind {
+    case .system:
+        HStack(spacing: 0) { Color.white; Color(white: 0.11) }
+    case .flat:
+        LinearGradient(colors: [WidgetBG.hex(bg.top), WidgetBG.hex(bg.bottom)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    case .glow:
+        ZStack {
+            Color(white: 0.06)
+            RadialGradient(colors: [Color.green.opacity(0.6), .clear], center: .topLeading, startRadius: 0, endRadius: 40)
+        }
+    case .vivid:
+        LinearGradient(colors: [Color.green, Color.green.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
 struct AirSettingsView: View {
     @EnvironmentObject var api: RouterAPI
     @State private var st: AirStatus?
@@ -34,6 +51,7 @@ struct AirSettingsView: View {
     @State private var toast: String?
     @State private var busy = false
     @State private var edit: AirRuleDraft?
+    @State private var prefs = WidgetPrefs.load()
 
     var body: some View {
         Form {
@@ -137,6 +155,37 @@ struct AirSettingsView: View {
                 Text("虚拟传感器")
             } footer: {
                 Text("满足条件持续够久就自动打开对应的虚拟设备，不满足了再自动关掉。它会出现在家庭 App 里（由 ESP32「阿波在家」提供），可以在家庭 App 里拿它做自动化，路由管家的规则也能用它触发。")
+            }
+
+            Section {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 10)], spacing: 10) {
+                    ForEach(WidgetBG.all) { bg in
+                        Button {
+                            prefs.style = bg.id
+                            prefs.save()
+                            let conn = api.settings, p = prefs
+                            Task {
+                                try? await AlbumShare.write(conn: conn, prefs: p, ask: false)
+                                WidgetCenter.shared.reloadAllTimelines()
+                            }
+                        } label: {
+                            VStack(spacing: 5) {
+                                airSwatch(bg)
+                                    .frame(width: 44, height: 30)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(.white.opacity(prefs.style == bg.id ? 0.9 : 0.15), lineWidth: prefs.style == bg.id ? 2 : 1))
+                                Text(bg.name).font(.caption2).foregroundStyle(prefs.style == bg.id ? .primary : .secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("小组件底色")
+            } footer: {
+                Text("「跟随系统」在浅色模式下是白底；想一直黑底就选「深色」。电饭锅、小爱小组件也用这个底色。")
             }
 
             Section {
