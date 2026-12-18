@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.7";
+const VERSION = "1.8";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -262,6 +262,7 @@ function itemsFromAI(o, set, src) {
     if (g && Object.keys(set.rules).some(kw => name.includes(kw))) c = g;   // 你自己的规则优先
     if (!c) c = g;
     const e = { n: name, a: Math.round(amt * 100), k, c: c || (k === "in" ? "其它收入" : "其它"), q: c && c !== "其它" ? 0 : 1, s: src };
+    if (x.memo && String(x.memo).trim() !== name) e.m = String(x.memo).trim().slice(0, 40);
     if (/^\d{4}-\d\d-\d\d$/.test(x.date || "") && x.date <= localParts(Date.now()).ymd) e.d = x.date;
     if (/^\d\d:\d\d$/.test(x.time || "")) e.t = x.time;
     out.push(e);
@@ -347,9 +348,10 @@ async function visionItems(env, cfg, b64, mime, set) {
   const prompt = `这是用户为了记账发来的截图：可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
 找出这一笔花了多少钱：付款页用实付金额；商品页用页面上最醒目的售价（不是原价、划线价、优惠、补贴、免息、余额、已售数量）。
 这几乎都是「花钱」（支出）。只有图里明确写着「收款成功」「已收款」「到账」「收入」「退款成功」这类字样时，才是收到钱。
-名字写清楚是什么东西，比如「优衣库 外套」「美团外卖 午饭」「滴滴打车」，2~12 个字，品牌认得出就带上品牌。
+name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「美团外卖」「滴滴出行」「盒马」，看左上角 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）；认不出品牌才写买的东西。
+memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个字。
 只输出 JSON：
-{"items":[{"name":"名字","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
+{"items":[{"name":"品牌或商家","memo":"买的什么","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
   const model = cfg.visionModel || "glm-4v-flash", t0 = Date.now();
   const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
@@ -362,15 +364,20 @@ income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通�
   await useAdd(env, "vision", { tok: j.usage?.total_tokens || 0, model: "智谱 " + model, ms: Date.now() - t0 });
   const o = pickJSON(aiText(j), "智谱看图");
   const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
+  for (const x of arr) {
+    const nm = String(x.name || "");
+    for (const [re, b] of BRANDS) if (re.test(nm)) { x.name = b; const rest = nm.replace(re, "").replace(/品牌|旗舰店|官方|[·\s]+/g, ""); if (!x.memo && rest) x.memo = rest; break; }
+  }
   for (const x of arr) x.kind = x.income === true && /收款|到账|收入|退款|红包|转账|工资/.test(String(x.name || "") + " " + JSON.stringify(o)) ? "in" : "out";
   const items = itemsFromAI({ items: arr }, set, "shot");
   // 看图拿不到分类：按商家名再分一次
-  for (const e of items) { const g = guessCat(e.n, e.k, set); if (g) { e.c = g; e.q = 0; } }
+  for (const e of items) { const g = guessCat(e.n + " " + (e.m || ""), e.k, set); if (g) { e.c = g; e.q = 0; } }
   const need = items.filter(e => e.q);
   if (need.length) {
     try {
-      const map = await aiCats(env, cfg, set, need.map(e => e.n));
-      for (const e of need) if (map[e.n]) { e.c = map[e.n]; e.q = e.c === "其它" ? 1 : 0; }
+      const key = e => e.n + (e.m ? " " + e.m : "");
+      const map = await aiCats(env, cfg, set, need.map(key));
+      for (const e of need) if (map[key(e)]) { e.c = map[key(e)]; e.q = e.c === "其它" ? 1 : 0; }
     } catch {}
   }
   return items;
@@ -1188,3 +1195,6 @@ async function importSettings(env, cfg, code) {
 /* ---------- 企业微信群机器人 ---------- */
 const BOT_RE = /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[\w-]{8,}$/;
 function botKey(url) { const k = (String(url).match(/key=([\w-]+)/) || [])[1] || ""; return k ? k.slice(0, 4) + "…" + k.slice(-4) : ""; }
+
+/* ---------- 截图里常见的英文 / 半截 logo → 中文品牌名 ---------- */
+const BRANDS = [[/UNI\s*QLO|^QLO|QLO品牌/i, "优衣库"], [/KFC/i, "肯德基"], [/McDonald|麦当劳/i, "麦当劳"], [/Starbucks/i, "星巴克"], [/luckin/i, "瑞幸咖啡"], [/MIXUE/i, "蜜雪冰城"], [/HEYTEA/i, "喜茶"], [/IKEA/i, "宜家"], [/Decathlon|DECATHLON/i, "迪卡侬"], [/MUJI/i, "无印良品"]];

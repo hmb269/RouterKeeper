@@ -315,7 +315,7 @@ async function saveItems(items, learn, single) {
   window.__hl = j.items.map(e => e.id);
   if (VIEW === "home") render(); else userLoad(true);
   const e = j.items[0];
-  if (single) toast(e.q ? `记好了：${e.n} ¥${yuan(e.a)}\n分类拿不准，点它选一下` : `✓ ${e.c} · ${e.n} ¥${yuan(e.a)}`);
+  if (single || j.items.length === 1) toast(e.q ? `记好了：${e.n} ¥${yuan(e.a)}\n分类拿不准，点它选一下` : `✓ ${e.c} · ${e.n}${e.m ? " " + e.m : ""} ¥${yuan(e.a)}`);
   else toast(`✓ 记好了 ${j.items.length} 笔，共 ¥${yuan(j.items.reduce((a, x) => a + (x.k === "out" ? x.a : 0), 0))}`);
   return j;
 }
