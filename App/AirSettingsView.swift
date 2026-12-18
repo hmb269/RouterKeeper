@@ -165,7 +165,7 @@ struct AirSettingsView: View {
             }
         }
         .sheet(item: $edit) { d in
-            AirRuleEditor(draft: d, virtual: st?.virtual ?? []) { newStatus in
+            AirRuleEditor(draft: d, virtual: st?.virtual ?? [], push: st?.push) { newStatus in
                 apply(newStatus)
             }
             .environmentObject(api)
@@ -306,6 +306,10 @@ struct AirRuleDraft: Identifiable {
     var clearMin = 5
     var vid = 0              // 0 = 新建
     var newType: AirDevType = .occupancy
+    var ownTo = false        // false = 跟推送设置走
+    var to: Set<String> = []
+    var msgOn = ""
+    var msgOff = ""
 
     init(metric: AirMetric) {
         self.metric = metric
@@ -323,6 +327,9 @@ struct AirRuleDraft: Identifiable {
         holdMin = r.hold / 60
         clearMin = r.clear / 60
         vid = r.vid
+        if let t = r.to { ownTo = true; to = Set(t) }
+        msgOn = r.msgOn ?? ""
+        msgOff = r.msgOff ?? ""
     }
 
     var isNew: Bool { ruleID.isEmpty }
@@ -333,10 +340,16 @@ struct AirRuleEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: AirRuleDraft
     let virtual: [AirVDev]
+    var push: AirPush? = nil
     let onSaved: (AirStatus) -> Void
     @State private var busy = false
     @State private var err: String?
     @State private var askDelete = false
+    @State private var testing = false
+    @State private var testMsg: String?
+    @FocusState private var focus: MsgField?
+
+    enum MsgField { case on, off }
 
     var body: some View {
         NavigationStack {
@@ -387,6 +400,8 @@ struct AirRuleEditor: View {
                 } footer: {
                     Text("读数在阈值附近上下跳时，不会让虚拟设备一会开一会关。读数每 20 秒取一次。")
                 }
+
+                pushSections
 
                 Section {
                     Picker("虚拟设备", selection: $draft.vid) {
@@ -482,6 +497,7 @@ struct AirRuleEditor: View {
             rule["new_type"] = draft.newType.rawValue
             rule["dev_name"] = name
         }
+        rule.merge(pushFields) { _, b in b }
         busy = true
         defer { busy = false }
         do {
@@ -502,6 +518,205 @@ struct AirRuleEditor: View {
             dismiss()
         } catch {
             err = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 规则的推送：通知谁 + 自定义内容
+
+extension AirRuleEditor {
+    /// 推送内容里能用的变量
+    static let vars: [(String, String)] = [
+        ("{数值}", "读数"), ("{等级}", "等级"), ("{项目}", "项目"), ("{名称}", "规则名"),
+        ("{条件}", "条件"), ("{持续}", "持续多久"), ("{最高}", "最高"), ("{最低}", "最低"),
+    ]
+
+    var pushFields: [String: Any] {
+        var f: [String: Any] = [
+            "msg_on": draft.msgOn.trimmingCharacters(in: .whitespacesAndNewlines),
+            "msg_off": draft.msgOff.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        f["to"] = draft.ownTo ? Array(draft.to).sorted() : NSNull()
+        return f
+    }
+
+    private var allChans: [AirPush.Chan] { push?.allChannels ?? [] }
+
+    private func chanName(_ id: String) -> String {
+        allChans.first { $0.id == id }?.name ?? id.replacingOccurrences(of: "wecom:", with: "")
+    }
+
+    private var globalText: String {
+        let g = push?.channels ?? []
+        if g.isEmpty { return "推送设置里一个都没选，所以不会推送。" }
+        return "现在发给：" + g.map(chanName).joined(separator: "、")
+    }
+
+    @ViewBuilder var pushSections: some View {
+        Section {
+            Picker("通知谁", selection: $draft.ownTo) {
+                Text("跟推送设置").tag(false)
+                Text("自己选").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if draft.ownTo {
+                if allChans.isEmpty {
+                    Text("还没有推送渠道。先在「设置 → 推送渠道」里加一个。").font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(allChans) { c in
+                    Button {
+                        if draft.to.contains(c.id) { draft.to.remove(c.id) } else { draft.to.insert(c.id) }
+                    } label: {
+                        HStack {
+                            Text(c.name).foregroundStyle(.primary)
+                            Spacer()
+                            if draft.to.contains(c.id) {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                            }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("通知谁")
+        } footer: {
+            if draft.ownTo {
+                Text(draft.to.isEmpty ? "一个都不勾 = 这条规则不推送，只开关虚拟设备。" : "超标和恢复都只发给勾上的。断线提醒和每日报告还是按推送设置发。")
+            } else {
+                Text(globalText)
+            }
+        }
+
+        msgSection(.on)
+        msgSection(.off)
+
+        Section {
+            Button {
+                Task { await test() }
+            } label: {
+                HStack {
+                    Label("按这条规则推一条试试", systemImage: "paperplane")
+                    Spacer()
+                    if testing { ProgressView() }
+                }
+            }
+            .disabled(testing || (draft.ownTo && draft.to.isEmpty))
+        } footer: {
+            Text(testMsg ?? "用现在的读数，超标和恢复各推一条，开头带「[测试]」。不用先保存。")
+        }
+    }
+
+    @ViewBuilder private func msgSection(_ which: MsgField) -> some View {
+        let on = which == .on
+        let text = on ? $draft.msgOn : $draft.msgOff
+        Section {
+            TextField(on ? "留空用默认内容" : "留空用默认内容", text: text, axis: .vertical)
+                .lineLimit(2...6)
+                .focused($focus, equals: which)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Self.vars, id: \.0) { v in
+                        if on && v.0 == "{持续}" { EmptyView() } else {
+                            Button {
+                                let t = text.wrappedValue
+                                text.wrappedValue = t + v.0
+                                focus = which
+                            } label: {
+                                Text(v.1)
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("推送出来是这样：").font(.caption).foregroundStyle(.secondary)
+                Text(preview(on: on)).font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }
+        } header: {
+            Text(on ? "超标时推送的内容" : "恢复时推送的内容")
+        } footer: {
+            Text(on ? "点下面的标签把读数这些插进去。第一行会加粗当标题，再上面一行是日期、时间和星期。"
+                    : "要在推送设置里打开「恢复正常时也告诉我」才会发。")
+        }
+    }
+
+    /// 用示例读数预览（数值取阈值附近）
+    private func preview(on: Bool) -> String {
+        let m = draft.metric
+        let lo = Double(draft.lo.replacingOccurrences(of: ",", with: ".")) ?? m.defaultLo
+        let up = draft.mode != .below
+        let v = on ? (up ? lo * 1.2 : lo * 0.8) : (up ? lo * 0.85 : lo * 1.15)
+        let peak = up ? lo * 1.5 : lo * 0.6
+        // 单位和路由器推送里的一样
+        let u: String = { switch m { case .co2: return " ppm"; case .temp: return "°"; case .hum: return "%"; default: return "" } }()
+        let fmt: (Double) -> String = { m.format($0) + u }
+        let tpl = (on ? draft.msgOn : draft.msgOff).trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = draft.name.isEmpty ? "这条规则" : draft.name
+        if tpl.isEmpty {
+            return on ? "⚠️ \(name)\n\(m.title) \(fmt(v))\n\(condText(lo))\n👉 默认会附一句建议"
+                      : "✅ \(name) · 恢复了\n\(m.title) \(fmt(v))\n超标持续了约 25 分钟"
+        }
+        let vals: [String: String] = [
+            "{名称}": name, "{项目}": m.title, "{数值}": fmt(v), "{等级}": level(v),
+            "{条件}": condText(lo), "{持续}": "25 分钟", "{最高}": fmt(up ? peak : v), "{最低}": fmt(up ? v : peak),
+        ]
+        var out = tpl
+        for (k, s) in vals { out = out.replacingOccurrences(of: k, with: s) }
+        return out
+    }
+
+    /// 和路由器推送里的等级说法一致
+    private func level(_ v: Double) -> String {
+        switch draft.metric {
+        case .co2: return v <= 800 ? "清新" : v <= 1000 ? "正常" : v <= 1500 ? "该通风了" : "很闷"
+        case .pm25: return v <= 35 ? "优" : v <= 75 ? "良" : v <= 115 ? "轻度污染" : "污染"
+        case .tvoc: return v <= 300 ? "优" : v <= 600 ? "良" : v <= 1000 ? "偏高" : "超标"
+        case .hum: return v < 35 ? "偏干" : v <= 70 ? "舒适" : "潮湿"
+        case .temp: return v < 16 ? "偏冷" : v <= 28 ? "舒适" : "偏热"
+        }
+    }
+
+    private func condText(_ lo: Double) -> String {
+        let m = draft.metric
+        let hi = Double(draft.hi.replacingOccurrences(of: ",", with: ".")) ?? lo
+        let a = m.format(lo), b = m.format(hi), u = m.unitShort
+        switch draft.mode {
+        case .above: return "高于 \(a)\(u)"
+        case .below: return "低于 \(a)\(u)"
+        case .between: return "在 \(a)~\(b)\(u) 之间"
+        case .outside: return "超出 \(a)~\(b)\(u)"
+        }
+    }
+
+    private struct TestResult: Decodable {
+        struct R: Decodable { var name: String?; var ok: Bool; var msg: String? }
+        var results: [R]?
+    }
+
+    func test() async {
+        testing = true
+        defer { testing = false }
+        var rule: [String: Any] = [
+            "name": draft.name, "metric": draft.metric.rawValue, "mode": draft.mode.rawValue,
+            "lo": Double(draft.lo.replacingOccurrences(of: ",", with: ".")) ?? draft.metric.defaultLo,
+            "hold": draft.holdMin * 60,
+        ]
+        if draft.mode.ranged, let hi = Double(draft.hi.replacingOccurrences(of: ",", with: ".")) { rule["hi"] = hi }
+        rule.merge(pushFields) { _, b in b }
+        do {
+            let r = try await api.get("air.rule_test", ["rule": rule, "which": "both"], as: TestResult.self, timeout: 25)
+            let bad = (r.results ?? []).filter { !$0.ok }
+            testMsg = bad.isEmpty ? "已推送，看看微信。" : "推送失败：\(bad.first?.msg ?? "")"
+        } catch {
+            testMsg = error.localizedDescription
         }
     }
 }

@@ -46,6 +46,11 @@ struct AirRule: Codable, Identifiable, Hashable {
     var devName: String?
     var devType: String?
     var devOk: Bool?
+    /// 通知谁：nil = 跟「企业微信推送」的设置走
+    var to: [String]?
+    /// 自定义推送内容，空 = 用默认
+    var msgOn: String?
+    var msgOff: String?
 
     var metricKind: AirMetric { AirMetric(rawValue: metric) ?? .co2 }
     var modeKind: AirMode { AirMode(rawValue: mode) ?? .above }

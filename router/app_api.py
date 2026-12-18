@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.6"
+VERSION = "12.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4737,6 +4737,10 @@ def _air_rules_eval(d):
             s["active"] = bool(_air_vstate(vid))
         c = _air_cond(r, float(v))
         s["cond"] = c
+        pk = _air["pushed"].get(rid)
+        if pk and pk.get("on") and not pk.get("off"):
+            pk["max"] = max(float(v), pk.get("max", float(v)))
+            pk["min"] = min(float(v), pk.get("min", float(v)))
         if c == s["active"]:
             s["since"] = None
             continue
@@ -4797,7 +4801,9 @@ def _air_rule_out(r, virt):
             "active": bool(v.get("on")) if v else bool(s.get("active")),
             "cond": s.get("cond"), "pending": int(time.time() - s["since"]) if s.get("since") else 0,
             "dev_name": (v.get("name") or "") if v else "", "dev_type": (v.get("type") or "") if v else "",
-            "dev_ok": v is not None}
+            "dev_ok": v is not None,
+            "to": r.get("to") if isinstance(r.get("to"), list) else None,
+            "msg_on": str(r.get("msg_on") or ""), "msg_off": str(r.get("msg_off") or "")}
 
 
 def air_status(data):
@@ -4867,6 +4873,7 @@ def air_save(data):
                 "metric": metric, "mode": mode, "lo": lo, "hi": hi,
                 "hold": max(0, min(7200, int(r.get("hold") or 0))), "clear": max(0, min(7200, int(r.get("clear") or 0))),
                 "vid": int(r.get("vid") or 0)}
+        rule.update(_air_rule_push_fields(r))
         nt = str(r.get("new_type") or "")
         if not rule["vid"]:
             if nt not in AIR_DEV_TYPES:
@@ -4996,8 +5003,8 @@ def _air_push_save(d):
         _write_json(AIR_FILE, c)
 
 
-def _air_send(title, text, force=False):
-    ids = _air_channels()
+def _air_send(title, text, force=False, ids=None):
+    ids = _air_channels() if ids is None else [str(x) for x in ids]
     if not ids:
         if force:
             raise ApiError("还没选推送渠道")
@@ -5127,37 +5134,117 @@ def air_report(data):
     return {"text": title + "\n" + body, "title": title, "body": body, "results": res}
 
 
+AIR_VARS = ("{名称}", "{项目}", "{数值}", "{等级}", "{条件}", "{持续}", "{最高}", "{最低}")
+
+
+def _air_rule_push_fields(r):
+    """规则里和推送有关的三项:to = 通知谁(None 跟推送设置走),msg_on / msg_off = 自定义内容(空 = 用默认)"""
+    out = {}
+    to = r.get("to")
+    out["to"] = [str(x) for x in to][:8] if isinstance(to, list) else None
+    for k in ("msg_on", "msg_off"):
+        out[k] = str(r.get(k) or "").strip()[:300]
+    return out
+
+
+def _air_rule_ids(r):
+    """这条规则发给谁:规则里选了就按规则,没选就跟推送设置"""
+    return [str(x) for x in r["to"]] if isinstance(r.get("to"), list) else None
+
+
+def _air_cond_text(r):
+    k = r.get("metric") or "co2"
+    lo, hi = float(r.get("lo") or 0), float(r.get("hi") or 0)
+    u = AIR_UNIT.get(k, "")
+    return {"above": f"高于 {lo:g}{u}", "below": f"低于 {lo:g}{u}",
+            "between": f"在 {lo:g}~{hi:g}{u} 之间", "outside": f"超出 {lo:g}~{hi:g}{u}"}.get(r.get("mode") or "above", "")
+
+
+def _air_fill(tpl, r, v, mins=None, mx=None, mn=None):
+    k = r.get("metric") or "co2"
+    vals = {"{名称}": r.get("name") or "", "{项目}": AIR_NAME.get(k, k), "{数值}": _air_v(k, v),
+            "{等级}": _air_lv(k, v), "{条件}": _air_cond_text(r),
+            "{持续}": _dur_cn(max(1, mins)) if mins is not None else "",
+            "{最高}": _air_v(k, mx if mx is not None else v), "{最低}": _air_v(k, mn if mn is not None else v)}
+    for a, b in vals.items():
+        tpl = tpl.replace(a, b)
+    return tpl
+
+
+def _air_split(text):
+    """自定义内容:第一行当标题,后面的当正文(企业微信里第一行上面还有日期时间星期)"""
+    lines = [x.rstrip() for x in str(text).strip().split("\n")]
+    return lines[0], "\n".join(lines[1:]).strip()
+
+
+def _air_alert_msg(r, on, v, mins=None, mx=None, mn=None):
+    """返回 (标题, 正文)"""
+    k = r.get("metric") or "co2"
+    tpl = (r.get("msg_on") if on else r.get("msg_off")) or ""
+    if tpl.strip():
+        return _air_split(_air_fill(tpl, r, v, mins, mx, mn))
+    if on:
+        held = int(r.get("hold") or 0)
+        tip = {"co2": "开窗通通风吧", "pm25": "关窗，开净化器", "tvoc": "开窗散散味",
+               "hum": "开除湿机，或者空调开除湿" if (r.get("mode") or "above") == "above" else "开加湿器"}.get(k, "")
+        lines = ["", _air_line(k, v), _air_cond_text(r) + (f"，已持续 {held // 60} 分钟" if held >= 60 else "")]
+        if tip:
+            lines.append(f"👉 {tip}")
+        return f"⚠️ {r.get('name')}", "\n".join(lines)
+    return f"✅ {r.get('name')} · 恢复了", "\n".join(["", _air_line(k, v), f"超标持续了约 {_dur_cn(max(1, mins or 1))}"])
+
+
 def _air_alert(r, on, v):
     p = _air_push_cfg()
     if not p["alert"] or r.get("push") is False:
         return
-    k = r.get("metric") or "co2"
     rid = r.get("id")
     now = time.monotonic()
     last = _air["pushed"].get(rid) or {}
+    ids = _air_rule_ids(r)
     if on:
         if now - (last.get("on") or 0) < AIR_ALERT_GAP:
             last["skipped"] = True                     # 刚推过,这次不推;恢复时也就不推
             _air["pushed"][rid] = last
             return
-        _air["pushed"][rid] = {"on": now}
-        lo, hi = r.get("lo") or 0, r.get("hi") or 0
-        u = AIR_UNIT.get(k, "")
-        cond = {"above": f"高于 {lo:g}{u}", "below": f"低于 {lo:g}{u}",
-                "between": f"在 {lo:g}~{hi:g}{u} 之间", "outside": f"超出 {lo:g}~{hi:g}{u}"}.get(r.get("mode") or "above", "")
-        held = int(r.get("hold") or 0)
-        tip = {"co2": "开窗通通风吧", "pm25": "关窗，开净化器", "tvoc": "开窗散散味",
-               "hum": "开除湿机，或者空调开除湿" if (r.get("mode") or "above") == "above" else "开加湿器"}.get(k, "")
-        lines = ["", _air_line(k, v), cond + (f"，已持续 {held // 60} 分钟" if held >= 60 else "")]
-        if tip:
-            lines.append(f"👉 {tip}")
-        _air_send(f"⚠️ {r.get('name')}", "\n".join(lines))
+        _air["pushed"][rid] = {"on": now, "max": v, "min": v}
+        _air_send(*_air_alert_msg(r, True, v), ids=ids)
     else:
         if not p["recover"] or not last.get("on") or last.get("skipped") or last.get("off"):
             return
         last["off"] = now
         mins = int((now - last["on"]) / 60)
-        _air_send(f"✅ {r.get('name')} · 恢复了", "\n".join(["", _air_line(k, v), f"超标持续了约 {_dur_cn(max(1, mins))}"]))
+        _air_send(*_air_alert_msg(r, False, v, mins, last.get("max"), last.get("min")), ids=ids)
+
+
+def air_rule_test(data):
+    """规则编辑页「推一条试试」:按这条规则(还没保存也行)的通知人和内容,用现在的读数各推一条"""
+    r = data.get("rule") if isinstance(data.get("rule"), dict) else {}
+    k = str(r.get("metric") or "co2")
+    if k not in AIR_KEYS:
+        raise ApiError("读数选得不对")
+    rule = {"name": str(r.get("name") or "").strip()[:16] or "测试", "metric": k,
+            "mode": str(r.get("mode") or "above"), "lo": float(r.get("lo") or 0),
+            "hi": float(r["hi"]) if r.get("hi") is not None else None, "hold": int(r.get("hold") or 0)}
+    rule.update(_air_rule_push_fields(r))
+    d = _board_cache.get("air") or {}
+    v = d.get(k)
+    v = float(v) if v is not None else float(rule["lo"])
+    ids = _air_rule_ids(rule)
+    if ids is None:
+        ids = _air_channels()
+    if not ids:
+        raise ApiError("没选通知谁")
+    which = str(data.get("which") or "on")
+    msgs = []
+    if which in ("on", "both"):
+        msgs.append(_air_alert_msg(rule, True, v))
+    if which in ("off", "both"):
+        msgs.append(_air_alert_msg(rule, False, v, 25, v, v))
+    res = []
+    for t, b in msgs:
+        res += send_to(ids, "[测试] " + t, b)
+    return {"results": res, "text": "\n\n".join(t + ("\n" + b if b else "") for t, b in msgs)}
 
 
 def _air_daily_text(now=None):
@@ -10285,6 +10372,7 @@ ACTIONS = {
     "air.report": air_report,
     "air.save": air_save,
     "air.rule_del": air_rule_del,
+    "air.rule_test": air_rule_test,
     "presence.person_del": presence_person_del,
     "presence.device": presence_device,
     "presence.device_del": presence_device_del,
