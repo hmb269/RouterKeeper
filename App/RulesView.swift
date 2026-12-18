@@ -724,10 +724,10 @@ struct RuleEditor: View {
                         }
                     }
                 } header: {
-                    Text(rule.action == "task" ? "提醒发到" : "推送到")
+                    Text(rule.action == "task" ? "没执行 / 失败时通知谁" : "推送到")
                 } footer: {
                     Text(rule.action == "task"
-                         ? "上面打开的提醒发到这里。云端提醒没选渠道时，发到离线告警的渠道。"
+                         ? "这里只发运行情况（没执行、成功 / 失败），不是提醒内容；提醒内容由脚本自己推，在脚本里设发给谁。云端提醒没选渠道时，发到离线告警的渠道。"
                          : "可以多选。Webhook 在「推送」页添加。")
                 }
                 }

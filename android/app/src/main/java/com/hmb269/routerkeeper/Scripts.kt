@@ -298,7 +298,12 @@ fun ScriptEditScreen(id: String?) {
                     scope.launch { try { Toasts.show(Router.get("scripts.check", jsonOf("code" to code)).str("msg", "语法检查通过")) } catch (e: Exception) { err = e.message } }
                 }) { Text("检查", color = RK.accent) }
             }
-            if (allCh.isNotEmpty()) Section("出错时推送到（可选）") {
+            // 代码里 push(..., to=...) 自己指定了收件人：默认渠道用不上，就不让人选
+            val selfRouted = Regex("""\bpush\s*\((?:[^()]|\([^()]*\))*?\bto\s*=""").containsMatchIn(code)
+            if (selfRouted) Section("脚本的推送发到", footer = "这个脚本在代码里自己指定了发给谁。要改发给谁，到「脚本详情」里改它的参数（比如「…发到哪里」），这里不用选。") {
+                LabelRow("由脚本自己决定发给谁")
+            }
+            else if (allCh.isNotEmpty()) Section("脚本的推送发到", footer = "脚本里 push() 发的内容都到这里选的渠道。以后在「自动化」里给它设定时，不用再选推送。") {
                 allCh.forEachIndexed { i, c ->
                     if (i > 0) RowDivider()
                     val on = channels.contains(c.id)

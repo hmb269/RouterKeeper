@@ -596,6 +596,11 @@ struct ScriptEditor: View {
     push("测试", "脚本运行成功")
     """
 
+    // 代码里 push(..., to=...) 自己指定了收件人：默认渠道用不上，就不让人选
+    private var selfRouted: Bool {
+        code.range(of: #"\bpush\s*\((?:[^()]|\([^()]*\))*?\bto\s*="#, options: .regularExpression) != nil
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -639,6 +644,15 @@ struct ScriptEditor: View {
                     Text("推送用 push(\"标题\", \"内容\")，会发到下面选的渠道；也可以 push(..., to=[\"Bark\"]) 指定渠道名。跨次运行保存数据用 load_state() / save_state(dict)。")
                 }
 
+                if selfRouted {
+                    Section {
+                        Label("这个脚本在代码里自己指定了发给谁", systemImage: "arrow.triangle.branch")
+                    } header: {
+                        Text("脚本的推送发到")
+                    } footer: {
+                        Text("要改发给谁，到「脚本详情」里改它的参数（比如「…发到哪里」），这里不用选。")
+                    }
+                } else {
                 Section {
                     ForEach(allChannels) { c in
                         Button {
@@ -656,6 +670,7 @@ struct ScriptEditor: View {
                     Text("脚本的推送发到")
                 } footer: {
                     Text("脚本里 push() 发的内容都到这里选的渠道。以后在「自动化」里给它设定时，不用再选推送。")
+                }
                 }
 
                 if let message {

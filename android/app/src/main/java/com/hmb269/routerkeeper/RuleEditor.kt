@@ -222,7 +222,7 @@ fun RuleEditor(initial: Rule) {
             }
 
             if (r.action == "message" || (r.action == "task" && (r.notifyResult || r.cloud))) {
-                Section(if (r.action == "task") "提醒发到" else "推送到", footer = if (r.action == "task") "上面打开的提醒发到这里。" else "可以多选。Webhook 在「推送」页添加。") {
+                Section(if (r.action == "task") "没执行 / 失败时通知谁" else "推送到", footer = if (r.action == "task") "这里只发运行情况（没执行、成功 / 失败），不是提醒内容；提醒内容由脚本自己推，在脚本里设发给谁。" else "可以多选。Webhook 在「推送」页添加。") {
                     if (lists.channels.isEmpty()) Text(if (loading) "正在读取推送渠道…" else "没读到推送渠道", color = RK.dim, modifier = Modifier.padding(vertical = 12.dp))
                     lists.channels.forEachIndexed { i, c ->
                         if (i > 0) RowDivider()
