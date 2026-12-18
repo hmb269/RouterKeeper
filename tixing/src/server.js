@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.5";
+const VERSION = "6.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -38,6 +38,7 @@ function dayMatch(r, p) {
     case "weekly": return (r.days || []).includes(p.dow);
     case "monthly": { const md = r.mdays || []; return md.includes(p.d) || (p.d === p.last && md.some(x => x > p.last)); }
     case "dates": return (r.dates || []).includes(p.ymd);
+    case "plan": return !!planVal(r.plan, p.ymd);
     case "every": {
       const n = r.every | 0, f = String(r.from || "");
       if (n < 1 || !/^\d{4}-\d\d-\d\d$/.test(f)) return false;
@@ -50,6 +51,32 @@ function dayMatch(r, p) {
     }
   }
   return false;
+}
+// AI 规律提醒：算出某一天要提醒的内容（比如「1.5 颗」）；空的就是这天不提醒
+// plan = { from: 第1天, steps: [{ n: 几天, v: 内容 }], after: loop 循环 / last 最后一段一直用 / stop 停, until: 到哪天, wk: 按星期的 7 个内容 }
+function planVal(pl, ymd) {
+  if (!pl || !/^\d{4}-\d\d-\d\d$/.test(pl.from || "") || ymd < pl.from || (pl.until && ymd > pl.until)) return "";
+  const D = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  if (Array.isArray(pl.wk) && pl.wk.length === 7) return String(pl.wk[(new Date(D(ymd)).getUTCDay() + 6) % 7] || "");
+  const st = Array.isArray(pl.steps) ? pl.steps : [], total = st.reduce((a, x) => a + (x.n | 0), 0);
+  if (!total) return "";
+  let i = Math.round((D(ymd) - D(pl.from)) / 864e5);
+  if (i >= total) { if (pl.after === "loop") i %= total; else if (pl.after === "last") return String(st[st.length - 1].v || ""); else return ""; }
+  for (const x of st) { if (i < (x.n | 0)) return String(x.v || ""); i -= x.n | 0; }
+  return "";
+}
+function planDesc(pl) {
+  if (!pl) return "";
+  const md = s => `${+s.slice(5, 7)}月${+s.slice(8, 10)}日`;
+  let s;
+  if (Array.isArray(pl.wk) && pl.wk.length === 7) s = "按星期：" + pl.wk.map((v, i) => v ? "周" + "一二三四五六日"[i] + " " + v : "").filter(Boolean).join("，");
+  else {
+    const st = pl.steps || [], part = x => (x.v || "不提醒") + ((x.n | 0) > 1 ? ` ${x.n}天` : "");
+    if (pl.after === "loop") s = "轮流：" + st.map(part).join(" → ") + " → 再从头";
+    else if (pl.after === "last" && st.length > 1) s = "分段：" + st.slice(0, -1).map(part).join(" → ") + " → 之后一直 " + (st[st.length - 1].v || "");
+    else s = st.map(part).join(" → ") + " → 停";
+  }
+  return s + ` · ${md(pl.from)}起` + (pl.until ? `，到${md(pl.until)}` : "");
 }
 // 提前提醒：p 这天是不是要发；是的话返回 { k: 提前几天, q: 正日子那天 }
 function leadOf(r, p) {
@@ -75,6 +102,9 @@ function renderText(s, p, hm, k, r) {
     .replace(/\{倒数\}/g, k === 0 ? "今天" : k === 1 ? "明天" : k === 2 ? "后天" : k + "天后")
     .replace(/\{还有几天\}/g, String(k))
     .replace(/\{谁\}/g, (r && r.who) || "")
+    .replace(/\{明天量\}/g, () => planVal(r && r.plan, localParts(Date.UTC(p.y, p.m - 1, p.d) + 864e5).ymd) || "不用")
+    .replace(/\{量\}/g, () => planVal(r && r.plan, p.ymd))
+    .replace(/\{第几天\}/g, () => r && r.plan && r.plan.from ? "第" + (Math.round((Date.UTC(p.y, p.m - 1, p.d) - Date.UTC(+r.plan.from.slice(0, 4), +r.plan.from.slice(5, 7) - 1, +r.plan.from.slice(8, 10))) / 864e5) + 1) + "天" : "")
     .replace(/\{几岁\}/g, () => {
       if (!r || !r.byear) return "";
       const L = r.mode === "yearly" && r.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null;
@@ -246,6 +276,7 @@ function remDesc(r) {
     every: r.every === 2 ? "隔一天" : `每 ${r.every} 天`, monthly: "每月 " + (r.mdays || []).join("、") + " 号",
     yearly: `每年${r.ycal === "lunar" ? "农历" : ""}${r.ym}月${r.yd}日`,
     dates: (r.dates || []).slice(0, 3).map(md).join("、") + ((r.dates || []).length > 3 ? " 等" : ""),
+    plan: "每天按规律（" + planDesc(r.plan) + "）",
   }[r.mode] || "";
   if (r.kind === "bday") return `${r.who || r.name}的生日，${when}，${r.pre ? `提前 ${r.pre} 天开始` : "当天"}每天 ${(r.times || []).join("、")} 提醒`;
   return `${when} ${(r.times || []).join("、")}「${r.name}」`;
@@ -281,8 +312,9 @@ async function shortcutApi(req, env, code, url) {
   }
   if (!quickParse(say, u) && !aiOk("s" + u.id, 2500)) return text("太快了，等两秒再说一次", 429);
   const cfg = await getCfg(env);
-  if (!quickParse(say, u) && !env.AI && !cfg.zhipuKey) return text("没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
-  const { draft } = await aiParse(env, cfg, say, u);
+  if (!quickParse(say, u) && !env.AI && !cfg.zhipuKey && !cfg.dsKey) return text("没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
+  const isPlan = u.plan && isPlanSay(say);
+  const { draft } = isPlan ? await planParse(env, cfg, say) : await aiParse(env, cfg, say, u);
   // 推给谁：话里说了就用说的；没说就用上次在网页上选的；再没有就第一个
   const ok = id => u.ch.some(c => c.id === id);
   let to = (draft.to || []).filter(ok);
@@ -294,7 +326,13 @@ async function shortcutApi(req, env, code, url) {
   rs.push(r);
   await putJ(env, rkey, rs);
   const chn = to.map(id => (u.ch.find(c => c.id === id) || {}).name).filter(Boolean).join("、");
-  return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}`);
+  let more = "";
+  if (r.mode === "plan") {
+    const ds = [];
+    for (let d = 0; d < 6; d++) { const p = localParts(now + d * 864e5), v = planVal(r.plan, p.ymd); if (v) ds.push(`${d === 0 ? "今天" : d === 1 ? "明天" : p.m + "月" + p.d + "日"} ${v}`); }
+    more = "\n接下来：" + ds.join("，");
+  }
+  return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}${more}`);
 }
 
 /* ---------- 用户接口 ---------- */
@@ -308,7 +346,7 @@ async function userApi(act, b, env, u, admin) {
     const all = admin ? await getUsers(env) : [];
     const canSync = admin && (u.sync || !all.some(x => x.sync));
     const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: !!u.plan, asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
@@ -405,6 +443,11 @@ async function userApi(act, b, env, u, admin) {
     if (!quickParse(say, u) && !aiOk(u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
     if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
     const cfg = await getCfg(env);
+    if (u.plan && (b.plan || isPlanSay(say))) {
+      if (!aiOk("p" + u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
+      const { draft, model } = await planParse(env, cfg, say);
+      return json({ ok: true, draft, model });
+    }
     const { draft, model } = await aiParse(env, cfg, say, u);
     return json({ ok: true, draft, model });
   }
@@ -462,7 +505,9 @@ function cleanRem(r, u) {
   if (!times.length) throw new Error("至少要有一个时间");
   const bday = r.kind === "bday";
   if (bday) r.mode = "yearly";
-  const mode = ["daily", "workday", "weekly", "every", "monthly", "dates", "yearly"].includes(r.mode) ? r.mode : "daily";
+  const mode = ["daily", "workday", "weekly", "every", "monthly", "dates", "yearly", "plan"].includes(r.mode) ? r.mode : "daily";
+  if (mode === "plan" && !u.plan) throw new Error("管理员还没给你开「AI 规律提醒」");
+  const plan = mode === "plan" ? cleanPlan(r.plan) : null;
   const every = Math.floor(Number(r.every)), from = t(r.from);
   if (mode === "every" && !(every >= 2 && every <= 365)) throw new Error("选一下每几天一次");
   if (mode === "every" && !/^\d{4}-\d\d-\d\d$/.test(from)) throw new Error("选一下从哪天开始");
@@ -486,11 +531,28 @@ function cleanRem(r, u) {
     ...(mode === "dates" && r.dcal === "lunar" ? { dcal: "lunar" } : {}),
     ...(mode === "yearly" ? { ycal, ym, yd } : {}),
     ...(mode === "every" ? { every, from } : {}),
+    ...(mode === "plan" ? { plan } : {}),
     ...(["monthly", "yearly", "dates"].includes(mode) && (r.pre | 0) > 0 ? { pre: Math.min(30, r.pre | 0) } : {}),
     ...(Number(r.byear) >= 1900 && Number(r.byear) <= 2100 ? { byear: Number(r.byear) } : {}),
     ...(bday ? { kind: "bday", who: t(r.who).slice(0, 20) } : {}),
     to, on: r.on !== false, at: Date.now(),
   };
+}
+
+function cleanPlan(p) {
+  p = p && typeof p === "object" ? p : {};
+  const re = /^\d{4}-\d\d-\d\d$/, v = x => String(x ?? "").trim().slice(0, 30);
+  const from = re.test(p.from || "") ? p.from : localParts(Date.now()).ymd;
+  const out = { from };
+  if (Array.isArray(p.wk) && p.wk.length === 7 && p.wk.some(x => v(x))) out.wk = p.wk.map(v);
+  else {
+    const steps = (Array.isArray(p.steps) ? p.steps : []).slice(0, 20).map(x => ({ n: Math.max(1, Math.min(365, Math.floor(Number(x && x.n) || 1))), v: v(x && x.v) }));
+    if (!steps.some(x => x.v)) throw new Error("规律里至少要有一段写上提醒的内容（比如 1.5 颗）");
+    out.steps = steps;
+    out.after = ["loop", "last", "stop"].includes(p.after) ? p.after : "loop";
+  }
+  if (re.test(p.until || "") && p.until >= from) out.until = p.until;
+  return out;
 }
 
 /* ---------- 管理接口 ---------- */
@@ -530,7 +592,7 @@ async function adminApi(act, b, env, ip) {
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "", hasDs: !!cfg.dsKey, dsModel: cfg.dsModel || "", first: cfg.aiFirst || "" },
         usage: useSum(await getJ(env, "usage", { days: {} })),
         watch: cfg.watch !== false,
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, plan: !!u.plan, sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
@@ -706,6 +768,7 @@ async function adminApi(act, b, env, ip) {
     case "useropt": {
       const u = findU();
       if ("air" in b) u.air = !!b.air;
+      if ("plan" in b) u.plan = !!b.plan;
       if ("sync" in b) { for (const x of users) delete x.sync; if (b.sync) u.sync = true; }
       await saveUsers();
       return json({ ok: true });
@@ -1705,7 +1768,7 @@ function png(b64) {
   return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
 }
 function page(mode, code, title) {
-  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, dayMatch, leadOf, renderText, leadText, lunarOf, lunarName].map(f => f.toString()).join("\n");
+  const shared = `const LUNAR = ${JSON.stringify(LUNAR)};\n` + [localParts, planVal, planDesc, dayMatch, leadOf, renderText, leadText, lunarOf, lunarName].map(f => f.toString()).join("\n");
   return html(PAGE_HTML
     .replace("__TITLE__", title)
     .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")
@@ -1783,4 +1846,60 @@ async function migrateBots(env, cfg, users) {
   cfg.botsMig = 1;
   await putJ(env, "cfg", cfg);
   return changed;
+}
+
+/* ---------- AI 规律提醒：DeepSeek 把一句话写成「规律」，程序每天照着算，不跑 AI 写的代码 ---------- */
+const NUMS = "[0-9０-９一二两三四五六七八九十半]";
+function isPlanSay(say) {
+  const s = String(say || "");
+  return /轮流|轮着|轮换|交替|循环|规律|减量|递减|加量|单数日|双数日|单日|双日/.test(s)
+    || /今天.{0,14}明天.{0,14}(重复|这样|一直|以此|轮|循环|反复)/.test(s)
+    || /一天.{0,10}一天/.test(s)
+    || new RegExp(`(前|头)\\s*${NUMS}+\\s*天.{0,20}(之后|以后|然后|再|后面|剩下)`).test(s)
+    || new RegExp(`第\\s*${NUMS}+\\s*(到|至|-|—|~)\\s*第?\\s*${NUMS}+\\s*天`).test(s)
+    || new RegExp(`(吃|用|做)\\s*${NUMS}+\\s*天\\s*(停|歇|休息)`).test(s)
+    || /周[一二三四五六日天].{0,8}(颗|片|粒|次|毫升|ml|袋).{0,12}(其它|其他|别的|剩下)/.test(s);
+}
+function planPrompt() {
+  const t = localParts(Date.now()), tm = localParts(Date.now() + 864e5);
+  return `你帮用户把一句话写成「规律提醒」。只输出 JSON，不要别的文字。
+今天 ${t.ymd}（星期${"一二三四五六日"[t.dow - 1]}），明天 ${tm.ymd}。
+格式：{"name":"提醒名字，2~8 个字","times":["HH:MM"],"from":"YYYY-MM-DD，规律的第 1 天","steps":[{"n":天数,"v":"这几天提醒的内容，很短，比如 1.5 颗"}],"after":"loop 或 last 或 stop","until":"YYYY-MM-DD 或 null","wk":null,"text":"推送内容"}
+规则：
+- 轮流（今天 A 明天 B，一直轮着/重复）：steps=[{"n":1,"v":"A"},{"n":1,"v":"B"}]，after="loop"
+- 分段（前 7 天 2 颗，再 7 天 1.5 颗，之后 1 颗）：steps=[{"n":7,"v":"2 颗"},{"n":7,"v":"1.5 颗"},{"n":1,"v":"1 颗"}]，after="last"
+- 做完就停（吃 10 天）：after="stop"
+- 吃几天停几天（吃 5 天停 2 天）：steps=[{"n":5,"v":"…"},{"n":2,"v":""}]，after="loop"（v 为空 = 那几天不提醒）
+- 按星期不一样（周一三五 2 颗，其它 1 颗）：wk=["周一的","周二的",…,"周日的"] 共 7 个，steps 写 []
+- 说了「吃到几月几号」「吃一个月」才写 until（算出具体日期），没说就 null
+- from：没特别说就是今天；说「明天开始」就是明天
+- 时间：说了几点就用几点；早上 08:00、中午 12:00、晚上 20:00、睡前 21:30；都没说默认 08:00；一天几次就写几个
+- text 用 {量} 代表当天的内容、{明天量} 代表明天的内容，比如「今天吃 {量}（明天 {明天量}）」
+- v 只写量或要做的事，不要写日期、不要写「今天」
+例子：「每天早上8点吃药，今天1.5颗明天1颗，一直轮着来」→ {"name":"吃药","times":["08:00"],"from":"${t.ymd}","steps":[{"n":1,"v":"1.5 颗"},{"n":1,"v":"1 颗"}],"after":"loop","until":null,"wk":null,"text":"今天吃 {量}（明天 {明天量}）"}`;
+}
+async function planParse(env, cfg, say) {
+  const sys = planPrompt();
+  const have = { deepseek: !!cfg.dsKey, zhipu: !!cfg.zhipuKey, cf: !!env.AI };
+  const order = [...new Set(["deepseek", cfg.aiFirst, "zhipu", "cf"].filter(x => x && have[x]))];   // 规律提醒先用 DeepSeek
+  if (!order.length) throw new Error("还没开 AI：管理员要在管理页填 DeepSeek 或智谱的 Key");
+  let lastErr;
+  for (const who of order) {
+    const t0 = Date.now();
+    try {
+      let o, model, tok = 0;
+      if (who === "cf") {
+        for (const m of [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))]) { try { o = await aiCall(env, m, sys, say); model = "Cloudflare " + m.replace("@cf/", ""); break; } catch (e) { lastErr = e; } }
+        if (!o) continue;
+      } else ({ o, model, tok } = await (who === "zhipu" ? zhipuCall : dsCall)(cfg, sys, say));
+      const times = [...new Set((Array.isArray(o.times) ? o.times : []).map(x => String(x).trim()).filter(x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x)))].slice(0, MAX_TIMES);
+      const plan = cleanPlan({ from: o.from, steps: o.steps, after: o.after, until: o.until, wk: o.wk });
+      await useAdd(env, who === "cf" ? "cf" : who, { tok, model, ms: Date.now() - t0 });
+      aiLast = model;
+      let txt = String(o.text || "").slice(0, 300);
+      if (!/\{量\}/.test(txt)) txt = "今天 {量}" + (txt ? "：" + txt : "");
+      return { draft: { name: String(o.name || "规律提醒").slice(0, 60), times: times.length ? times : ["08:00"], mode: "plan", plan, text: txt }, model };
+    } catch (e) { lastErr = e; console.log("plan", who, errText(e)); }
+  }
+  throw new Error("AI 没写成功，换个说法再试试（" + errText(lastErr).slice(0, 60) + "）");
 }

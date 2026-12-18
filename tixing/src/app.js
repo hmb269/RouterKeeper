@@ -108,6 +108,10 @@ function modeText0(r) {
     case "every": return everyName(r.every | 0);
     case "dates": return r.dcal === "lunar" ? lunarDatesText(r.dates) : datesText(r.dates);
     case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
+    case "plan": {
+      const a = planVal(r.plan, localParts(Date.now()).ymd), b = planVal(r.plan, localParts(Date.now() + DAY).ymd);
+      return `✨ 规律 · 今天 ${a || "不提醒"} · 明天 ${b || "不提醒"}`;
+    }
   }
   return "";
 }
@@ -389,6 +393,13 @@ async function runAI(heard) {
       d.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
     }
     if (d.kind === "bday") { d.mode = "yearly"; d.name = (d.who || "") + "生日"; if (!d.text) d.text = "{倒数}是{谁}{几岁}生日啵 🎂"; }
+    if (d.mode === "plan") {
+      store("tx_say", ""); if (say) say.value = "";
+      aigoLabel(false);
+      openEdit(null, d);
+      setTimeout(() => toast("✨ AI 写好了规律，看下面「接下来会这样提醒」，没问题就点保存"), 300);
+      return;
+    }
     const before = new Set(S.reminders.map(r => r.id));
     const j = await api(UB + "/save", { r: d });
     S.reminders = j.reminders;
@@ -746,6 +757,7 @@ function dayPart() {
         <div class="note gray">${lunar ? "比如生日、忌日、节日。闰月不会重复发；碰上小月没有三十，就在廿九发" : "公历 2 月 29 日这种，平年会在 2 月 28 日发"}</div>`;
     }
     case "workday": return `<div class="note gray">周一到周五发，节假日调休不会自动跳过</div>`;
+    case "plan": return planPart();
     case "every": {
       const n = E.every | 0, opts = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 20, 21, 28, 30, 45, 60, 90];
       if (!opts.includes(n)) opts.push(n), opts.sort((a, b) => a - b);
@@ -760,6 +772,58 @@ function dayPart() {
   }
   return "";
 }
+// AI 规律：一句话让 AI 写，也能自己改每一段
+function planPart() {
+  const pl = E.plan, wk = Array.isArray(pl.wk) && pl.wk.length === 7;
+  const p0 = localParts(Date.now()), days = [];
+  for (let d = 0; d < 14; d++) { const p = localParts(Date.now() + d * DAY); days.push({ p, v: planVal(pl, p.ymd) }); }
+  const lab = p => p.ymd === p0.ymd ? "今天" : `${p.m}/${p.d} 周${WK[p.dow - 1]}`;
+  return `<div class="f" style="margin-top:12px"><div class="lbl">说一句，让 AI 写规律</div>
+      <div style="display:flex;gap:8px;align-items:center"><input class="field" id="plansay" style="flex:1;min-width:0" placeholder="比如：今天 1.5 颗明天 1 颗，一直轮着来" value="${esc(E.planSay || "")}"><button class="btn pri" id="plango" style="margin:0;width:auto;flex:none;padding:0 16px;height:46px">✨ 写</button></div></div>
+    <div class="note gray" style="margin-top:6px">现在是：${esc(planDesc(pl))}</div>
+    <div class="seg" style="margin-top:12px;grid-template-columns:1fr 1fr"><button data-pk="seq" class="${wk ? "" : "on"}">按天数一段段</button><button data-pk="wk" class="${wk ? "on" : ""}">按星期几</button></div>
+    ${wk ? `<div class="plrows">${pl.wk.map((v, i) => `<div class="plrow"><span class="pln">周${WK[i]}</span><input class="field" data-pw="${i}" value="${esc(v)}" placeholder="不提醒就空着"></div>`).join("")}</div>`
+      : `<div class="plrows">${pl.steps.map((x, i) => `<div class="plrow"><select class="field pld" data-pn="${i}">${[1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 21, 28, 30, 60, 90].concat(x.n).filter((n, j, a) => a.indexOf(n) === j).sort((a, b) => a - b).map(n => `<option value="${n}" ${n === x.n ? "selected" : ""}>${n} 天</option>`).join("")}</select><input class="field" data-pv="${i}" value="${esc(x.v)}" placeholder="这几天提醒什么，空着=不提醒">${pl.steps.length > 1 ? `<button class="x" data-pdel="${i}" aria-label="删掉这一段">✕</button>` : ""}</div>`).join("")}
+        ${pl.steps.length < 20 ? `<button class="addt" id="padd">＋ 加一段</button>` : ""}</div>
+        <div class="f" style="margin-top:10px"><div class="lbl">这几段都过完以后</div><select class="field" id="pafter">${[["loop", "再从第一段开始，一直轮着"], ["last", "一直按最后一段"], ["stop", "就不提醒了"]].map(([k, v]) => `<option value="${k}" ${pl.after === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>`}
+    <div class="row2" style="margin-top:10px"><div class="f"><div class="lbl">第一天</div><input class="field" type="date" id="pfrom" value="${pl.from}"></div><div class="f"><div class="lbl">到哪天为止（可空）</div><input class="field" type="date" id="puntil" value="${pl.until || ""}"></div></div>
+    <div class="lbl" style="margin-top:12px">接下来会这样提醒</div>
+    <div class="pldays">${days.map(x => `<div class="${x.v ? "" : "off"}"><span>${lab(x.p)}</span><b>${esc(x.v || "不提醒")}</b></div>`).join("")}</div>
+    <div class="note gray">内容里的「当天的量」会换成上面这一天的内容。程序每天照着规律算，不会每次都问 AI。</div>`;
+}
+function bindPlan() {
+  if (E.mode !== "plan") return;
+  const pl = E.plan, re = () => renderEdit();
+  const ps = $("#plansay"), pg = $("#plango");
+  ps.oninput = () => (E.planSay = ps.value);
+  ps.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); pg.click(); } };
+  pg.onclick = async () => {
+    const v = ps.value.trim();
+    if (!v) return toast("先说一下规律，比如：今天 1.5 颗明天 1 颗，一直轮着来", true);
+    pg.disabled = true; pg.textContent = "写…";
+    try {
+      const d = (await api(UB + "/ai", { say: v, plan: 1 })).draft;
+      E.plan = d.plan; E.times = d.times; if (!E.name) E.name = d.name;
+      if (!E.text || !/\{量\}/.test(E.text)) E.text = d.text;
+      toast("✨ 写好了，看下面的预览");
+      re();
+    } catch (e) { fail(e); pg.disabled = false; pg.textContent = "✨ 写"; }
+  };
+  app.querySelectorAll("[data-pk]").forEach(b => (b.onclick = () => {
+    if (b.dataset.pk === "wk") { if (!pl.wk) pl.wk = ["", "", "", "", "", "", ""]; }
+    else delete pl.wk;
+    if (!pl.steps || !pl.steps.length) { pl.steps = [{ n: 1, v: "" }]; pl.after = pl.after || "loop"; }
+    re();
+  }));
+  app.querySelectorAll("[data-pw]").forEach(i => (i.onchange = () => { pl.wk[+i.dataset.pw] = i.value.trim(); re(); }));
+  app.querySelectorAll("[data-pv]").forEach(i => (i.onchange = () => { pl.steps[+i.dataset.pv].v = i.value.trim(); re(); }));
+  app.querySelectorAll("[data-pn]").forEach(i => (i.onchange = () => { pl.steps[+i.dataset.pn].n = +i.value; re(); }));
+  app.querySelectorAll("[data-pdel]").forEach(b => (b.onclick = () => { pl.steps.splice(+b.dataset.pdel, 1); re(); }));
+  const pa = $("#padd"); if (pa) pa.onclick = () => { pl.steps.push({ n: 1, v: "" }); re(); };
+  const af = $("#pafter"); if (af) af.onchange = () => { pl.after = af.value; re(); };
+  const pf = $("#pfrom"); pf.onchange = () => { if (/^\d{4}-\d\d-\d\d$/.test(pf.value)) pl.from = pf.value; re(); };
+  const pu = $("#puntil"); pu.onchange = () => { if (pu.value) pl.until = pu.value; else delete pl.until; re(); };
+}
 function renderEdit() {
   const y = window.scrollY, BD = E.kind === "bday";
   app.innerHTML = `
@@ -770,11 +834,11 @@ function renderEdit() {
       <div class="times">${E.times.map((t, i) => `<div class="tchip"><span>${t}</span><input type="time" value="${t}" data-ti="${i}" aria-label="改时间">${E.times.length > 1 ? `<button class="x" data-tx="${i}" aria-label="删掉">✕</button>` : ""}</div>`).join("")}
       ${E.times.length < 12 ? `<button class="addt" id="addt">＋ 加时间</button>` : ""}</div></div>
     ${BD ? `<div class="card"><div class="lbl">生日是哪天</div>${dayPart()}${preHtml()}</div>` : `<div class="card"><div class="lbl">哪几天</div>
-      <div class="seg" style="grid-template-columns:repeat(4,1fr)">${MODES.map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
+      <div class="seg" style="grid-template-columns:repeat(4,1fr)">${(S.plan || E.mode === "plan" ? [...MODES, ["plan", "✨ AI 规律"]] : MODES).map(([k, v]) => `<button data-mode="${k}" class="${E.mode === k ? "on" : ""}">${v}</button>`).join("")}</div>
       ${dayPart()}${["monthly", "yearly", "dates"].includes(E.mode) ? preHtml() : ""}</div>`}
     <div class="card"><div class="lbl">发什么</div>
       <textarea id="tx" class="field" maxlength="1500" placeholder="比如：记得吃降压药，饭后吃">${esc(E.text)}</textarea>
-      <div class="ins"><span>插入：</span>${(BD ? [["还有几天", "{倒数}"], ["谁", "{谁}"], ["几岁", "{几岁}"], ["农历日期", "{农历}"], ["几月几日", "{月日}"]] : TOKENS).map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
+      <div class="ins"><span>插入：</span>${(BD ? [["还有几天", "{倒数}"], ["谁", "{谁}"], ["几岁", "{几岁}"], ["农历日期", "{农历}"], ["几月几日", "{月日}"]] : E.mode === "plan" ? [["当天的量", "{量}"], ["明天的量", "{明天量}"], ["第几天", "{第几天}"], ...TOKENS.slice(0, 4)] : TOKENS).map(([k, v]) => `<button data-tok="${v}">${k}</button>`).join("")}</div>
       <div class="prev" id="pv">${preview()}</div></div>
     <div class="card"><div class="lbl">推给谁</div>
       ${S.channels.length ? S.channels.map(c => `<div class="who" data-ch="${c.id}"><div class="ck ${E.to.includes(c.id) ? "on" : ""}">${E.to.includes(c.id) ? "✓" : ""}</div><div><div class="n">${esc(c.name)}</div><div class="h">${esc(c.hint)}</div></div></div>`).join("")
@@ -822,8 +886,10 @@ function renderEdit() {
     const inps = app.querySelectorAll("[data-ti]"), el = inps[inps.length - 1];
     try { el.focus(); el.showPicker && el.showPicker(); } catch {}
   };
+  bindPlan();
   app.querySelectorAll("[data-mode]").forEach(b => (b.onclick = () => {
     E.mode = b.dataset.mode;
+    if (E.mode === "plan" && !E.plan) { E.plan = { from: localParts(Date.now()).ymd, steps: [{ n: 1, v: "" }, { n: 1, v: "" }], after: "loop" }; if (!/\{量\}/.test(E.text || "")) E.text = (E.text ? E.text + "：" : "今天 ") + "{量}"; }
     if (E.mode === "every") { if (!((E.every | 0) >= 2)) E.every = 2; if (!E.from) E.from = localParts(Date.now()).ymd; }
     renderEdit();
   }));
@@ -869,7 +935,7 @@ function renderEdit() {
   $("#test").onclick = async e => {
     const b = e.target; b.disabled = true; b.textContent = "发送中…";
     try {
-      const { isNew, cal, lcal, sel, fromAi, ...rr } = E;
+      const { isNew, cal, lcal, sel, fromAi, planSay, ...rr } = E;
       const j = await api(UB + "/test", { name: E.name, text: E.text, to: E.to, at: nextRun(E) || 0, r: rr });
       const bad = j.results.filter(x => !x.ok);
       toast(bad.length ? bad.map(x => `${x.ch}：${x.err}`).join("\n") : "发出去了，看看手机收到没有", bad.length > 0);
@@ -879,7 +945,7 @@ function renderEdit() {
   $("#save").onclick = async e => {
     const b = e.target; b.disabled = true;
     try {
-      const { isNew, cal, lcal, sel, fromAi, ...r } = E;
+      const { isNew, cal, lcal, sel, fromAi, planSay, ...r } = E;
       if (r.kind === "bday") { if (!r.who) { b.disabled = false; return toast("写一下是谁的生日", true); } r.name = r.who + "生日"; r.mode = "yearly"; }
       const j = await api(UB + "/save", { r });
       store("tx_to_" + CODE, r.to.join(","));
@@ -1200,12 +1266,14 @@ async function accSheet(u) {
 }
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
+    <label class="who" style="cursor:pointer"><input type="checkbox" id="uplan" ${u.plan ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">可以用「✨ AI 规律提醒」</div><div class="h">比如今天 1.5 颗明天 1 颗轮着来、前 7 天 2 颗之后 1 颗。用 DeepSeek 写规律，每条不到一分钱</div></div></label>
     <label class="who" style="cursor:pointer"><input type="checkbox" id="usync" ${u.sync ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">这是我自己的页面（能把生日同步给别人）</div><div class="h">只能有一个，勾了这个，其他人的页面就不能同步</div></div></label>
     <button class="btn out" id="sc">📲 快捷指令 / Siri 加提醒</button>
     <button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
     <div class="help">换链接后，旧链接马上失效，要把新链接重新发给他们。</div>
     <button class="btn del" id="du">删除这个用户（连同他们的提醒）</button>`, (m, close) => {
     m.querySelector("#uair").onchange = e => act("useropt", { id: u.id, air: e.target.checked }, e.target.checked ? "已打开：他们页面上会显示家里空气" : "已关闭家里空气");
+    m.querySelector("#uplan").onchange = e => act("useropt", { id: u.id, plan: e.target.checked }, e.target.checked ? `已打开：「${u.name}」可以用 AI 规律提醒了` : "已关闭 AI 规律提醒（已经建好的照常提醒）");
     m.querySelector("#usync").onchange = e => act("useropt", { id: u.id, sync: e.target.checked }, e.target.checked ? `已设好：只有「${u.name}」的页面能同步生日` : "已取消");
     m.querySelector("#rn").onclick = () => { close(); userSheet(u); };
     m.querySelector("#sc").onclick = () => { close(); shortcutSheet(u); };

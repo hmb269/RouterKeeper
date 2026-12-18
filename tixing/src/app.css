@@ -282,3 +282,15 @@ html,body{overscroll-behavior-y:contain}
 .usetb tr+tr{border-top:1px solid rgba(30,36,64,.07)}
 .row2>.f{min-width:0}.row2 input[type=time].field{min-width:0;width:100%;-webkit-appearance:none;appearance:none;box-sizing:border-box;display:block}
 .row2 input[type=time].field,.row2 select.field{height:50px;text-align:left}
+.plrows{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.plrow{display:flex;gap:8px;align-items:center}
+.plrow .field{min-width:0}
+.plrow .pld{flex:0 0 92px;height:46px}
+.plrow input.field{flex:1}
+.plrow .pln{flex:0 0 40px;font-size:14px;color:var(--sub,#667)}
+.plrow .x{flex:none;width:32px;height:32px;border-radius:16px;border:0;background:rgba(0,0,0,.06);cursor:pointer}
+.pldays{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:6px}
+.pldays>div{display:flex;justify-content:space-between;gap:6px;background:rgba(255,255,255,.7);border-radius:10px;padding:7px 10px;font-size:13px}
+.pldays>div span{color:#6B7090;white-space:nowrap}
+.pldays>div b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pldays>div.off b{color:#A0A4B8;font-weight:400}
