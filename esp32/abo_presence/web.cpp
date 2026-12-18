@@ -656,6 +656,7 @@ static void hScale() {
   uint32_t now = millis();
   JsonDocument d;
   d["now"] = sunReady() ? (long)time(nullptr) : 0;
+  d["ip"] = WiFi.localIP().toString();
   uint32_t ago; float kg = scaleLiveKg(ago);
   d["pkts"] = scalePktCount();
   if (ago != 0xFFFFFFFF) { d["live"] = kg; d["liveAgo"] = ago / 1000; }
