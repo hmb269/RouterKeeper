@@ -389,7 +389,9 @@ async function runAI(heard) {
   aigoLabel(true);
   let d = null;
   try {
-    d = (await api(UB + "/ai", { say: v })).draft;
+    const jj = await api(UB + "/ai", { say: v });
+    d = jj.draft;
+    const by = /快速/.test(jj.model || "") ? "程序直接认的，没用 AI" : "AI：" + String(jj.model || "").replace("@cf/", "");
     if (!d.to || !d.to.length) {
       const last = (store("tx_to_" + CODE) || "").split(",").filter(id => S.channels.some(c => c.id === id));
       d.to = last.length ? last : S.channels.length ? [S.channels[0].id] : [];
@@ -399,7 +401,7 @@ async function runAI(heard) {
       store("tx_say", ""); if (say) say.value = "";
       aigoLabel(false);
       openEdit(null, d);
-      setTimeout(() => toast("✨ AI 写好了规律，看下面「接下来会这样提醒」，没问题就点保存"), 300);
+      setTimeout(() => toast(`✨ ${by} 写好了规律，看下面「接下来会这样提醒」，没问题就点保存`), 300);
       return;
     }
     const before = new Set(S.reminders.map(r => r.id));
@@ -412,7 +414,7 @@ async function runAI(heard) {
     window.__hl = added && added.id;
     renderList();
     const what = added ? (added.kind === "bday" ? `${added.who}的生日 · ${bdayDate(added)}${added.pre ? " · 提前" + added.pre + "天" : ""}` : `${added.name || ""} · ${modeText(added)} ${added.times.join(" ")}`) : "";
-    toast((heard ? `听到：「${v}」\n` : "") + `✅ 加好了：${what}\n不对的话点它修改，或向左滑删除`);
+    toast((heard ? `听到：「${v}」\n` : "") + `✅ 加好了：${what}\n（${by}）不对的话点它修改，或向左滑删除`);
   } catch (err) {
     if (d) { openEdit(null, d); setTimeout(() => toast("AI 填的不完整：" + err.message + "\n补一下再保存", true), 300); }
     else fail(err);
