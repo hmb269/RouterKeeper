@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.6";
+const VERSION = "1.7";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -21,9 +21,9 @@ const KW = [
   ["娱乐", /电影|游戏|KTV|唱歌|旅游|门票|景区|会员|视频会员|爱奇艺|腾讯视频|优酷|网易云|健身|桌游|剧本杀/],
   ["话费网费", /话费|流量|宽带|手机费|网费|充值话费/],
   ["日用", /纸巾|卫生纸|洗衣液|洗发水|沐浴露|牙膏|牙刷|洗洁精|垃圾袋|日用|电池|灯泡/],
-  ["购物", /淘宝|京东|拼多多|天猫|衣服|裤子|鞋|包|化妆品|护肤|手机|电脑|耳机|家电|网购|唯品会|抖音商城/],
+  ["购物", /淘宝|京东|拼多多|天猫|衣服|裤子|鞋|包|外套|夹克|羽绒服|大衣|卫衣|毛衣|衬衫|T恤|裙|袜|帽|内衣|睡衣|化妆品|护肤|手机|电脑|耳机|家电|网购|唯品会|抖音商城|优衣库|UNIQLO|ZARA|H&M|耐克|Nike|阿迪|安踏|李宁/i],
 ];
-const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["红包转账", /收到红包|收红包|红包收入|收到转账|转账收入|别人转/]];
+const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["红包转账", /红包|转账|收款|别人转/]];
 
 export default {
   async fetch(req, env, ctx) {
@@ -344,9 +344,13 @@ async function aiJSON(env, cfg, sys, say) {
 async function visionItems(env, cfg, b64, mime, set) {
   if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
   const t = localParts(Date.now());
-  const prompt = `这是一张付款成功截图、订单截图或小票照片。找出实际付了多少钱（实付金额，不是原价、优惠、余额）。只输出 JSON：
-{"items":[{"name":"商家或商品名，简短，2~10 个字","amount":金额数字,"kind":"out 或 in（收款/到账/退款是 in）","date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
-今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
+  const prompt = `这是用户为了记账发来的截图：可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
+找出这一笔花了多少钱：付款页用实付金额；商品页用页面上最醒目的售价（不是原价、划线价、优惠、补贴、免息、余额、已售数量）。
+这几乎都是「花钱」（支出）。只有图里明确写着「收款成功」「已收款」「到账」「收入」「退款成功」这类字样时，才是收到钱。
+名字写清楚是什么东西，比如「优衣库 外套」「美团外卖 午饭」「滴滴打车」，2~12 个字，品牌认得出就带上品牌。
+只输出 JSON：
+{"items":[{"name":"名字","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
+income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
   const model = cfg.visionModel || "glm-4v-flash", t0 = Date.now();
   const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
     method: "POST", signal: AbortSignal.timeout(45000),
@@ -357,7 +361,9 @@ async function visionItems(env, cfg, b64, mime, set) {
   if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
   await useAdd(env, "vision", { tok: j.usage?.total_tokens || 0, model: "智谱 " + model, ms: Date.now() - t0 });
   const o = pickJSON(aiText(j), "智谱看图");
-  const items = itemsFromAI(o, set, "shot");
+  const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
+  for (const x of arr) x.kind = x.income === true && /收款|到账|收入|退款|红包|转账|工资/.test(String(x.name || "") + " " + JSON.stringify(o)) ? "in" : "out";
+  const items = itemsFromAI({ items: arr }, set, "shot");
   // 看图拿不到分类：按商家名再分一次
   for (const e of items) { const g = guessCat(e.n, e.k, set); if (g) { e.c = g; e.q = 0; } }
   const need = items.filter(e => e.q);
