@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.1";
+const VERSION = "2.2";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -181,9 +181,15 @@ async function saveEntries(env, uid, items) {
 function guessCat(name, kind, set) {
   const s = String(name || "");
   const has = n => set.cats.some(c => c.n === n && c.k === kind);
-  for (const [kw, c] of Object.entries(set.rules)) if (kw && s.includes(kw) && has(c)) return c;
-  for (const [c, re] of kind === "in" ? KW_IN : KW) if (re.test(s) && has(c)) return c;
-  return null;
+  const byWord = t => { for (const [c, re] of kind === "in" ? KW_IN : KW) if (re.test(t) && has(c)) return c; return null; };
+  // 你记住的改法：好几条都对得上，用字最多（最具体）的那条
+  const hit = Object.entries(set.rules).filter(([kw, c]) => kw && s.includes(kw) && has(c)).sort((a, b) => b[0].length - a[0].length)[0];
+  if (hit) {
+    // 规则是「美团 → 买菜」，但名字里除了「美团」还写了「外卖」「午饭」这种更具体的字：按那个字分（美团外卖 → 吃喝）
+    const more = byWord(s.split(hit[0]).join(" "));
+    return more && more !== hit[1] ? more : hit[1];
+  }
+  return byWord(s);
 }
 
 /* ---------- 一句话记账：简单的自己认，复杂的交给 AI ---------- */

@@ -667,8 +667,8 @@ function renderSet() {
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
       <div style="margin-top:16px"><b>收入分类</b></div><div style="margin-top:10px">${grid(ins, "in")}</div></div>
-    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过一笔的分类，就记下来：以后名字里带这几个字的，自动分到你选的类。不对就删掉。</div>
-      ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>名字里有「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
+    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过一笔的分类，就记下来，以后同样的名字自动这样分。名字里要是还写了更具体的字，按更具体的分：比如「美团 → 买菜」，记「美团外卖」还是算吃喝。不对就删掉。</div>
+      ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
     <div class="card" style="padding:4px 18px">
       <div class="it" id="gimp"><div class="ic" style="background:#FFF1E6;color:#C25E14">⇩</div><div class="tx"><div class="nm">导入账单</div><div class="sb">支付宝、微信导出的账单，或别的记账软件的表格</div></div><span class="s13">›</span></div>
       <div class="it" id="gsc"><div class="ic" style="background:#ECECFB;color:#5B5BD6">⌘</div><div class="tx"><div class="nm">快捷指令 / Siri / 截图记账</div><div class="sb">说一句就记上；轻点手机背面截图记账</div></div><span class="s13">›</span></div>
