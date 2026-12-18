@@ -204,3 +204,7 @@ html[data-theme="c"]{--bg:#F3F4FA;--acc:#6B4BD8;--acc2:#EEE9FF}
 .dockC .mic{background:linear-gradient(150deg,#5B5BD6,#8E5BE0)}
 .dockC .cam{background:rgba(255,255,255,.12);color:#fff}
 .dockC .go{background:#fff;color:#1E2440}
+/* iPhone 的日期/时间框有自己的最小宽度，会挤出去盖住旁边的框 */
+input[type=date].field,input[type=time].field,.pitem input[type=date]{min-width:0;width:100%;max-width:100%;-webkit-appearance:none;appearance:none;box-sizing:border-box;display:block;height:46px;text-align:left;background:#fff}
+input[type=date]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and-time-value{text-align:left}
+.row2>div{min-width:0}

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "1.9";
+const VERSION = "2.0";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -348,19 +348,29 @@ async function visionItems(env, cfg, b64, mime, set) {
   const prompt = `这是用户为了记账发来的截图：可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
 找出这一笔花了多少钱：付款页用实付金额；商品页用页面上最醒目的售价（不是原价、划线价、优惠、补贴、免息、余额、已售数量）。
 这几乎都是「花钱」（支出）。只有图里明确写着「收款成功」「已收款」「到账」「收入」「退款成功」这类字样时，才是收到钱。
-name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「美团外卖」「滴滴出行」「盒马」，看左上角 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）；认不出品牌才写买的东西。
+name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「滴滴出行」「盒马」，看商品图上的 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）。
+京东、淘宝、天猫、拼多多、抖音、美团、饿了么是购物/外卖平台，不是品牌：在这些平台买东西时，name 写店铺或商品的品牌（比如「优衣库」），实在认不出品牌才写平台名。
 memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个字。
 只输出 JSON：
 {"items":[{"name":"品牌或商家","memo":"买的什么","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
-  const model = cfg.visionModel || "glm-4v-flash", t0 = Date.now();
-  const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-    method: "POST", signal: AbortSignal.timeout(45000),
-    headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
-    body: JSON.stringify({ model, temperature: 0.1, messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text: prompt }] }] }),
-  });
-  const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
+  const t0 = Date.now();
+  let j, model, lastErr;
+  for (const m of [...new Set([cfg.visionModel, "glm-4.6v-flash", "glm-4v-flash"].filter(Boolean))]) {
+    model = m;
+    try {
+      const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+        method: "POST", signal: AbortSignal.timeout(45000),
+        headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
+        body: JSON.stringify({ model: m, temperature: 0.1, ...(m.includes("4.6v") || m.includes("4.5v") ? { thinking: { type: "disabled" } } : {}), messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text: prompt }] }] }),
+      });
+      j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
+      if (!aiText(j)) throw new Error("智谱看图没回内容");
+      break;
+    } catch (e) { lastErr = e; j = null; }
+  }
+  if (!j) throw lastErr;
   await useAdd(env, "vision", { tok: j.usage?.total_tokens || 0, model: "智谱 " + model, ms: Date.now() - t0 });
   const o = pickJSON(aiText(j), "智谱看图");
   const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];

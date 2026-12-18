@@ -1167,7 +1167,7 @@ function aiSheet() {
     <div class="lbl">DeepSeek 模型</div><input class="field" id="dm" value="${esc(ai.dsModel)}" placeholder="空着就用 deepseek-flash">
     <div class="lbl">智谱 API Key ${ai.hasZhipu ? "（已填，不改就空着）" : "（语音听写、截图识别要用）"}</div><input class="field" id="zk" autocomplete="off" placeholder="${ai.hasZhipu ? "已填写" : "可以和定时提醒用同一个"}">
     ${ai.hasZhipu ? '<label class="row" style="justify-content:flex-start;gap:8px;margin-top:6px"><input type="checkbox" id="zc"> 删掉智谱 Key</label>' : ""}
-    <div class="row2"><div><div class="lbl">智谱文字模型</div><input class="field" id="zm" value="${esc(ai.zhipuModel)}" placeholder="glm-4-flash"></div><div><div class="lbl">智谱看图模型</div><input class="field" id="vm" value="${esc(ai.visionModel)}" placeholder="glm-4v-flash"></div></div>
+    <div class="row2"><div><div class="lbl">智谱文字模型</div><input class="field" id="zm" value="${esc(ai.zhipuModel)}" placeholder="glm-4-flash"></div><div><div class="lbl">智谱看图模型</div><input class="field" id="vm" value="${esc(ai.visionModel)}" placeholder="glm-4.6v-flash"></div></div>
     <div class="help" style="margin-top:6px">Cloudflare AI 不用填，在 Worker 绑定 Workers AI（变量名 AI）就有。${ai.bound ? "现在已经绑了。" : "现在还没绑。"}</div>
     <button class="btn pri" id="ok">保存</button>`, (m, close) => {
     const q = s => m.querySelector(s)?.value || "";
