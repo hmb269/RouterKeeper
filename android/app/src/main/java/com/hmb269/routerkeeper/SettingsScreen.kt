@@ -98,10 +98,6 @@ fun SettingsScreen() {
 
         val nav = LocalNav.current
         Section("更多") {
-            NavRow("家庭看板", "iPad / 手机看板的地址、主题、内容") { nav.push(Page.Board) }
-            RowDivider()
-            NavRow("空气", "读数、历史曲线、超标规则、推送") { nav.push(Page.Air) }
-            RowDivider()
             NavRow("摄像头体检", "家庭 App 里的摄像头能不能看") { nav.push(Page.CamHealth) }
             RowDivider()
             NavRow("备份", "导出 / 恢复全部设置") { nav.push(Page.Backup) }

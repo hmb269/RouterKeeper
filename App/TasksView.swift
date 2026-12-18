@@ -40,6 +40,7 @@ struct TasksView: View {
                     CookerCard()
                     SpeakerCard()
                     CameraHealthCard()
+                    BoardAirCard()
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(builtin) { t in
                             NavigationLink(value: t) {
@@ -132,6 +133,42 @@ struct RunButton: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// 家庭看板和空气传感器的入口（从设置页挪过来的）
+struct BoardAirCard: View {
+    var body: some View {
+        CardSection(title: "看板和空气") {
+            NavigationLink {
+                BoardSettingsView()
+            } label: {
+                row("家庭看板", "背景颜色、留言、倒数日、按钮、夜间变暗", "rectangle.on.rectangle.angled",
+                    (Color(red: 0.55, green: 0.65, blue: 1.0), Color(red: 0.4, green: 0.35, blue: 0.95)))
+            }
+            .buttonStyle(.plain)
+            RowDivider()
+            NavigationLink {
+                AirSettingsView()
+            } label: {
+                row("空气与虚拟传感器", "CO₂、PM2.5、温湿度、TVOC，按数值触发", "aqi.medium", AirMetric.co2.colors)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func row(_ title: String, _ sub: String, _ symbol: String, _ colors: (Color, Color)) -> some View {
+        HStack(spacing: 12) {
+            GradientIcon(symbol: symbol, colors: colors, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(.primary)
+                Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
     }
 }
 

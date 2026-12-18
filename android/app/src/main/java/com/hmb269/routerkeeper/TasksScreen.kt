@@ -127,6 +127,13 @@ fun TasksScreen() {
             item { PresenceCardSmall() }
             item { SpeakerCard() }
             item { CookerCard() }
+            item {
+                Section("看板和空气") {
+                    NavRow("家庭看板", "iPad / 手机看板的地址、主题、内容") { nav.push(Page.Board) }
+                    RowDivider()
+                    NavRow("空气", "读数、历史曲线、超标规则、推送") { nav.push(Page.Air) }
+                }
+            }
             items(builtin.chunked(2)) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { t ->

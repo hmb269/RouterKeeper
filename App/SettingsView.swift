@@ -63,10 +63,6 @@ struct SettingsView: View {
 
                 WebConsoleCard()
 
-                BoardEntryCard()
-
-                AirEntryCard()
-
                 if draft != api.settings {
                     PrimaryButton(title: "保存并重新连接", symbol: "arrow.triangle.2.circlepath") { saveAndConnect() }
                 }
