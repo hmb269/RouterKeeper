@@ -90,7 +90,7 @@ function userLogin() {
     try { await api(UB + "/login", { pass: $("#pw").value }); userLoad(); } catch (e) { toast(e.message, true); }
   };
   $("#go").onclick = go;
-  $("#pw").onkeydown = e => e.key === "Enter" && go();
+  $("#pw").onkeydown = e => { if (e.key === "Enter") go(); };
 }
 const busy = () => BUSY || REC || document.querySelector(".mask") || document.activeElement?.id === "say" || ["set", "import", "short"].includes(VIEW);
 function go(view, opts = {}) { VIEW = view; V = opts; scrollTo(0, 0); render(); }
@@ -854,7 +854,7 @@ function adminLogin() {
     <input class="field" id="pw" type="password" placeholder="管理密码" autocomplete="current-password"><button class="btn pri" id="go">登录</button></div>`;
   const goL = async () => { try { await api("/api/admin/login", { pass: $("#pw").value }); adminLoad(); } catch (e) { toast(e.message, true); } };
   $("#go").onclick = goL;
-  $("#pw").onkeydown = e => e.key === "Enter" && goL();
+  $("#pw").onkeydown = e => { if (e.key === "Enter") goL(); };
 }
 async function act(path, data, okMsg, close) {
   try { const j = await api("/api/admin/" + path, data); okMsg && toast(okMsg); close && close(); await adminLoad(); return j; } catch (e) { fail(e); }
