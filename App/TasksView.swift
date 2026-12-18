@@ -103,8 +103,8 @@ struct TasksView: View {
     private func card(_ k: HomeCard) -> some View {
         switch k {
         case .router:
-            if let info {
-                RouterHeroCard(info: info) { v in
+            if let cur = info {
+                RouterHeroCard(info: cur) { v in
                     Task {
                         // 等路由器重启完，再读一次版本
                         for _ in 0..<15 {
