@@ -1020,10 +1020,17 @@ function renderAdmin() {
   $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked, first: $("#aif").value }, "保存好了");
   if ($("#dsbal")) api("/api/admin/dsbal", {}).then(j => { $("#dsbal").textContent = `· 余额 ${j.bal.total} 元${Number(j.bal.granted) > 0 ? `（含赠送 ${j.bal.granted}）` : ""}${j.bal.ok ? "" : " · 不能用了，要充值"}`; }).catch(e => { $("#dsbal").textContent = "· 余额查不到：" + e.message; });
   $("#ait").onclick = async e => {
-    const say = prompt("说一句话试试：", "每年农历三月十二早上九点提醒妈妈生日");
+    const say = prompt("说一句话试试（简单的句子程序自己就认了，不会用到 AI，所以默认是一句带农历的）：", "明年农历三月二十早上8点提醒我吃蛋糕");
     if (!say) return;
     e.target.disabled = true; e.target.textContent = "AI 正在理解…";
-    try { const j = await api("/api/admin/aitest", { say }); alert("模型：" + j.model + "\n\n" + JSON.stringify(j.draft, null, 1)); } catch (err) { fail(err); }
+    try {
+      // 先把这里填的 Key、优先顺序存起来，再试（以前要先点保存才会用新填的 Key）
+      await api("/api/admin/ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked, first: $("#aif").value });
+      const j = await api("/api/admin/aitest", { say });
+      const d = j.draft;
+      alert((j.trace || []).join("\n") + `\n\n理解成：${d.kind === "bday" ? (d.who || "") + "的生日" : d.name}，${d.mode}${d.dates && d.dates.length ? " " + d.dates.join("、") : ""}${d.ym ? ` ${d.ycal === "lunar" ? "农历" : ""}${d.ym}月${d.yd}日` : ""} ${(d.times || []).join(" ")}`);
+      adminLoad();
+    } catch (err) { alert("没成功：\n" + err.message); }
     e.target.disabled = false; e.target.textContent = "试一句";
   };
   app.querySelectorAll("[data-app]").forEach(el => (el.onclick = () => appSheet(A.apps.find(a => a.id === el.dataset.app))));

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.2";
+const VERSION = "6.3";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -590,8 +590,11 @@ async function adminApi(act, b, env, ip) {
     }
     case "aitest": {
       const cfg = await getCfg(env);
-      const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] });
-      return json({ ok: true, draft, model });
+      const trace = [];
+      try {
+        const { draft, model } = await aiParse(env, cfg, String(b.say || "每年农历三月十二早上九点提醒妈妈生日"), { ch: [] }, trace);
+        return json({ ok: true, draft, model, trace });
+      } catch (e) { return json({ error: errText(e) + "\n\n" + trace.join("\n") }, 500); }
     }
     case "shortcut": {
       const u = findU();
@@ -1392,10 +1395,10 @@ function quickParse(say, u) {
   return d;
 }
 
-async function aiParse(env, cfg, say, u) {
+async function aiParse(env, cfg, say, u, trace) {
   say = normDay(say);
   const q = quickParse(say, u);
-  if (q) { aiLast = "快速识别（不用 AI）"; await useAdd(env, "quick", { model: "快速识别（不用 AI）" }); return { draft: q, model: "快速识别" }; }
+  if (q) { aiLast = "快速识别（不用 AI）"; if (trace) trace.push("这句话简单，程序自己就认了，没用 AI"); await useAdd(env, "quick", { model: "快速识别（不用 AI）" }); return { draft: q, model: "快速识别" }; }
   if (!env.AI && !cfg.zhipuKey && !cfg.dsKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱 / DeepSeek 的 API Key");
   const sys = aiPrompt(u);
   let lastErr;
@@ -1409,8 +1412,9 @@ async function aiParse(env, cfg, say, u) {
         const { o, model, tok } = await (who === "zhipu" ? zhipuCall : dsCall)(cfg, sys, say);
         aiLast = model;
         await useAdd(env, who, { tok, model, ms: Date.now() - t0 });
+        if (trace) trace.push(`✅ ${model}，用了 ${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
         return { draft: aiHints(aiDraft(o, u), say), model };
-      } catch (e) { lastErr = e; console.log(who, errText(e)); }
+      } catch (e) { lastErr = e; console.log(who, errText(e)); if (trace) trace.push(`❌ ${who === "zhipu" ? "智谱" : "DeepSeek"}：${errText(e).slice(0, 80)}`); }
       continue;
     }
     const list = [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))];
@@ -1419,8 +1423,9 @@ async function aiParse(env, cfg, say, u) {
         const o = await aiCall(env, model, sys, say);
         aiGood = model; aiLast = model;
         await useAdd(env, "cf", { model: "Cloudflare " + model.replace("@cf/", ""), ms: Date.now() - t0 });
+        if (trace) trace.push(`✅ Cloudflare ${model.replace("@cf/", "")}，用了 ${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
         return { draft: aiHints(aiDraft(o, u), say), model };
-      } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
+      } catch (e) { lastErr = e; console.log("ai", model, errText(e)); if (trace) trace.push(`❌ Cloudflare ${model.replace("@cf/", "")}：${errText(e).slice(0, 60)}`); }
     }
   }
   throw new Error("AI 没理解成功，换个说法再试试，或者手动填（" + errText(lastErr).slice(0, 60) + "）");
