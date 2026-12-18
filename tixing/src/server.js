@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.6";
+const VERSION = "6.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -313,7 +313,8 @@ async function shortcutApi(req, env, code, url) {
   if (!quickParse(say, u) && !aiOk("s" + u.id, 2500)) return text("太快了，等两秒再说一次", 429);
   const cfg = await getCfg(env);
   if (!quickParse(say, u) && !env.AI && !cfg.zhipuKey && !cfg.dsKey) return text("没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
-  const isPlan = u.plan && isPlanSay(say);
+  const isPlan = planOK(u) && isPlanSay(say);
+  if (!planOK(u) && isPlanSay(say)) return text("没加上：这句话是「规律提醒」（今天几颗、明天几颗轮着来这种），普通提醒做不了。要先让管理员在管理页 → 这个用户的「更多」里勾上「可以用 ✨ AI 规律提醒」");
   const { draft } = isPlan ? await planParse(env, cfg, say) : await aiParse(env, cfg, say, u);
   // 推给谁：话里说了就用说的；没说就用上次在网页上选的；再没有就第一个
   const ok = id => u.ch.some(c => c.id === id);
@@ -346,7 +347,7 @@ async function userApi(act, b, env, u, admin) {
     const all = admin ? await getUsers(env) : [];
     const canSync = admin && (u.sync || !all.some(x => x.sync));
     const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
-    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: !!u.plan, asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
+    return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: planOK(u), asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
@@ -443,7 +444,8 @@ async function userApi(act, b, env, u, admin) {
     if (!quickParse(say, u) && !aiOk(u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
     if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
     const cfg = await getCfg(env);
-    if (u.plan && (b.plan || isPlanSay(say))) {
+    if (!planOK(u) && isPlanSay(say)) return json({ error: "这句话是「规律提醒」（今天几颗、明天几颗轮着来这种），普通提醒做不了。要先让管理员在管理页 → 这个用户的「更多」里勾上「可以用 ✨ AI 规律提醒」" }, 403);
+    if (planOK(u) && (b.plan || isPlanSay(say))) {
       if (!aiOk("p" + u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
       const { draft, model } = await planParse(env, cfg, say);
       return json({ ok: true, draft, model });
@@ -506,7 +508,7 @@ function cleanRem(r, u) {
   const bday = r.kind === "bday";
   if (bday) r.mode = "yearly";
   const mode = ["daily", "workday", "weekly", "every", "monthly", "dates", "yearly", "plan"].includes(r.mode) ? r.mode : "daily";
-  if (mode === "plan" && !u.plan) throw new Error("管理员还没给你开「AI 规律提醒」");
+  if (mode === "plan" && !planOK(u)) throw new Error("管理员还没给你开「AI 规律提醒」");
   const plan = mode === "plan" ? cleanPlan(r.plan) : null;
   const every = Math.floor(Number(r.every)), from = t(r.from);
   if (mode === "every" && !(every >= 2 && every <= 365)) throw new Error("选一下每几天一次");
@@ -592,7 +594,7 @@ async function adminApi(act, b, env, ip) {
         ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "", hasDs: !!cfg.dsKey, dsModel: cfg.dsModel || "", first: cfg.aiFirst || "" },
         usage: useSum(await getJ(env, "usage", { days: {} })),
         watch: cfg.watch !== false,
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, plan: !!u.plan, sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, plan: planOK(u), sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
         total, sentToday, log: log.slice(0, 60),
       });
@@ -1903,3 +1905,6 @@ async function planParse(env, cfg, say) {
   }
   throw new Error("AI 没写成功，换个说法再试试（" + errText(lastErr).slice(0, 60) + "）");
 }
+
+// 谁能用 AI 规律提醒：管理员勾了的人；「我自己」那一页一直能用
+function planOK(u) { return !!(u && (u.plan || u.sync)); }

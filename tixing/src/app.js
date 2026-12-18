@@ -1266,7 +1266,7 @@ async function accSheet(u) {
 }
 function moreSheet(u) {
   sheet(esc(u.name), `<label class="who" style="cursor:pointer"><input type="checkbox" id="uair" ${u.air ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">在他们页面上显示「家里空气」</div><div class="h">大金传感器的读数，要先在管理页填路由管家的连接设置</div></div></label>
-    <label class="who" style="cursor:pointer"><input type="checkbox" id="uplan" ${u.plan ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">可以用「✨ AI 规律提醒」</div><div class="h">比如今天 1.5 颗明天 1 颗轮着来、前 7 天 2 颗之后 1 颗。用 DeepSeek 写规律，每条不到一分钱</div></div></label>
+    <label class="who" style="cursor:pointer"><input type="checkbox" id="uplan" ${u.plan ? "checked" : ""} ${u.sync ? "disabled" : ""} style="width:22px;height:22px"><div><div class="n">可以用「✨ AI 规律提醒」${u.sync ? "（我自己的页面一直能用）" : ""}</div><div class="h">比如今天 1.5 颗明天 1 颗轮着来、前 7 天 2 颗之后 1 颗。用 DeepSeek 写规律，每条不到一分钱</div></div></label>
     <label class="who" style="cursor:pointer"><input type="checkbox" id="usync" ${u.sync ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">这是我自己的页面（能把生日同步给别人）</div><div class="h">只能有一个，勾了这个，其他人的页面就不能同步</div></div></label>
     <button class="btn out" id="sc">📲 快捷指令 / Siri 加提醒</button>
     <button class="btn out" id="rn">改名字</button><button class="btn out" id="rl">换一个新链接</button>
