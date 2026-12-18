@@ -953,12 +953,21 @@ function renderAdmin() {
     </div>
     <h2>AI 一句话加提醒</h2>
     <div class="card">
-      <div class="sm" style="margin-top:0">${A.ai.bound ? "✅ Cloudflare Workers AI 已开启（理解文字 + 听写语音）" : "⚪ Cloudflare Workers AI 没开：语音听写要用它。到这个 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>"}<br>
-        ${A.ai.hasZhipu ? "✅ 智谱已填：理解文字优先用智谱，失败再用 Cloudflare" : "⚪ 智谱没填（可选）：填了理解文字优先用智谱"}${A.ai.last ? "<br>最近用的：" + esc(A.ai.last) : ""}</div>
-      <div class="f"><div class="lbl">智谱 API Key（可选）</div><input class="field" id="zk" type="password" placeholder="${A.ai.hasZhipu ? "已填写，不改就留空" : "open.bigmodel.cn 控制台 → API Keys"}" autocomplete="new-password">
+      <div class="sm" style="margin-top:0">简单的说法（明天 8 点开会、每周三看球…）程序自己就认了，不用 AI。认不准的才交给下面的 AI。<br>
+        ${A.ai.bound ? "✅" : "⚪"} Cloudflare Workers AI${A.ai.bound ? " 已开启（免费，也负责听写语音兜底）" : " 没开：到 Worker 的「设置 → 绑定 → 添加 → Workers AI」，变量名填 <b>AI</b>"}<br>
+        ${A.ai.hasZhipu ? "✅" : "⚪"} 智谱${A.ai.hasZhipu ? " 已填（glm-4-flash 免费；语音转文字也用它，按分钟收费）" : " 没填"}<br>
+        ${A.ai.hasDs ? "✅" : "⚪"} DeepSeek${A.ai.hasDs ? ` 已填 <span id="dsbal">· 余额查询中…</span>` : " 没填（要充值才能用，很便宜）"}</div>
+      ${aiUseHtml(A.usage)}
+      <div class="f"><div class="lbl">优先用哪个</div><select class="field" id="aif">
+        ${[["", "自动（智谱 → DeepSeek → Cloudflare）"], ["zhipu", "智谱优先"], ["deepseek", "DeepSeek 优先"], ["cf", "Cloudflare 优先"]].map(([v, t]) => `<option value="${v}" ${A.ai.first === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="help">选的那个不行时，会自动换下一个有 Key 的</div></div>
+      <div class="f"><div class="lbl">智谱 API Key</div><input class="field" id="zk" type="password" placeholder="${A.ai.hasZhipu ? "已填写，不改就留空" : "open.bigmodel.cn 控制台 → API Keys"}" autocomplete="new-password">
         ${A.ai.hasZhipu ? `<label class="help"><input type="checkbox" id="zclr"> 删掉智谱 Key</label>` : ""}</div>
+      <div class="f"><div class="lbl">DeepSeek API Key</div><input class="field" id="dk" type="password" placeholder="${A.ai.hasDs ? "已填写，不改就留空" : "platform.deepseek.com → API Keys"}" autocomplete="new-password">
+        ${A.ai.hasDs ? `<label class="help"><input type="checkbox" id="dclr"> 删掉 DeepSeek Key</label>` : ""}</div>
       <div class="row2"><div class="f"><div class="lbl">智谱模型</div><input class="field" id="zm" value="${esc(A.ai.zhipuModel)}" placeholder="glm-4-flash" autocomplete="off"></div>
-        <div class="f"><div class="lbl">Cloudflare 模型</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div></div>
+        <div class="f"><div class="lbl">DeepSeek 模型</div><input class="field" id="dm" value="${esc(A.ai.dsModel)}" placeholder="deepseek-flash" autocomplete="off"></div></div>
+      <div class="f"><div class="lbl">Cloudflare 模型</div><input class="field" id="aim" value="${esc(A.ai.model)}" placeholder="留空 = 自动" autocomplete="off"></div>
       <div class="row2"><button class="btn out" id="ait">试一句</button><button class="btn pri" id="ais">保存</button></div>
     </div>
     <h2>发送失败通知你</h2>
@@ -970,7 +979,7 @@ function renderAdmin() {
     </div>
     <h2>每天自检</h2>
     <div class="card">
-      <div class="sm" style="margin-top:0">每天检查一遍：企业微信应用能不能连上、推送对象有没有失效、最近有没有发不出去的${A.rk ? "、家里空气" : ""}${A.ai.hasZhipu ? "、智谱" : ""}。发现问题就通知你。</div>
+      <div class="sm" style="margin-top:0">每天检查一遍：企业微信应用能不能连上、推送对象有没有失效、最近有没有发不出去的${A.rk ? "、家里空气" : ""}${A.ai.hasZhipu ? "、智谱" : ""}${A.ai.hasDs ? "、DeepSeek 余额" : ""}。发现问题就通知你。</div>
       ${checkHtml(A.check)}
       <div class="row2"><div class="f"><div class="lbl">每天几点检查</div><input class="field" type="time" id="ckt" value="${A.checkCfg.time}"></div>
         <div class="f"><div class="lbl">开关</div><select class="field" id="cko"><option value="1">开</option><option value="0" ${A.checkCfg.off ? "selected" : ""}>关</option></select></div></div>
@@ -1008,7 +1017,8 @@ function renderAdmin() {
     try { const j = await api("/api/admin/rktest", {}); const n = j.now || {}; alert(n.online ? `取到了：CO₂ ${n.co2}  PM2.5 ${n.pm25}  温度 ${n.temp}°  湿度 ${n.hum}%  TVOC ${n.tvoc}` : j.host ? "路由器回应了，但大金传感器连不上" : "路由器回应了，但路由管家里没填空气传感器"); } catch (err) { fail(err); }
     e.target.disabled = false; e.target.textContent = "取一次试试";
   };
-  $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked }, "保存好了");
+  $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked, first: $("#aif").value }, "保存好了");
+  if ($("#dsbal")) api("/api/admin/dsbal", {}).then(j => { $("#dsbal").textContent = `· 余额 ${j.bal.total} 元${Number(j.bal.granted) > 0 ? `（含赠送 ${j.bal.granted}）` : ""}${j.bal.ok ? "" : " · 不能用了，要充值"}`; }).catch(e => { $("#dsbal").textContent = "· 余额查不到：" + e.message; });
   $("#ait").onclick = async e => {
     const say = prompt("说一句话试试：", "每年农历三月十二早上九点提醒妈妈生日");
     if (!say) return;
@@ -1106,6 +1116,15 @@ function passSheet(u) {
       act("pass", { id: u.id, pass: pw }, pw ? `密码改好了：${pw}（记得告诉他们）` : "已取消密码", close);
     };
   });
+}
+function aiUseHtml(U) {
+  if (!U) return "";
+  const K = [["quick", "程序直接认（不用 AI）"], ["zhipu", "智谱"], ["deepseek", "DeepSeek"], ["cf", "Cloudflare AI"], ["asr_zhipu", "智谱语音转文字"], ["asr_cf", "Cloudflare 语音转文字"]];
+  const cell = (w, k) => { const e = U[w][k]; if (!e || !e.n) return "<td>-</td>"; return `<td>${e.n} 次${e.tok ? `<br><span>${e.tok >= 10000 ? (e.tok / 10000).toFixed(1) + " 万" : e.tok} token</span>` : ""}${e.sec ? `<br><span>${e.sec >= 60 ? (e.sec / 60).toFixed(1) + " 分钟" : Math.round(e.sec) + " 秒"}</span>` : ""}</td>`; };
+  const rows = K.filter(([k]) => U.d30[k]).map(([k, t]) => `<tr><th>${t}</th>${cell("today", k)}${cell("d7", k)}${cell("d30", k)}</tr>`).join("");
+  const asr = U.d30.asr_zhipu && U.d30.asr_zhipu.sec ? `<div class="ckl ckg">智谱语音转文字按 0.06 元/分钟算，这 30 天大约 ${(U.d30.asr_zhipu.sec / 60 * 0.06).toFixed(2)} 元</div>` : "";
+  const last = U.last ? `<div class="ckl ckg">最近一次用的：${esc(U.last.model)}${U.last.ms ? `，用了 ${(U.last.ms / 1000).toFixed(1)} 秒` : ""}（${agoText(U.last.at)}）</div>` : "";
+  return `<div class="ckbox"><div class="ckh">用量</div>${rows ? `<table class="usetb"><tr><th></th><td>今天</td><td>7 天</td><td>30 天</td></tr>${rows}</table>` : `<div class="ckl ckg">还没用过</div>`}${last}${asr}</div>`;
 }
 function checkHtml(c) {
   if (!c) return `<div class="ckbox">还没检查过</div>`;

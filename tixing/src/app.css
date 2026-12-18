@@ -276,3 +276,9 @@ html,body{overscroll-behavior-y:contain}
 .simtog{margin:-4px 0 12px;background:rgba(255,255,255,.5);border-radius:14px;padding:10px 12px}
 .scsteps{margin:14px 0;padding:12px 14px;border-radius:14px;background:rgba(30,36,64,.05);font-size:14px;line-height:1.65}
 .scsteps ol{margin:6px 0 10px;padding-left:20px}.scsteps ul{margin:4px 0;padding-left:18px}.scsteps li{margin:3px 0}
+.usetb{width:100%;border-collapse:collapse;margin-top:6px;font-size:13px;table-layout:fixed}
+.usetb th{text-align:left;font-weight:500;padding:5px 4px 5px 0;width:38%}
+.usetb td{padding:5px 2px;text-align:right;vertical-align:top}.usetb td span{color:#6b7280;font-size:12px}
+.usetb tr+tr{border-top:1px solid rgba(30,36,64,.07)}
+.row2>.f{min-width:0}.row2 input[type=time].field{min-width:0;width:100%;-webkit-appearance:none;appearance:none;box-sizing:border-box;display:block}
+.row2 input[type=time].field,.row2 select.field{height:50px;text-align:left}

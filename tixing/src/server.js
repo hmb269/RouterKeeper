@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "6.1";
+const VERSION = "6.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -525,7 +525,8 @@ async function adminApi(act, b, env, ip) {
         check: await getJ(env, "check", null),
         checkCfg: { time: cfg.check?.time || "08:30", weekly: cfg.check?.weekly !== false, off: !!cfg.check?.off },
         notifyMe: (users.find(u => u.sync) || {}).name || "",
-        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "" },
+        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "", hasDs: !!cfg.dsKey, dsModel: cfg.dsModel || "", first: cfg.aiFirst || "" },
+        usage: useSum(await getJ(env, "usage", { days: {} })),
         watch: cfg.watch !== false,
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
         rk: cfg.rk ? { host: cfg.rk.host, port: cfg.rk.port } : null,
@@ -576,8 +577,16 @@ async function adminApi(act, b, env, ip) {
       cfg.aiModel = String(b.model || "").trim().slice(0, 100);
       if (b.clearZhipu) delete cfg.zhipuKey; else if (b.zhipuKey) cfg.zhipuKey = String(b.zhipuKey).trim().slice(0, 200);
       cfg.zhipuModel = String(b.zhipuModel || "").trim().slice(0, 60);
+      if (b.clearDs) delete cfg.dsKey; else if (b.dsKey) cfg.dsKey = String(b.dsKey).trim().slice(0, 200);
+      cfg.dsModel = String(b.dsModel || "").trim().slice(0, 60);
+      cfg.aiFirst = ["zhipu", "deepseek", "cf"].includes(b.first) ? b.first : "";
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
+    }
+    case "dsbal": {
+      const cfg = await getCfg(env);
+      if (!cfg.dsKey) return json({ error: "还没填 DeepSeek Key" }, 400);
+      return json({ ok: true, bal: await dsBalance(cfg) });
     }
     case "aitest": {
       const cfg = await getCfg(env);
@@ -844,7 +853,14 @@ async function selfCheck(env, why) {
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(`${res.status} ${j.error?.message || j.msg || ""}`); }
     } catch (e) { bad.push(`智谱用不了（${errText(e)}），AI 加提醒会改用 Cloudflare，语音转文字可能不行`); }
   }
-  if (!env.AI && !cfg.zhipuKey) tip.push("AI 一句话加提醒没开（没绑定 Workers AI，也没填智谱 Key）");
+  if (cfg.dsKey) {
+    try {
+      const bal = await dsBalance(cfg);
+      if (!bal.ok || Number(bal.total) <= 0) bad.push(`DeepSeek 余额不够了（${bal.total} 元），AI 加提醒会改用别的`);
+      else if (Number(bal.total) < 1) tip.push(`DeepSeek 余额只剩 ${bal.total} 元`);
+    } catch (e) { bad.push(`DeepSeek 用不了（${errText(e)}），AI 加提醒会改用别的`); }
+  }
+  if (!env.AI && !cfg.zhipuKey && !cfg.dsKey) tip.push("AI 一句话加提醒没开（没绑定 Workers AI，也没填智谱 Key）");
   // 7. 发通知
   const res = { at: now, why, bad, tip };
   const weekly = cfg.check?.weekly !== false && p.dow === 1;
@@ -1185,7 +1201,54 @@ async function zhipuCall(cfg, sys, say) {
   let t = aiText(j).replace(/<think>[\s\S]*?<\/think>/g, "");
   const a = t.indexOf("{"), z = t.lastIndexOf("}");
   if (a < 0 || z <= a) throw new Error("智谱没给出能看懂的结果");
-  return { o: JSON.parse(t.slice(a, z + 1)), model: "智谱 " + model };
+  return { o: JSON.parse(t.slice(a, z + 1)), model: "智谱 " + model, tok: j.usage?.total_tokens || 0 };
+}
+// DeepSeek（OpenAI 一样的格式）。关掉「深度思考」，回得快
+async function dsCall(cfg, sys, say) {
+  const model = cfg.dsModel || "deepseek-flash";
+  const res = await fetch("https://api.deepseek.com/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(25000),
+    headers: { "content-type": "application/json", authorization: "Bearer " + cfg.dsKey },
+    body: JSON.stringify({ model, temperature: 0, max_tokens: 1200, thinking: { type: "disabled" }, messages: [{ role: "system", content: sys }, { role: "user", content: say }] }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`DeepSeek ${res.status} ${j.error?.message || ""}`);
+  let t = aiText(j).replace(/<think>[\s\S]*?<\/think>/g, "");
+  const a = t.indexOf("{"), z = t.lastIndexOf("}");
+  if (a < 0 || z <= a) throw new Error("DeepSeek 没给出能看懂的结果");
+  return { o: JSON.parse(t.slice(a, z + 1)), model: "DeepSeek " + model, tok: j.usage?.total_tokens || 0 };
+}
+async function dsBalance(cfg) {
+  const res = await fetch("https://api.deepseek.com/user/balance", { headers: { authorization: "Bearer " + cfg.dsKey }, signal: AbortSignal.timeout(15000) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`DeepSeek ${res.status} ${j.error?.message || ""}`);
+  const b = (j.balance_infos || []).find(x => x.currency === "CNY") || (j.balance_infos || [])[0] || {};
+  return { ok: !!j.is_available, total: b.total_balance || "0", granted: b.granted_balance || "0", topped: b.topped_up_balance || "0", cur: b.currency || "CNY" };
+}
+/* ---------- 用量统计：每天各用了几次（存一个 KV，留最近 40 天） ---------- */
+async function useAdd(env, kind, extra = {}) {
+  try {
+    const U = await getJ(env, "usage", { days: {}, last: null });
+    const d = localParts(Date.now()).ymd, day = (U.days[d] = U.days[d] || {}), e = (day[kind] = day[kind] || { n: 0 });
+    e.n++;
+    if (extra.tok) e.tok = (e.tok || 0) + extra.tok;
+    if (extra.sec) e.sec = Math.round(((e.sec || 0) + extra.sec) * 10) / 10;
+    if (extra.model) U.last = { model: extra.model, at: Date.now(), ms: extra.ms || 0 };
+    for (const k of Object.keys(U.days).sort().slice(0, -40)) delete U.days[k];
+    await putJ(env, "usage", U);
+  } catch (e) { console.log("usage", errText(e)); }
+}
+function useSum(U) {
+  const t = localParts(Date.now()), out = { today: {}, d7: {}, d30: {} };
+  for (const [d, day] of Object.entries(U.days || {})) {
+    const age = Math.round((Date.parse(t.ymd) - Date.parse(d)) / 864e5);
+    for (const [k, e] of Object.entries(day)) for (const [win, max] of [["today", 0], ["d7", 6], ["d30", 29]]) {
+      if (age > max) continue;
+      const o = (out[win][k] = out[win][k] || { n: 0, tok: 0, sec: 0 });
+      o.n += e.n || 0; o.tok += e.tok || 0; o.sec = Math.round((o.sec + (e.sec || 0)) * 10) / 10;
+    }
+  }
+  return { ...out, last: U.last || null };
 }
 // 一次性的日子：今天/明天/后天/5天后/过两周/下周二/25号/1月10日/25号到27号 → 公历日期
 const CNUM = t => {
@@ -1332,20 +1395,30 @@ function quickParse(say, u) {
 async function aiParse(env, cfg, say, u) {
   say = normDay(say);
   const q = quickParse(say, u);
-  if (q) { aiLast = "快速识别（不用 AI）"; return { draft: q, model: "快速识别" }; }
-  if (!env.AI && !cfg.zhipuKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱的 API Key");
+  if (q) { aiLast = "快速识别（不用 AI）"; await useAdd(env, "quick", { model: "快速识别（不用 AI）" }); return { draft: q, model: "快速识别" }; }
+  if (!env.AI && !cfg.zhipuKey && !cfg.dsKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱 / DeepSeek 的 API Key");
   const sys = aiPrompt(u);
   let lastErr;
-  if (cfg.zhipuKey) {
-    try { const { o, model } = await zhipuCall(cfg, sys, say); aiLast = model; return { draft: aiHints(aiDraft(o, u), say), model }; }
-    catch (e) { lastErr = e; console.log("zhipu", errText(e)); }
-  }
-  if (env.AI) {
+  // 先用管理页选的那家，再试别的有 Key 的，Cloudflare 兜底
+  const have = { zhipu: !!cfg.zhipuKey, deepseek: !!cfg.dsKey, cf: !!env.AI };
+  const order = [...new Set([cfg.aiFirst, "zhipu", "deepseek", "cf"].filter(x => x && have[x]))];
+  for (const who of order) {
+    const t0 = Date.now();
+    if (who === "zhipu" || who === "deepseek") {
+      try {
+        const { o, model, tok } = await (who === "zhipu" ? zhipuCall : dsCall)(cfg, sys, say);
+        aiLast = model;
+        await useAdd(env, who, { tok, model, ms: Date.now() - t0 });
+        return { draft: aiHints(aiDraft(o, u), say), model };
+      } catch (e) { lastErr = e; console.log(who, errText(e)); }
+      continue;
+    }
     const list = [...new Set([cfg.aiModel, aiGood, ...AI_MODELS].filter(Boolean))];
     for (const model of list) {
       try {
         const o = await aiCall(env, model, sys, say);
         aiGood = model; aiLast = model;
+        await useAdd(env, "cf", { model: "Cloudflare " + model.replace("@cf/", ""), ms: Date.now() - t0 });
         return { draft: aiHints(aiDraft(o, u), say), model };
       } catch (e) { lastErr = e; console.log("ai", model, errText(e)); }
     }
@@ -1366,7 +1439,7 @@ async function transcribe(env, cfg, b64) {
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`智谱听写 ${res.status} ${j.error?.message || j.message || ""}`);
       const t = String(j.text || "").trim();
-      if (t && !JUNK.test(t)) return { text: t, by: "智谱 GLM-ASR" };
+      if (t && !JUNK.test(t)) { await useAdd(env, "asr_zhipu", { sec: Math.max(0, (bin.length - 44) / 32000) }); return { text: t, by: "智谱 GLM-ASR" }; }
       if (t) lastErr = new Error("没听清");
     } catch (e) { lastErr = e; console.log("zhipu asr", errText(e)); }
   }
@@ -1383,6 +1456,7 @@ async function transcribe(env, cfg, b64) {
     r = await env.AI.run("@cf/openai/whisper", { audio: [...bin] });
   }
   const t = String(r?.text || "").trim();
+  await useAdd(env, "asr_cf", {});
   return { text: JUNK.test(t) ? "" : t, by: "Whisper" };
 }
 // AI 有时把「每周三」听成每天：按原话再核对一遍
