@@ -1165,12 +1165,13 @@ function renderImport() {
       <div class="kv">
         <div class="row"><span>读到</span><b>${r.read + (V.refund || 0)} 笔</b></div>
         <div class="row"><span>要导入</span><b style="color:var(--acc)">${r.fresh} 笔</b></div>
-        ${r.skip.dup ? `<div class="row"><span>已经记过的（同一时间同金额）</span><span>跳过 ${r.skip.dup}</span></div>` : ""}
+        ${r.skip.dup ? `<div class="row"><span>已经记过的（同一天同金额）</span>${r.dups && r.dups.length ? `<button class="link" id="dupsw">跳过 ${r.skip.dup} · ${V.showDup ? "收起" : "看看"}</button>` : `<span>跳过 ${r.skip.dup}</span>`}</div>` : ""}
         ${r.skip.self ? `<div class="row"><span>转给自己 / 提现 / 理财，不算花钱</span><span>跳过 ${r.skip.self}</span></div>` : ""}
         ${V.refund ? `<div class="row"><span>退款（已从原来那笔里扣掉）</span><span>${V.refund}</span></div>` : ""}
         ${r.skip.bad ? `<div class="row"><span>失败 / 关闭的交易</span><span>跳过 ${r.skip.bad}</span></div>` : ""}
         <div class="row"><span>支出 / 收入</span><span>¥${yuan(r.out)} / ¥${yuan(r.inc)}</span></div>
       </div>
+      ${V.showDup && r.dups && r.dups.length ? dupHtml(r) : ""}
       ${r.newCats && r.newCats.length ? `<div class="note">这些分类记账本里还没有，${r.dry ? "导入时会" : "已经"}新建：${r.newCats.map(c => esc(c.n) + (c.k === "in" ? "（收入）" : "")).join("、")}</div>` : ""}
       ${r.unknown ? `<div class="note">有 ${r.unknown} 个商家分不出类，导入时交给 AI 分；还分不出的放「其它」，标黄让你确认</div>` : ""}
       ${r.dry ? `${r.sample.length ? `<div class="lbl">前几笔看一下</div><div class="list">${r.sample.map(e => `<div class="it">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}</div><div class="sb">${esc(e.c)} · ${e.d} ${e.t}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`).join("")}</div>` : ""}
@@ -1183,6 +1184,7 @@ function renderImport() {
     if (V.busy) return;
     pickFile(".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", readBill);
   };
+  const dsw = $("#dupsw"); if (dsw) dsw.onclick = () => { V.showDup = !V.showDup; renderImport(); };
   const doit = $("#doit");
   if (doit) doit.onclick = async () => {
     doit.disabled = true; doit.textContent = "⏳ 正在导入（AI 在分类，可能要几十秒）…";
@@ -1191,8 +1193,13 @@ function renderImport() {
   };
   const h = $("#home"); if (h) h.onclick = () => { go("home"); userLoad(true); };
 }
+// 跳过的重复：每对上面是文件里的那笔，下面是账本里已经有的那笔
+function dupHtml(r) {
+  const one = (e, tag) => `<div class="dpr"><span class="dtag">${tag}</span>${icHtml(e.c || "其它", 30)}<div class="tx"><div class="nm">${esc(e.n)}</div><div class="sb">${esc(e.c || "未分类")} · ${e.d}${e.t ? " " + e.t : ""}${e.m ? " · " + esc(e.m) : ""}${e.s ? srcTag(e) : ""}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`;
+  return `<div class="dups"><div class="s12" style="margin:2px 2px 8px">每组上面是文件里的，下面是记账本里已经有的。不是重复的话，导入后在首页手动补记一笔就行。</div>${r.dups.map(p => `<div class="dpair">${one(p.f, "文件")}${one(p.h, "已有")}</div>`).join("")}${r.skip.dup > r.dups.length ? `<div class="s12" style="text-align:center;margin-top:6px">只列了前 ${r.dups.length} 组，一共 ${r.skip.dup} 笔</div>` : ""}</div>`;
+}
 async function readBill(file) {
-  V.busy = true; V.res = null; V.fname = file.name; renderImport();
+  V.busy = true; V.res = null; V.showDup = false; V.fname = file.name; renderImport();
   try {
     let table;
     if (/\.xlsx$/i.test(file.name)) table = await readXlsx(await file.arrayBuffer());

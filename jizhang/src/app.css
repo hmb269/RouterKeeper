@@ -304,3 +304,12 @@ html[data-theme="g"]{--bg:#EFF5FB;--acc:#1F6FD1;--acc2:#E2EEFB;--h1:#1F5FC2;--h2
 html[data-theme="h"]{--bg:#F4F2EE;--ink:#1E1E22;--sub:#5D5A55;--faint:#85817A;--acc:#B48A2E;--acc2:#F4ECDA;--h1:#141416;--h2:#26262B;--h3:#3A3530}
 html[data-theme="h"] .navC b{background:rgba(201,162,75,.22)}
 html[data-theme="d"] .btn.acc{background:#F5C518;color:#1F1F1F}
+
+/* 导入预览：跳过的重复两笔对比 */
+.dups{margin:10px 0 4px}
+.dpair{background:var(--bg);border-radius:14px;padding:4px 10px;margin-bottom:8px}
+.dpr{display:flex;align-items:center;gap:8px;padding:7px 0}
+.dpr+.dpr{border-top:1px dashed var(--line)}
+.dpr .tx{flex:1;min-width:0}.dpr .nm{font-size:14px;font-weight:600;color:var(--ink)}.dpr .sb{font-size:12px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dpr .am{font-weight:700;color:var(--ink)}.dpr .am.in{color:var(--ok)}
+.dtag{flex:none;font-size:11px;padding:2px 6px;border-radius:8px;background:var(--acc2,#eee);color:var(--acc);font-weight:600}

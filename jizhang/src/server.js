@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.1";
+const VERSION = "4.2";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -881,15 +881,24 @@ async function importRows(env, cfg, u, set, rows, dry) {
   // （鲨鱼记账导出的表没有时间，同一天两笔一样的午饭都算 12:00，不能当成重复）
   const byM = {};
   for (const e of clean) (byM[e.d.slice(0, 7)] = byM[e.d.slice(0, 7)] || []).push(e);
-  const fresh = [];
+  const fresh = [], dups = [];
   for (const [ym, list] of Object.entries(byM)) {
     // 表里没写时间的（鲨鱼记账）：同一天、同金额、同收支就算已经有了，不管账本里那笔是几点记的
-    const have = new Map(), day = new Map(), bump = (m, k, n) => m.set(k, (m.get(k) || 0) + n);
-    for (const x of await getMonth(env, u.id, ym)) { bump(have, `${x.d} ${x.t} ${x.a} ${x.k}`, 1); bump(day, `${x.d} ${x.a} ${x.k}`, 1); }
+    // 每个键下面放账本里还没被「认领」的那几笔，认领一笔就拿掉一笔，这样能告诉用户是跟哪一笔重复
+    const have = new Map(), day = new Map(), add = (m, k, x) => { if (!m.has(k)) m.set(k, []); m.get(k).push(x); };
+    const take = (m, k, x) => { const a = m.get(k); if (!a) return; const i = a.indexOf(x); if (i >= 0) a.splice(i, 1); };
+    for (const x of await getMonth(env, u.id, ym)) { add(have, `${x.d} ${x.t} ${x.a} ${x.k}`, x); add(day, `${x.d} ${x.a} ${x.k}`, x); }
     for (const e of list) {
       const key = `${e.d} ${e.t} ${e.a} ${e.k}`, dk = `${e.d} ${e.a} ${e.k}`, nt = e.nt;
       delete e.nt;
-      if (nt ? day.get(dk) > 0 : have.get(key) > 0) { bump(day, dk, -1); if (have.get(key) > 0) bump(have, key, -1); skip.dup++; continue; }
+      const pool = nt ? day.get(dk) : have.get(key);
+      if (pool && pool.length) {
+        const x = pool[0];
+        take(have, `${x.d} ${x.t} ${x.a} ${x.k}`, x); take(day, dk, x);
+        skip.dup++;
+        if (dups.length < 30) dups.push({ f: { d: e.d, t: nt ? "" : e.t, a: e.a, k: e.k, c: e.c || "", n: e.n, m: e.m || "" }, h: { d: x.d, t: x.t, a: x.a, k: x.k, c: x.c, n: x.n, m: x.m || "", s: x.s || "" } });
+        continue;
+      }
       fresh.push(e);
     }
   }
@@ -903,7 +912,7 @@ async function importRows(env, cfg, u, set, rows, dry) {
   // 新建的分类只算这次真要导入的账里用到的
   const used = new Set(fresh.map(e => e.k + e.c)), newCats = made.filter(c => used.has(c.k + c.n));
   set.cats = set.cats.filter(c => !made.some(m => m.n === c.n && m.k === c.k) || used.has(c.k + c.n));
-  const res = { dry, read: rows.length, fresh: fresh.length, skip, out: s.out, inc: s.inc, unknown: unknown.length, newCats, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
+  const res = { dry, read: rows.length, fresh: fresh.length, skip, dups, out: s.out, inc: s.inc, unknown: unknown.length, newCats, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
   if (dry) return res;
   if (newCats.length) await putJ(env, "set:" + u.id, set);
   const items = fresh.map(e => cleanEntry({ ...e, q: e.q }, set));
