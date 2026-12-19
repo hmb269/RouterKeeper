@@ -2,28 +2,61 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.2";
+const VERSION = "3.3";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
-const DEF_CATS = [
-  ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
-  ["医疗", "out"], ["孩子", "out"], ["人情", "out"], ["娱乐", "out"], ["话费网费", "out"], ["其它", "out"],
-  ["工资", "in"], ["红包转账", "in"], ["其它收入", "in"],
-];
-// 没有你自己的规则时，按这些字眼先分（AI 都不用叫）
+// 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
+const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
+const IN_CATS = ["工资", "兼职", "理财", "礼金", "其它", "薅羊毛"];
+const DEF_CATS = [...OUT_CATS.map(n => [n, "out"]), ...IN_CATS.map(n => [n, "in"])];
+const CATV = 2;   // 分类版本：2 = 鲨鱼记账那套
+// 老分类 → 新分类（升级时旧账、记住的改法、分类预算都跟着改名）
+const OLD_MAP = { out: { 吃喝: "餐饮", 人情: "礼金", 话费网费: "通讯" }, in: { 红包转账: "礼金", 其它收入: "其它" } };
+// 没有你自己的规则时，按这些字眼先分（AI 都不用叫）。从上往下，先对上的算
 const KW = [
-  ["吃喝", /早餐|早饭|午饭|午餐|中饭|晚饭|晚餐|夜宵|宵夜|外卖|饭|面|粉|粥|包子|饺子|馒头|火锅|烧烤|奶茶|咖啡|瑞幸|星巴克|蜜雪|喜茶|茶颜|饮料|可乐|零食|水果|蛋糕|麦当劳|肯德基|汉堡|餐|酒|小吃|美团外卖|饿了么|食堂/],
-  ["买菜", /买菜|菜市场|菜场|蔬菜|猪肉|牛肉|鸡蛋|大米|面粉|食用油|生鲜|朴朴|叮咚|盒马|永辉|超市买菜/],
-  ["交通", /打车|滴滴|出租|地铁|公交|高铁|火车|机票|飞机|加油|油费|停车|过路费|高速|洗车|充电桩|共享单车|哈啰|单车|ETC|车费|保养|车险/],
-  ["住房", /房租|物业|水费|电费|燃气|煤气|暖气|水电|房贷|装修|维修/],
-  ["医疗", /药|医院|门诊|挂号|体检|看病|牙|诊所|医保/],
-  ["孩子", /孩子|小孩|宝宝|幼儿园|学费|补习|培训班|奶粉|尿不湿|纸尿裤|玩具|绘本|童装|文具|作业本/],
-  ["人情", /红包|份子|礼金|随礼|请客|礼物|送礼|孝敬|给妈|给爸/],
-  ["娱乐", /电影|游戏|KTV|唱歌|旅游|门票|景区|会员|视频会员|爱奇艺|腾讯视频|优酷|网易云|健身|桌游|剧本杀/],
-  ["话费网费", /话费|流量|宽带|手机费|网费|充值话费/],
-  ["日用", /纸巾|卫生纸|洗衣液|洗发水|沐浴露|牙膏|牙刷|洗洁精|垃圾袋|日用|电池|灯泡/],
-  ["购物", /淘宝|京东|拼多多|天猫|衣服|裤子|鞋|包|外套|夹克|羽绒服|大衣|卫衣|毛衣|衬衫|T恤|裙|袜|帽|内衣|睡衣|化妆品|护肤|手机|电脑|耳机|家电|网购|唯品会|抖音商城|优衣库|UNIQLO|ZARA|H&M|耐克|Nike|阿迪|安踏|李宁/i],
+  ["液化气", /液化气|煤气罐|换气|燃气罐/],
+  ["水电", /水费|电费|燃气费|燃气|天然气|暖气|水电|电网|国家电网|自来水/],
+  ["加油", /加油|油费|中石化|中石油|壳牌|充电桩|充电费/],
+  ["汽车用品", /车载|行车记录仪|脚垫|座套|雨刷|玻璃水|机油|车蜡|汽车用品/],
+  ["汽车", /停车|过路费|高速费|洗车|保养|车险|年检|ETC|违章|罚款|车位|轮胎|4S/],
+  ["交通", /打车|滴滴|出租|地铁|公交|高铁|火车|动车|机票|飞机|共享单车|哈啰|单车|车费|车票|大巴|顺风车|花小猪|曹操出行/],
+  ["花呗", /花呗/],
+  ["京东白条", /白条/],
+  ["党费", /党费/],
+  ["快递", /快递|顺丰|邮费|运费|寄件|中通|圆通|韵达|申通|EMS|邮政/],
+  ["通讯", /话费|流量|宽带|手机费|网费|充值话费|移动|联通|电信/],
+  ["彩票", /彩票|双色球|大乐透|刮刮乐|体彩|福彩/],
+  ["捐赠", /捐款|捐赠|公益|慈善|水滴筹|轻松筹/],
+  ["美容", /理发|剪发|美发|美甲|化妆品|护肤|面膜|口红|美容|洗发水/],
+  ["日用", /纸巾|卫生纸|洗衣液|沐浴露|牙膏|牙刷|洗洁精|垃圾袋|日用|电池|灯泡/],
+  ["烟酒", /香烟|烟草|买烟|包烟|条烟|白酒|啤酒|红酒|洋酒|黄酒|米酒|茅台|五粮液|二锅头/],
+  ["酒水饮料", /饮料|可乐|雪碧|矿泉水|纯净水|果汁|奶茶|咖啡|瑞幸|星巴克|蜜雪|喜茶|茶颜|霸王茶姬|古茗|茶百道|酸奶|牛奶/],
+  ["水果", /水果|苹果|香蕉|橙|橘|葡萄|西瓜|草莓|芒果|榴莲|车厘子|樱桃|梨|桃|荔枝|龙眼|柚/],
+  ["零食", /零食|薯片|饼干|糖|巧克力|坚果|瓜子|辣条|面包|蛋糕|甜品|冰淇淋|雪糕|良品铺子|三只松鼠|百草味|好想你/],
+  ["蔬菜", /蔬菜|青菜|白菜|生菜|菠菜|土豆|番茄|西红柿|黄瓜|萝卜|茄子|豆角|芹菜|韭菜|葱|姜|蒜/],
+  ["买菜", /买菜|菜市场|菜场|猪肉|牛肉|羊肉|鸡肉|鸡蛋|鲜鱼|活虾|大米|面粉|食用油|生鲜|朴朴|叮咚|盒马|永辉|小象超市|超市买菜/],
+  ["餐饮", /早餐|早饭|午饭|午餐|中饭|晚饭|晚餐|夜宵|宵夜|外卖|饭|面|粉|粥|包子|饺子|馒头|火锅|烧烤|麦当劳|肯德基|汉堡|餐|小吃|美团外卖|饿了么|食堂|螺蛳粉|老友粉/],
+  ["医疗", /药|医院|门诊|挂号|体检|看病|牙|诊所|医保|核酸|疫苗/],
+  ["孩子", /孩子|小孩|宝宝|幼儿园|奶粉|尿不湿|纸尿裤|玩具|绘本|童装/],
+  ["学习", /学费|补习|培训|课程|网课|考试|报名费|文具|作业本|笔记本|教材/],
+  ["书籍", /书|图书|当当|电子书|Kindle|杂志/i],
+  ["长辈", /孝敬|给妈|给爸|爸妈|父母|爷爷|奶奶|外公|外婆/],
+  ["礼金", /红包|份子|礼金|随礼|压岁钱|喜钱/],
+  ["礼物", /礼物|送礼|礼品|鲜花|花束/],
+  ["社交", /请客|聚餐|聚会|AA|团建/],
+  ["社团", /会费|社团|俱乐部|协会/],
+  ["旅行", /旅游|旅行|门票|景区|酒店|民宿|住宿|携程|飞猪|去哪儿/],
+  ["运动", /健身|游泳|球馆|羽毛球|篮球|跑步|瑜伽|运动|迪卡侬|Keep/i],
+  ["娱乐", /电影|游戏|KTV|唱歌|会员|视频会员|爱奇艺|腾讯视频|优酷|网易云|B站|桌游|剧本杀|按摩|足浴/i],
+  ["数码", /手机|电脑|耳机|平板|iPad|充电器|数据线|键盘|鼠标|硬盘|U盘|相机|手表|Apple|华为|小米/i],
+  ["电器", /家电|电视|冰箱|洗衣机|空调|微波炉|电饭煲|吹风机|净化器|热水器|扫地机/],
+  ["办公", /打印|复印|办公|文件夹|A4/],
+  ["维修", /维修|修理|修车|换锁|开锁|装修|上门/],
+  ["住房", /房租|物业|房贷|租金|中介/],
+  ["居家", /家具|家居|床|沙发|窗帘|锅|碗|收纳|宜家|无印良品|被子|枕头/],
+  ["服饰", /衣服|裤子|鞋|外套|夹克|羽绒服|大衣|卫衣|毛衣|衬衫|T恤|裙|袜|帽|内衣|睡衣|优衣库|UNIQLO|ZARA|H&M|耐克|Nike|阿迪|安踏|李宁/i],
+  ["购物", /淘宝|京东|拼多多|天猫|网购|唯品会|抖音商城|包/],
 ];
-const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["红包转账", /红包|转账|收款|别人转/]];
+const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["兼职", /兼职|副业|稿费|外快|私活/], ["理财", /利息|理财|收益|分红|基金|股票|余额宝/], ["礼金", /红包|转账|收款|别人转|礼金|压岁钱/], ["薅羊毛", /返现|返利|羊毛|签到|奖励金|红包雨|立减/]];
 
 export default {
   async fetch(req, env, ctx) {
@@ -150,10 +183,35 @@ async function putMonth(env, uid, ym, list) {
 }
 async function getSet(env, uid) {
   const s = await getJ(env, "set:" + uid, null) || {};
-  if (!Array.isArray(s.cats) || !s.cats.length) s.cats = DEF_CATS.map(([n, k]) => ({ n, k }));
+  const fresh = !Array.isArray(s.cats) || !s.cats.length;
+  if (fresh) s.cats = DEF_CATS.map(([n, k]) => ({ n, k }));
   s.rules = s.rules && typeof s.rules === "object" ? s.rules : {};
   s.budget = Number(s.budget) || 0;
+  s.cb = s.cb && typeof s.cb === "object" ? s.cb : {};
+  if (s.cv !== CATV) { if (!fresh) await upgradeCats(env, uid, s); s.cv = CATV; await putJ(env, "set:" + uid, s); }
   return s;
+}
+// 升级到鲨鱼记账那套分类：老分类改名（吃喝→餐饮、人情→礼金、话费网费→通讯、红包转账→礼金、其它收入→其它），
+// 鲨鱼有的分类都加上，你自己加的分类留着放后面；旧账和「记住的改法」跟着改名
+async function upgradeCats(env, uid, s) {
+  const to = (n, k) => OLD_MAP[k][n] || n;
+  const mine = s.cats.map(c => ({ n: to(c.n, c.k), k: c.k }));
+  const cats = DEF_CATS.map(([n, k]) => ({ n, k }));
+  for (const c of mine) if (!cats.some(x => x.n === c.n && x.k === c.k)) cats.push(c);
+  s.cats = cats;
+  for (const [kw, c] of Object.entries(s.rules)) s.rules[kw] = OLD_MAP.out[c] || OLD_MAP.in[c] || c;
+  const mi = await getJ(env, "mi:" + uid, {});
+  for (const ym of Object.keys(mi)) {
+    const list = await getMonth(env, uid, ym);
+    let ch = false;
+    for (const e of list) { const n = to(e.c, e.k === "in" ? "in" : "out"); if (n !== e.c) { e.c = n; ch = true; } }
+    if (ch) await putJ(env, `e:${uid}:${ym}`, list);
+  }
+}
+// 兜底分类：认不出时放这里（支出、收入都叫「其它」）
+function otherCat(set, k) {
+  const names = set.cats.filter(c => c.k === k).map(c => c.n);
+  return names.includes("其它") ? "其它" : names.includes("其它收入") ? "其它收入" : names[names.length - 1] || "其它";
 }
 // 把一笔账整理干净（金额用「分」存）
 function cleanEntry(e, set) {
@@ -164,7 +222,7 @@ function cleanEntry(e, set) {
   const d = /^\d{4}-\d\d-\d\d$/.test(e.d || "") ? e.d : t0.ymd;
   const t = /^\d\d:\d\d$/.test(e.t || "") ? e.t : t0.hm;
   const names = set.cats.filter(c => c.k === k).map(c => c.n);
-  const c = names.includes(e.c) ? e.c : k === "in" ? (names.includes("其它收入") ? "其它收入" : names[names.length - 1] || "其它收入") : (names.includes("其它") ? "其它" : names[names.length - 1] || "其它");
+  const c = names.includes(e.c) ? e.c : otherCat(set, k);
   const out = { id: /^[a-z0-9]{6,16}$/.test(e.id || "") ? e.id : rid(10), d, t, a, k, c, n: String(e.n || "").trim().slice(0, MAX_NAME) || c };
   const memo = String(e.m || "").trim().slice(0, MAX_MEMO);
   if (memo) out.m = memo;
@@ -192,7 +250,7 @@ function guessCat(name, kind, set) {
   // 你记住的改法：好几条都对得上，用字最多（最具体）的那条
   const hit = Object.entries(set.rules).filter(([kw, c]) => kw && s.includes(kw) && has(c)).sort((a, b) => b[0].length - a[0].length)[0];
   if (hit) {
-    // 规则是「美团 → 买菜」，但名字里除了「美团」还写了「外卖」「午饭」这种更具体的字：按那个字分（美团外卖 → 吃喝）
+    // 规则是「美团 → 买菜」，但名字里除了「美团」还写了「外卖」「午饭」这种更具体的字：按那个字分（美团外卖 → 餐饮）
     const more = byWord(s.split(hit[0]).join(" "));
     return more && more !== hit[1] ? more : hit[1];
   }
@@ -252,7 +310,7 @@ function quickParse(say, set) {
   if (/今天|昨天|前天|号|月|周|星期/.test(name)) return null;
   const kind = /工资|薪水|奖金|收到|收入|报销|退款/.test(name) ? "in" : "out";
   const c = guessCat(name, kind, set);
-  const e = { n: name, a: Math.round(amt * 100), k: kind, c: c || (kind === "in" ? "其它收入" : "其它"), q: c ? 0 : 1 };
+  const e = { n: name, a: Math.round(amt * 100), k: kind, c: c || otherCat(set, kind), q: c ? 0 : 1 };
   if (day) e.d = localParts(Date.now() - day * 864e5).ymd;
   if (when) e.t = when;
   return [e];
@@ -271,7 +329,7 @@ function aiPrompt(set) {
 - 「收到/工资/奖金/报销/别人转给我」是收入 kind=in，其它都是支出 kind=out。
 - 说了「早上/中午/晚上」但没说几点，time 用 08:00 / 12:00 / 19:00。
 - 拿不准分类就选「其它」。
-例子：「早上包子八块，打车二十三，晚上跟老婆吃火锅两百一」→ {"items":[{"name":"早餐 包子","amount":8,"kind":"out","cat":"吃喝","date":"${t.ymd}","time":"08:00"},{"name":"打车","amount":23,"kind":"out","cat":"交通","date":"${t.ymd}","time":null},{"name":"火锅","amount":210,"kind":"out","cat":"吃喝","date":"${t.ymd}","time":"19:00"}]}`;
+例子：「早上包子八块，打车二十三，晚上跟老婆吃火锅两百一」→ {"items":[{"name":"早餐 包子","amount":8,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"08:00"},{"name":"打车","amount":23,"kind":"out","cat":"交通","date":"${t.ymd}","time":null},{"name":"火锅","amount":210,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"19:00"}]}`;
 }
 function itemsFromAI(o, set, src) {
   const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
@@ -285,7 +343,7 @@ function itemsFromAI(o, set, src) {
     const g = guessCat(name, k, set);
     if (g && Object.keys(set.rules).some(kw => name.includes(kw))) c = g;   // 你自己的规则优先
     if (!c) c = g;
-    const e = { n: name, a: Math.round(amt * 100), k, c: c || (k === "in" ? "其它收入" : "其它"), q: c && c !== "其它" ? 0 : 1, s: src };
+    const e = { n: name, a: Math.round(amt * 100), k, c: c || otherCat(set, k), q: c && c !== "其它" ? 0 : 1, s: src };
     if (x.memo && String(x.memo).trim() !== name) e.m = String(x.memo).trim().slice(0, 40);
     if (/^\d{4}-\d\d-\d\d$/.test(x.date || "") && x.date <= localParts(Date.now()).ymd) e.d = x.date;
     if (/^\d\d:\d\d$/.test(x.time || "")) e.t = x.time;
@@ -428,7 +486,7 @@ function shotPrompt(set, fromText) {
 name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「滴滴出行」「盒马」，看商品图上的 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）。
 京东、淘宝、天猫、拼多多、抖音、美团、饿了么是购物/外卖平台，不是品牌：在这些平台买东西时，name 写店铺或商品的品牌（比如「优衣库」），实在认不出品牌才写平台名。
 memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个字。
-cat 从这些分类里选一个最合适的：${outs}（买菜、超市、生鲜一般是买菜；吃饭、外卖、奶茶算吃喝那类）。
+cat 从这些分类里选一个最合适的：${outs}（买菜、超市、生鲜一般是买菜；吃饭、外卖算餐饮；奶茶、咖啡、饮料算酒水饮料）。
 只输出 JSON：
 {"items":[{"name":"品牌或商家","memo":"买的什么","cat":"分类","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
@@ -594,7 +652,7 @@ async function userApi(act, b, env, u, url) {
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
       const last = await getJ(env, "last:" + u.code, null);
-      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
@@ -690,16 +748,20 @@ async function userApi(act, b, env, u, url) {
     case "settings": {
       if (Array.isArray(b.cats)) {
         const seen = new Set(), cats = [];
-        for (const c of b.cats.slice(0, 40)) {
+        for (const c of b.cats.slice(0, 100)) {
           const n = String(c.n || "").trim().slice(0, 8), k = c.k === "in" ? "in" : "out";
           if (!n || seen.has(k + n)) continue;
           seen.add(k + n); cats.push({ n, k });
         }
         if (!cats.some(c => c.k === "out")) cats.push({ n: "其它", k: "out" });
-        if (!cats.some(c => c.k === "in")) cats.push({ n: "其它收入", k: "in" });
+        if (!cats.some(c => c.k === "in")) cats.push({ n: "其它", k: "in" });
         // 改名：旧账也跟着改
-        if (b.rename && b.rename.from && b.rename.to) await renameCat(env, u.id, b.rename.from, b.rename.to, b.rename.k);
+        if (b.rename && b.rename.from && b.rename.to) {
+          await renameCat(env, u.id, b.rename.from, b.rename.to, b.rename.k);
+          if (b.rename.k !== "in" && set.cb[b.rename.from]) { set.cb[b.rename.to] = set.cb[b.rename.from]; delete set.cb[b.rename.from]; }
+        }
         set.cats = cats;
+        for (const n of Object.keys(set.cb)) if (!cats.some(c => c.n === n && c.k === "out")) delete set.cb[n];
       }
       if (b.rules && typeof b.rules === "object") {
         const r = {};
@@ -709,8 +771,16 @@ async function userApi(act, b, env, u, url) {
       if (["a", "b", "c"].includes(b.theme)) set.theme = b.theme;
       if (["at", "time"].includes(b.sort)) set.sort = b.sort;
       if ("budget" in b) set.budget = Math.max(0, Math.min(MAX_AMT, Math.round(Number(b.budget) || 0)));
+      // 分类预算：{ 分类名: 分 }，填 0 就是不设
+      if (b.cb && typeof b.cb === "object") {
+        for (const [n, v] of Object.entries(b.cb).slice(0, 100)) {
+          if (!set.cats.some(c => c.n === n && c.k === "out")) continue;
+          const a = Math.max(0, Math.min(MAX_AMT, Math.round(Number(v) || 0)));
+          if (a) set.cb[n] = a; else delete set.cb[n];
+        }
+      }
       await putJ(env, "set:" + u.id, set);
-      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, theme: set.theme || "a", sort: set.sort || "at" });
+      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, theme: set.theme || "a", sort: set.sort || "at" });
     }
     case "import": {
       const rows = Array.isArray(b.rows) ? b.rows.slice(0, 5000) : [];
@@ -758,42 +828,63 @@ async function renameCat(env, uid, from, to, k) {
 /* ---------- 导入：网页把支付宝/微信/其它账单读成一行一行，这里去重、分类 ---------- */
 // 支付宝自带的「交易分类」直接对上我们的分类
 // 支付宝的「交易分类」、鲨鱼记账等记账软件的「类别」→ 我们的分类
-const ALI_CAT = [[/生鲜|蔬菜|买菜|肉蛋|粮油/, "买菜"], [/餐饮|美食|零食|水果|烟酒|饮料|早餐|午餐|晚餐|夜宵|外卖/, "吃喝"], [/交通|出行|加油|爱车|汽车|打车|停车/, "交通"], [/服饰|衣服|鞋|数码|电器|家电|美容|美妆|化妆|母婴|运动户外|购物|网购/, "购物"], [/日用|百货|超市|便利店|居家|家居|快递/, "日用"], [/充值|缴费|通讯|话费|网费|宽带/, "话费网费"], [/住房|物业|房产|房租|房贷|水电|维修|装修/, "住房"], [/医疗|健康|药|医院/, "医疗"], [/教育|培训|文具|孩子|学习|书籍|宝宝/, "孩子"], [/红包|亲友|人情|礼金|礼物|社交|长辈|请客|孝敬/, "人情"], [/休闲|娱乐|文化|酒店|旅行|旅游|运动|健身|游戏|电影|彩票|会员/, "娱乐"]];
-const ALI_CAT_IN = [[/工资|薪水|奖金|年终/, "工资"], [/红包|礼金|转账|亲友/, "红包转账"]];
+const ALI_CAT = [
+  [/生鲜|肉蛋|粮油|买菜/, "买菜"], [/蔬菜/, "蔬菜"], [/水果/, "水果"], [/零食/, "零食"], [/烟酒/, "烟酒"], [/饮料|酒水/, "酒水饮料"],
+  [/餐饮|美食|早餐|午餐|晚餐|夜宵|外卖/, "餐饮"], [/加油/, "加油"], [/爱车|养车|汽车/, "汽车"], [/交通|出行|打车|停车/, "交通"],
+  [/服饰|衣服|鞋|装扮/, "服饰"], [/数码/, "数码"], [/电器|家电/, "电器"], [/美容|美发|美妆|化妆|个护/, "美容"], [/母婴|亲子|孩子|宝宝/, "孩子"],
+  [/运动|健身|户外/, "运动"], [/快递|物流/, "快递"], [/居家|家居|家装/, "居家"], [/日用|百货|超市|便利店/, "日用"],
+  [/水电|燃气|生活缴费/, "水电"], [/充值|通讯|话费|网费|宽带/, "通讯"], [/维修|装修/, "维修"], [/住房|物业|房产|房租|房贷/, "住房"],
+  [/医疗|健康|药|医院/, "医疗"], [/书籍|图书/, "书籍"], [/教育|培训|文具|学习/, "学习"], [/长辈|孝敬/, "长辈"], [/礼物/, "礼物"],
+  [/社交|请客/, "社交"], [/红包|人情|礼金/, "礼金"], [/亲友/, "亲友"], [/彩票/, "彩票"], [/公益|捐赠|慈善/, "捐赠"],
+  [/酒店|旅行|旅游|景区/, "旅行"], [/休闲|娱乐|文化|游戏|电影|会员/, "娱乐"], [/办公/, "办公"], [/购物|网购|商业服务/, "购物"],
+];
+const ALI_CAT_IN = [[/工资|薪水|奖金|年终/, "工资"], [/兼职/, "兼职"], [/理财|投资|收益|利息/, "理财"], [/返现|返利|羊毛/, "薅羊毛"], [/红包|礼金|转账|亲友/, "礼金"]];
 async function importRows(env, cfg, u, set, rows, dry) {
-  const clean = [], skip = { dup: 0, bad: 0, self: 0 };
+  const clean = [], skip = { dup: 0, bad: 0, self: 0 }, made = [];
   for (const r of rows) {
     const a = Math.round(Number(r.a) * 100);
     if (!(a > 0 && a <= MAX_AMT) || !/^\d{4}-\d\d-\d\d$/.test(r.d || "")) { skip.bad++; continue; }
     if (r.skip) { skip.self++; continue; }
     const k = r.k === "in" ? "in" : "out";
     const n = String(r.n || r.m || "").trim().slice(0, MAX_NAME) || "未命名";
-    let c = set.cats.some(x => x.n === r.c && x.k === k) ? r.c : null;
+    const rc = String(r.c || "").trim().slice(0, 8);
+    let c = set.cats.some(x => x.n === rc && x.k === k) ? rc : null;
+    // 记账软件（鲨鱼记账等）导出的表：分类名原样用，这里没有的就新建一个同名分类
+    if (!c && r.nc && rc && !/^[\/\-]$/.test(rc) && set.cats.length < 100) {
+      set.cats.push({ n: rc, k }); made.push({ n: rc, k }); c = rc;
+    }
+    const keep = c && r.nc;   // 原来就分好类的，不再按名字改
     if (!c && r.ac) for (const [re, cc] of k === "in" ? ALI_CAT_IN : ALI_CAT) if (re.test(r.ac) && set.cats.some(x => x.n === cc && x.k === k)) { c = cc; break; }
-    if (!c && /红包/.test(r.ty || "") && k === "out") c = "人情";
-    if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in") c = "红包转账";
-    const g = guessCat(n + " " + (r.m || ""), k, set);
+    if (!c && /红包/.test(r.ty || "") && k === "out" && set.cats.some(x => x.n === "礼金" && x.k === "out")) c = "礼金";
+    if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in" && set.cats.some(x => x.n === "礼金" && x.k === "in")) c = "礼金";
+    const g = keep ? null : guessCat(n + " " + (r.m || ""), k, set);
     if (g && Object.keys(set.rules).some(kw => n.includes(kw))) c = g;
     if (!c) c = g;
     clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import" });
   }
-  // 去重：同一天、同一分钟、同金额、同收支，已经记过的跳过（包括这批文件里自己重复的）
+  // 去重：同一天、同一分钟、同金额、同收支，账本里已经有的跳过。按笔数对：账本里有 1 笔、文件里有 2 笔一样的，导入 1 笔
+  // （鲨鱼记账导出的表没有时间，同一天两笔一样的午饭都算 12:00，不能当成重复）
   const byM = {};
   for (const e of clean) (byM[e.d.slice(0, 7)] = byM[e.d.slice(0, 7)] || []).push(e);
   const fresh = [];
   for (const [ym, list] of Object.entries(byM)) {
-    const have = new Set((await getMonth(env, u.id, ym)).map(x => `${x.d} ${x.t} ${x.a} ${x.k}`));
-    for (const e of list) { const key = `${e.d} ${e.t} ${e.a} ${e.k}`; if (have.has(key)) { skip.dup++; continue; } have.add(key); fresh.push(e); }
+    const have = new Map();
+    for (const x of await getMonth(env, u.id, ym)) { const key = `${x.d} ${x.t} ${x.a} ${x.k}`; have.set(key, (have.get(key) || 0) + 1); }
+    for (const e of list) { const key = `${e.d} ${e.t} ${e.a} ${e.k}`, n = have.get(key) || 0; if (n) { have.set(key, n - 1); skip.dup++; continue; } fresh.push(e); }
   }
   // 还没分类的，交给 AI 按商家名分（导入时才做，预览只数一下）
   const unknown = [...new Set(fresh.filter(e => !e.c && e.k === "out").map(e => e.n))];
   if (!dry && unknown.length && (cfg.dsKey || cfg.zhipuKey || env.AI)) {
     try { const map = await aiCats(env, cfg, set, unknown); for (const e of fresh) if (!e.c && map[e.n]) e.c = map[e.n]; } catch (e) { console.log("import ai", errText(e)); }
   }
-  for (const e of fresh) if (!e.c || (unknown.includes(e.n) && /^其它/.test(e.c))) { e.c = e.c || (e.k === "in" ? "其它收入" : "其它"); e.q = 1; }
+  for (const e of fresh) if (!e.c || (unknown.includes(e.n) && /^其它/.test(e.c))) { e.c = e.c || otherCat(set, e.k); e.q = 1; }
   const s = sumList(fresh);
-  const res = { dry, read: rows.length, fresh: fresh.length, skip, out: s.out, inc: s.inc, unknown: unknown.length, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
+  // 新建的分类只算这次真要导入的账里用到的
+  const used = new Set(fresh.map(e => e.k + e.c)), newCats = made.filter(c => used.has(c.k + c.n));
+  set.cats = set.cats.filter(c => !made.some(m => m.n === c.n && m.k === c.k) || used.has(c.k + c.n));
+  const res = { dry, read: rows.length, fresh: fresh.length, skip, out: s.out, inc: s.inc, unknown: unknown.length, newCats, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
   if (dry) return res;
+  if (newCats.length) await putJ(env, "set:" + u.id, set);
   const items = fresh.map(e => cleanEntry({ ...e, q: e.q }, set));
   await saveEntries(env, u.id, items);
   await useAdd(env, "import", { n: items.length });

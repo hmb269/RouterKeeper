@@ -3,37 +3,74 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const DAY = 864e5, WK = "日一二三四五六";
-const PAL = {
-  吃喝: ["#FFF1E6", "#E0661B"], 买菜: ["#E7F6EC", "#1F9254"], 交通: ["#E8F0FF", "#2F66D6"], 购物: ["#FDE8F2", "#C2367A"],
-  日用: ["#E2F5F5", "#13858A"], 住房: ["#EFEAFF", "#6A45CF"], 医疗: ["#FDECEC", "#D23B3B"], 孩子: ["#FFF6D9", "#B07D00"],
-  人情: ["#FFE8EA", "#D0384E"], 娱乐: ["#ECEBFF", "#5049D6"], 话费网费: ["#E4F2FD", "#1F73C2"], 其它: ["#EEF0F4", "#5B6080"],
-  工资: ["#E7F6EC", "#1F9254"], 红包转账: ["#FFE8EA", "#D0384E"], 其它收入: ["#E7F6EC", "#1F9254"],
-};
+// 分类颜色：按用途分几组
+const PAL = {};
+for (const [cs, col] of [
+  ["餐饮 零食 水果 酒水饮料 烟酒", ["#FFF1E6", "#E0661B"]], ["买菜 蔬菜 工资 兼职 理财 薅羊毛", ["#E7F6EC", "#1F9254"]],
+  ["交通 汽车 加油 汽车用品 旅行", ["#E8F0FF", "#2F66D6"]], ["购物 服饰 美容", ["#FDE8F2", "#C2367A"]],
+  ["日用 居家 快递 液化气 水电", ["#E2F5F5", "#13858A"]], ["住房 维修 电器 数码", ["#EFEAFF", "#6A45CF"]],
+  ["医疗 捐赠 党费", ["#FDECEC", "#D23B3B"]], ["孩子 学习 书籍 办公", ["#FFF6D9", "#B07D00"]],
+  ["亲友 礼金 礼物 长辈 社交 社团", ["#FFE8EA", "#D0384E"]], ["娱乐 运动 彩票", ["#ECEBFF", "#5049D6"]],
+  ["通讯 花呗 京东白条", ["#E4F2FD", "#1F73C2"]], ["其它", ["#EEF0F4", "#5B6080"]],
+]) for (const c of cs.split(" ")) PAL[c] = col;
 const PAL2 = [["#FFF1E6", "#C25E14"], ["#E8EFFF", "#2F5BD3"], ["#E5F6EE", "#1E7F50"], ["#FDE7F3", "#B0306E"], ["#EFEAFF", "#6440C8"], ["#FFF8DB", "#8A6A00"], ["#E3F5F5", "#16797A"]];
 function colOf(c) {
   if (PAL[c]) return PAL[c];
   let h = 0; for (const ch of String(c)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return PAL2[h % PAL2.length];
 }
-// 分类图标：线条画（主题 A、C）和表情（主题 B）。自己加的分类没有图标，就用第一个字
+// 分类图标：自己画的线条图（主题 A、C）和表情（主题 B）。自己加的分类没有图标，就用第一个字
 const CICON = {
-  吃喝: '<path d="M3.5 11h17a8.5 8.5 0 0 1-17 0z"/><path d="M9 3.5l2.5 6M15.5 3l-1.5 6.5"/>',
   买菜: '<path d="M4 9.5h16l-1.6 9.2a2 2 0 0 1-2 1.8H7.6a2 2 0 0 1-2-1.8z"/><path d="M8.5 9.5l3.5-5 3.5 5M10 14v3M14 14v3"/>',
-  交通: '<path d="M5 15.5V11l2-4.5h10l2 4.5v4.5"/><rect x="3" y="11" width="18" height="6" rx="2"/><circle cx="7.5" cy="17.5" r="1.6"/><circle cx="16.5" cy="17.5" r="1.6"/>',
+  餐饮: '<path d="M5 3v5a2 2 0 0 0 4 0V3M7 3v18"/><path d="M17 21v-8M17 13c-1.8 0-3-2.2-3-5s1.2-5 3-5 3 2.2 3 5-1.2 5-3 5z"/>',
+  花呗: '<circle cx="12" cy="12" r="2.4"/><path d="M12 9.6c-2-3-1-6 0-6.6 1 .6 2 3.6 0 6.6zM14.4 12c3-2 6-1 6.6 0-.6 1-3.6 2-6.6 0zM12 14.4c2 3 1 6 0 6.6-1-.6-2-3.6 0-6.6zM9.6 12c-3 2-6 1-6.6 0 .6-1 3.6-2 6.6 0z"/>',
+  京东白条: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M3 10h18M7 14.5h4"/>',
+  通讯: '<path d="M5.5 4h3l1.5 4-2 1.5a11 11 0 0 0 6.5 6.5l1.5-2 4 1.5v3a2 2 0 0 1-2 2A15.5 15.5 0 0 1 3.5 6a2 2 0 0 1 2-2z"/>',
+  服饰: '<path d="M8.5 3.5l-5 3 2 3.5 2-1v11.5h9V9l2 1 2-3.5-5-3a3.5 3.5 0 0 1-7 0z"/>',
+  住房: '<path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
+  水电: '<path d="M13 3L6 13.5h5L10 21l7-10.5h-5z"/>',
+  亲友: '<circle cx="9" cy="8" r="3"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9" r="2.5"/><path d="M15.5 14.1a4.5 4.5 0 0 1 5.5 4.4"/>',
+  礼金: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M5 8.5c3 2 11 2 14 0"/><circle cx="12" cy="13" r="2.2"/>',
+  汽车: '<path d="M5 15.5V11l2-4.5h10l2 4.5v4.5"/><rect x="3" y="11" width="18" height="6" rx="2"/><circle cx="7.5" cy="17.5" r="1.6"/><circle cx="16.5" cy="17.5" r="1.6"/>',
+  加油: '<rect x="4" y="4" width="10" height="16" rx="1.5"/><path d="M4 10h10M14 9h2.5a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 0 3 0V8l-3-3M2.5 20h13"/>',
+  交通: '<rect x="5" y="3" width="14" height="15" rx="2.5"/><path d="M5 11h14M8 18v2.5M16 18v2.5"/><circle cx="8.5" cy="14.5" r=".9"/><circle cx="15.5" cy="14.5" r=".9"/>',
+  党费: '<path d="M5 21V4M5 4h12l-2.5 3.5L17 11H5"/>',
+  水果: '<path d="M12 7.5c-1.5-1-5-1.5-6.5 1.5S5 17 8 19.5c1.5 1.2 2.8.5 4 .5s2.5.7 4-.5c3-2.5 4-7.5 2.5-10.5S13.5 6.5 12 7.5z"/><path d="M12 7.5c0-2 1-3.5 3-4"/>',
+  零食: '<ellipse cx="12" cy="12" rx="4.5" ry="3.5"/><path d="M7.5 12L3 8.5v7zM16.5 12L21 8.5v7z"/>',
+  居家: '<path d="M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"/><path d="M3 13a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3z"/><path d="M5 18v2M19 18v2"/>',
   购物: '<path d="M5 8h14l-1 12.5H6z"/><path d="M9 10V6.5a3 3 0 0 1 6 0V10"/>',
   日用: '<path d="M12 3.5s6 6.4 6 10.6a6 6 0 0 1-12 0c0-4.2 6-10.6 6-10.6z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/>',
-  住房: '<path d="M3.5 11L12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
+  液化气: '<rect x="6" y="7" width="12" height="14" rx="4"/><path d="M9 7V4h6v3M6 13h12"/>',
+  快递: '<path d="M3.5 7.5L12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5L12 12l8.5-4.5M12 12v9"/>',
+  汽车用品: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2"/><path d="M3.5 12H10M14 12h6.5M12 14v6.5"/>',
   医疗: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/>',
-  孩子: '<circle cx="12" cy="12.5" r="7.5"/><path d="M9.2 14.6a3.4 3.4 0 0 0 5.6 0"/><path d="M9.5 11h.01M14.5 11h.01"/><path d="M12 5c0-1.2 1-2 2-1.5"/>',
-  人情: '<rect x="4" y="10" width="16" height="10" rx="1.5"/><path d="M3 10h18M12 10v10"/><path d="M12 10c-1.5-4-6-4.5-6-2s6 2 6 2zM12 10c1.5-4 6-4.5 6-2s-6 2-6 2z"/>',
+  旅行: '<rect x="4" y="7" width="16" height="13" rx="2.5"/><path d="M9 7V4.5h6V7M9 7v13M15 7v13"/>',
+  运动: '<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>',
   娱乐: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M10 9.5v5l4.5-2.5z"/>',
-  话费网费: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+  学习: '<path d="M2 9.5L12 5l10 4.5-10 4.5z"/><path d="M6 11.5V16c1.5 1.5 3.5 2 6 2s4.5-.5 6-2v-4.5M22 9.5V15"/>',
+  办公: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  美容: '<path d="M11 3l1.8 4.7 4.7 1.8-4.7 1.8L11 16l-1.8-4.7-4.7-1.8 4.7-1.8z"/><path d="M18 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
+  孩子: '<circle cx="12" cy="12.5" r="7.5"/><path d="M9.2 14.6a3.4 3.4 0 0 0 5.6 0"/><path d="M9.5 11h.01M14.5 11h.01"/><path d="M12 5c0-1.2 1-2 2-1.5"/>',
+  长辈: '<circle cx="10" cy="5" r="2.2"/><path d="M10 8.5v5.5l-3 7M10 14l2.5 7M10 9.5l-3 3.5M10 9.5l4 2.5M16.5 12v9M16.5 12c0-1.5 2.5-1.5 2.5 0"/>',
+  社交: '<path d="M4 4.5h11a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H9l-4 3v-3H4A1.5 1.5 0 0 1 2.5 12V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M19.5 8.5h.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-1v3l-4-3h-4"/>',
+  烟酒: '<path d="M7 3h10l-.5 5a4.5 4.5 0 0 1-9 0z"/><path d="M12 12.5V20M8 20.5h8M7.3 6.5h9.4"/>',
+  数码: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  书籍: '<path d="M12 6c-2-1.5-5-2-8.5-1.5V19c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V4.5C17 4 14 4.5 12 6zM12 6v14.5"/>',
+  礼物: '<rect x="4" y="10" width="16" height="10" rx="1.5"/><path d="M3 10h18M12 10v10"/><path d="M12 10c-1.5-4-6-4.5-6-2s6 2 6 2zM12 10c1.5-4 6-4.5 6-2s-6 2-6 2z"/>',
+  彩票: '<circle cx="8" cy="9" r="4"/><circle cx="16" cy="9" r="4"/><circle cx="12" cy="16" r="4"/>',
+  捐赠: '<path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z"/>',
+  社团: '<path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+  电器: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 21h8M9 3l3 3 3-3"/>',
+  蔬菜: '<path d="M15 9L5 19.5c-.5.5-1.2 0-1-.6L8.5 8.5A4 4 0 0 1 15 9z"/><path d="M14 6.5L16 3M15.5 8l4-1M8 12l2 2M6.5 15.5L8 17"/>',
+  维修: '<path d="M15 4a4.5 4.5 0 0 0-4.3 5.9L4 16.6V20h3.4l6.7-6.7A4.5 4.5 0 0 0 20 9l-3 1-2-2 1-3z"/>',
+  酒水饮料: '<path d="M10 2.5h4M10.5 2.5V6L8 9v11.5h8V9l-2.5-3V2.5M8 13h8"/>',
   其它: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
   工资: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M3 11h18"/><path d="M16 15.5h2"/><path d="M6 7l9-3.5 1.5 3.5"/>',
-  红包转账: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M5 8.5c3 2 11 2 14 0"/><circle cx="12" cy="13" r="2.2"/>',
-  其它收入: '<circle cx="12" cy="12" r="8"/><path d="M12 8.5v7M8.5 12h7"/>',
+  兼职: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  理财: '<path d="M3 20h18"/><path d="M4 16l5-5 4 3 7-7"/><path d="M15 7h5v5"/>',
+  薅羊毛: '<path d="M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4z"/><path d="M9.5 14.5l5-5M10 10h.01M14 14h.01"/>',
 };
-const CEMOJI = { 吃喝: "🍜", 买菜: "🥬", 交通: "🚕", 购物: "🛍️", 日用: "🧻", 住房: "🏠", 医疗: "💊", 孩子: "🧸", 人情: "🧧", 娱乐: "🎬", 话费网费: "📱", 其它: "📦", 工资: "💰", 红包转账: "🧧", 其它收入: "🪙" };
+const CEMOJI = { 买菜: "🥬", 餐饮: "🍜", 花呗: "🌸", 京东白条: "💳", 通讯: "📱", 服饰: "👕", 住房: "🏠", 水电: "⚡", 亲友: "👨‍👩‍👧", 礼金: "🧧", 汽车: "🚗", 加油: "⛽", 交通: "🚌", 党费: "🚩", 水果: "🍎", 零食: "🍬", 居家: "🛋️", 购物: "🛍️", 日用: "🧻", 液化气: "🔥", 快递: "📦", 汽车用品: "🛞", 医疗: "💊", 旅行: "🧳", 运动: "🏋️", 娱乐: "🎬", 学习: "🎓", 办公: "📄", 美容: "💄", 孩子: "🧸", 长辈: "👵", 社交: "💬", 烟酒: "🍷", 数码: "💻", 书籍: "📖", 礼物: "🎁", 彩票: "🎱", 捐赠: "❤️", 社团: "⭐", 电器: "📺", 蔬菜: "🥕", 维修: "🔧", 酒水饮料: "🥤", 其它: "▫️", 工资: "💰", 兼职: "⏰", 理财: "📈", 薅羊毛: "🎟️" };
 const THEMES = [["a", "清新", "#EEF0FA", "#5B5BD6"], ["b", "暖色手账", "#FBF5EC", "#E8743B"], ["c", "深色头部", "#3E3FB8", "#8E5BE0"]];
 const theme = () => ["a", "b", "c"].includes(S?.theme) ? S.theme : ["a", "b", "c"].includes(store("jz_theme")) ? store("jz_theme") : "a";
 function applyTheme(t) {
@@ -70,6 +107,8 @@ function topCats(list, n = 5) {
   return [...arr.slice(0, n), ["其余", arr.slice(n).reduce((a, x) => a + x[1], 0)]];
 }
 const SVG_N = {
+  chart: '<path d="M3 20h18"/><path d="M4 15l5-5 4 3 7-7"/>',
+  budget: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12l6 6"/>',
   month: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   year: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   all: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 5 5"/>',
@@ -166,7 +205,7 @@ function render() {
   if (!S) return;
   applyTheme();
   if (S.theme) store("jz_theme", S.theme);
-  ({ home: renderHome, month: renderMonth, year: renderYear, all: renderAll, set: renderSet, import: renderImport, short: renderShort }[VIEW] || renderHome)();
+  ({ home: renderHome, chart: renderChart, budget: renderBudget, month: renderMonth, year: renderYear, all: renderAll, set: renderSet, import: renderImport, short: renderShort }[VIEW] || renderHome)();
 }
 
 /* ---------- 列表 ---------- */
@@ -244,7 +283,7 @@ function flash(ids) {
 }
 
 /* ---------- 首页：三种主题（设置里切换） ---------- */
-const NAV = [["month", "月报", SVG_N.month], ["year", "年报", SVG_N.year], ["all", "全部", SVG_N.all], ["set", "设置", SVG_N.set]];
+const NAV = [["chart", "图表", SVG_N.chart], ["budget", "预算", SVG_N.budget], ["month", "月报", SVG_N.month], ["year", "年报", SVG_N.year], ["all", "全部", SVG_N.all], ["set", "设置", SVG_N.set]];
 function homeData() {
   const now = localParts(Date.now()), list = S.list || [];
   const out = sum(list), inc = sum(list, "in"), b = S.budget;
@@ -651,6 +690,171 @@ async function renderYear() {
   };
 }
 
+/* ---------- 图表：支出/收入，周 / 月 / 年，折线 + 平均线 + 排行榜 ---------- */
+const mondayOf = ymd => { const t = new Date(ymd + "T00:00:00Z"), dow = t.getUTCDay() || 7; return new Date(t.getTime() - (dow - 1) * DAY).toISOString().slice(0, 10); };
+const addDays = (ymd, n) => new Date(new Date(ymd + "T00:00:00Z").getTime() + n * DAY).toISOString().slice(0, 10);
+const daysIn = ym => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+async function monthList(ym) {
+  V.cache = V.cache || {};
+  if (ym === localParts(Date.now()).ym && S.list) return S.list;
+  if (!V.cache["m" + ym]) V.cache["m" + ym] = (await api(UB + "/month", { ym })).list;
+  return V.cache["m" + ym];
+}
+// 折线图：pts=[{l:标签, a:金额, f:还没到}]，avg 画虚线
+function lineSvg(pts, avg, sel, ticks) {
+  const W = 340, H = 150, L = 8, R = 8, T = 22, B = 24, n = pts.length;
+  const max = Math.max(1, ...pts.map(p => p.a)), x = i => L + (n > 1 ? i * (W - L - R) / (n - 1) : (W - L - R) / 2), y = a => T + (1 - a / max) * (H - T - B);
+  const live = pts.map((p, i) => [p, i]).filter(([p]) => !p.f);
+  const path = live.map(([p, i], k) => `${k ? "L" : "M"}${x(i).toFixed(1)} ${y(p.a).toFixed(1)}`).join("");
+  let h = `<svg class="lc" viewBox="0 0 ${W} ${H}" aria-hidden="true">`;
+  h += `<line x1="${L}" x2="${W - R}" y1="${T}" y2="${T}" class="lc-g"/><line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" class="lc-g"/>`;
+  h += `<text x="${W - R}" y="${T - 7}" text-anchor="end" class="lc-t">${yuan(max)}</text>`;
+  if (avg) h += `<line x1="${L}" x2="${W - R}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}" class="lc-avg"/>`;
+  if (path) h += `<path d="${path}" class="lc-l"/>`;
+  for (const [p, i] of live) h += `<circle cx="${x(i).toFixed(1)}" cy="${y(p.a).toFixed(1)}" r="${sel === i ? 4.6 : n > 12 ? 2.2 : 3.4}" class="lc-p${sel === i ? " on" : ""}"/>`;
+  for (const i of ticks) h += `<text x="${x(i).toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}" class="lc-t">${pts[i].l}</text>`;
+  for (const [p, i] of live) h += `<rect x="${(x(i) - (W - L - R) / Math.max(1, n - 1) / 2).toFixed(1)}" y="0" width="${((W - L - R) / Math.max(1, n - 1)).toFixed(1)}" height="${H}" fill="transparent" data-pt="${i}"/>`;
+  return h + "</svg>";
+}
+function rankHtml(cats, total, kind) {
+  const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+  if (!arr.length) return `<div class="empty" style="padding:24px 0">这段时间没有${kind === "in" ? "收入" : "支出"}</div>`;
+  const max = arr[0][1];
+  return arr.map(([c, a]) => `<div class="rk${V.sel === c ? " on" : ""}" data-c="${esc(c)}">${icHtml(c, 38)}<div class="rkr"><div class="row"><span><b>${esc(c)}</b> <span class="s12">${(a / total * 100).toFixed(1)}%</span></span><span>${yuan(a)}</span></div><div class="rkb"><i style="width:${Math.max(1.5, a / max * 100)}%"></i></div></div></div>`).join("");
+}
+async function renderChart() {
+  const now = localParts(Date.now());
+  V.kind = V.kind || "out"; V.per = V.per || "month";
+  if (!V.at) V.at = { week: mondayOf(now.ymd), month: now.ym, year: now.y };
+  const k = V.kind, per = V.per, at = V.at[per];
+  let pts = [], list = null, total = 0, cats = {}, label = "", nextOk = true, ticks = [];
+  const loading = () => { app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`; $("#bk").onclick = () => go("home"); };
+  try {
+    if (per === "year") {
+      V.cache = V.cache || {};
+      if (!V.cache["y" + at]) { loading(); V.cache["y" + at] = await api(UB + "/year", { y: at }); if (VIEW !== "chart") return; }
+      const d = V.cache["y" + at];
+      pts = d.months.map((m, i) => ({ l: `${i + 1}月`, a: k === "in" ? m.inc : m.out, f: m.ym > now.ym, ym: m.ym }));
+      cats = k === "in" ? d.catsIn : d.cats; total = k === "in" ? d.inc : d.out;
+      label = at === now.y ? "今年" : at === now.y - 1 ? "去年" : `${at} 年`; nextOk = at < now.y; ticks = [0, 2, 5, 8, 11];
+    } else if (per === "month") {
+      if (at !== now.ym && !(V.cache || {})["m" + at]) { loading(); await monthList(at); if (VIEW !== "chart") return; }
+      list = (await monthList(at)).filter(e => e.k === k);
+      const n = daysIn(at);
+      for (let i = 1; i <= n; i++) { const ymd = `${at}-${String(i).padStart(2, "0")}`; pts.push({ l: `${i}日`, a: list.filter(e => e.d === ymd).reduce((s, e) => s + e.a, 0), f: ymd > now.ymd, d: ymd }); }
+      label = ymName(at); nextOk = at < now.ym; ticks = [0, 4, 9, 14, 19, 24, n - 1];
+    } else {
+      const end = addDays(at, 6), yms = [...new Set([at.slice(0, 7), end.slice(0, 7)])];
+      if (yms.some(ym => ym !== now.ym && !(V.cache || {})["m" + ym])) { loading(); for (const ym of yms) await monthList(ym); if (VIEW !== "chart") return; }
+      list = [];
+      for (const ym of yms) list.push(...(await monthList(ym)).filter(e => e.k === k && e.d >= at && e.d <= end));
+      for (let i = 0; i < 7; i++) { const ymd = addDays(at, i); pts.push({ l: "周" + "一二三四五六日"[i], a: list.filter(e => e.d === ymd).reduce((s, e) => s + e.a, 0), f: ymd > now.ymd, d: ymd }); }
+      const thisMon = mondayOf(now.ymd);
+      label = at === thisMon ? "本周" : at === addDays(thisMon, -7) ? "上周" : `${+at.slice(5, 7)}月${+at.slice(8)}日那周`;
+      nextOk = at < thisMon; ticks = [0, 1, 2, 3, 4, 5, 6];
+    }
+  } catch (e) { return fail(e); }
+  if (list) { for (const e of list) cats[e.c] = (cats[e.c] || 0) + e.a; total = list.reduce((s, e) => s + e.a, 0); }
+  const live = pts.filter(p => !p.f), avg = live.length ? Math.round(total / live.length) : 0;
+  const word = k === "in" ? "收入" : "支出", unit = per === "year" ? "每月" : "每天";
+  const sp = Number.isInteger(V.pt) && pts[V.pt] && !pts[V.pt].f ? pts[V.pt] : null;
+  const shown = list && V.sel ? list.filter(e => e.c === V.sel) : null;
+  app.innerHTML = `
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><div class="seg ksw"><button data-k="out" class="${k === "out" ? "on" : ""}">支出</button><button data-k="in" class="${k === "in" ? "on" : ""}">收入</button></div><span style="width:48px"></span></div>
+    <div class="seg per"><button data-p="week" class="${per === "week" ? "on" : ""}">周</button><button data-p="month" class="${per === "month" ? "on" : ""}">月</button><button data-p="year" class="${per === "year" ? "on" : ""}">年</button></div>
+    <div class="card">
+      <div class="row"><button class="circ" id="pv">‹</button><b style="font-size:17px">${label}</b><button class="circ" id="nx"${nextOk ? "" : " disabled"}>›</button></div>
+      <div class="s13" style="margin-top:10px">总${word}：<b style="color:var(--ink);font-size:17px">${yuan(total)}</b></div>
+      <div class="s12">${unit}平均：${yuan(avg)}</div>
+      ${lineSvg(pts, avg, sp ? V.pt : -1, ticks)}
+      <div class="s12" style="min-height:18px">${sp ? `${per === "year" ? sp.l : dayName(sp.d)}：${word} ¥${yuan(sp.a)}${per === "year" ? ` · <button class="link" id="gom" style="font-size:12px;padding:0">看这个月 ›</button>` : ""}` : "点图上的某一天看金额，虚线是平均值"}</div>
+    </div>
+    <h2>${word}排行榜</h2>
+    <div class="card rank">${rankHtml(cats, total, k)}</div>
+    ${shown ? `<h2>${esc(V.sel)}<small>¥${yuan(sum(shown, k))}</small></h2>${listHtml(shown, 0, true)}` : ""}
+    <button class="btn out" id="bk2">返回首页</button>`;
+  const re = (o = {}) => { Object.assign(V, o); scrollTo(0, 0); renderChart(); };
+  $("#bk").onclick = $("#bk2").onclick = () => go("home");
+  app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => re({ kind: b.dataset.k, sel: "", pt: null }));
+  app.querySelectorAll("[data-p]").forEach(b => b.onclick = () => re({ per: b.dataset.p, sel: "", pt: null }));
+  const step = n => { const a = V.at; if (per === "year") a.year += n; else if (per === "month") a.month = shiftYM(a.month, n); else a.week = addDays(a.week, 7 * n); re({ sel: "", pt: null }); };
+  $("#pv").onclick = () => step(-1);
+  $("#nx").onclick = () => step(1);
+  app.querySelectorAll("[data-pt]").forEach(r => r.onclick = () => { V.pt = +r.dataset.pt; renderChart(); });
+  const gm = $("#gom"); if (gm) gm.onclick = () => { V.at.month = sp.ym; re({ per: "month", sel: "", pt: null }); };
+  app.querySelectorAll(".rk[data-c]").forEach(r => r.onclick = () => {
+    const c = r.dataset.c;
+    if (per === "year") return go("all", { f: { q: "", y: String(at), c, k } });
+    V.sel = V.sel === c ? "" : c; renderChart();
+    if (V.sel) setTimeout(() => { const h = [...app.querySelectorAll("h2")].pop(); if (h) h.scrollIntoView({ behavior: "smooth", block: "start" }); }, 30);
+  });
+  if (shown) bindList(shown, () => { V.cache = {}; userLoad(true).then(() => VIEW === "chart" && renderChart()); });
+}
+
+/* ---------- 预算：月总预算圆环 + 分类预算 ---------- */
+function ringSvg(frac, over, size = 110, sw = 11) {
+  const r = (size - sw) / 2, c = size / 2, C = 2 * Math.PI * r, L = over ? 0 : Math.max(0, Math.min(1, frac)) * C;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--bg)" stroke-width="${sw}"/>${L ? `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--acc)" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${L} ${C}" transform="rotate(-90 ${c} ${c})"/>` : ""}</svg>`;
+}
+async function renderBudget() {
+  const now = localParts(Date.now()), ym = V.ym || now.ym;
+  let list;
+  if (ym !== now.ym && !(V.cache || {})["m" + ym]) { app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`; $("#bk").onclick = () => go("home"); }
+  try { list = await monthList(ym); } catch (e) { return fail(e); }
+  if (VIEW !== "budget") return;
+  const b = S.budget || 0, cb = S.cb || {}, out = sum(list), cats = sumCats(list), m = +ym.slice(5);
+  const left = b - out, over = b && out > b;
+  const daysLeft = ym === now.ym ? daysIn(ym) - now.d + 1 : 0;
+  const rows = Object.entries(cb).filter(([c]) => catsOf("out").includes(c)).sort((x, y) => y[1] - x[1]);
+  const cbSum = rows.reduce((s, [, a]) => s + a, 0);
+  app.innerHTML = `
+    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${ymName(ym)}预算</h1><button class="circ" id="nx"${ym >= now.ym ? " disabled" : ""}>›</button></div>
+    <div class="card">
+      <div class="row"><b>${m}月总预算</b><button class="link" id="ed">编辑</button></div>
+      <div class="bgt">
+        <div class="bgr">${ringSvg(b ? left / b : 0, over)}<div class="bgc">${!b ? '<span class="s13">没设预算</span>' : over ? '<b style="color:var(--bad)">已超支</b>' : `<small>剩余</small><b>${Math.round(left / b * 100)}%</b>`}</div></div>
+        <div class="bgk">
+          <div class="row bgl"><span>剩余预算：</span><b style="${over ? "color:var(--bad)" : ""}">${b ? (left < 0 ? "-" : "") + yuan(Math.abs(left)) : "—"}</b></div>
+          <div class="row s13"><span>本月预算：</span><span>${b ? yuan(b) : "没设"}</span></div>
+          <div class="row s13"><span>本月支出：</span><span>${yuan(out)}</span></div>
+          ${daysLeft && b && !over ? `<div class="s12" style="margin-top:4px">还剩 ${daysLeft} 天，每天能花 ¥${yuan(Math.floor(left / daysLeft))}</div>` : ""}
+        </div>
+      </div>
+    </div>
+    <h2>分类预算${rows.length ? `<small>共 ¥${yuan(cbSum)}${b && cbSum > b ? " · 超过总预算了" : ""}</small>` : ""}</h2>
+    ${rows.length ? `<div class="card rank">${rows.map(([c, a]) => { const sp = cats[c] || 0, ov = sp > a; return `<div class="rk" data-cb="${esc(c)}">${icHtml(c, 38)}<div class="rkr"><div class="row"><b>${esc(c)}</b><span class="${ov ? "bad" : ""}">${ov ? "超支 " + yuan(sp - a) : "剩余 " + yuan(a - sp)}</span></div><div class="rkb${ov ? " over" : ""}"><i style="width:${Math.min(100, Math.max(1.5, sp / a * 100))}%"></i></div><div class="row s12" style="margin-top:4px"><span>预算 ${yuan(a)}</span><span>已花 ${yuan(sp)}</span></div></div></div>`; }).join("")}</div>`
+      : `<div class="empty">${svgOf('<path d="M7 3h9a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V5a2 2 0 0 1 2-2z"/><path d="M9 8h6M9 12h4"/>', "var(--faint)", 46, 1.4)}<br>还没设分类预算<br><span class="s13">比如给「餐饮」「零食」各定个数，超了会标红</span></div>`}
+    <button class="btn acc" id="addcb">＋ 添加分类预算</button>
+    <button class="btn out" id="bk2">返回首页</button>`;
+  $("#bk2").onclick = () => go("home");
+  $("#pv").onclick = () => { V.ym = shiftYM(ym, -1); renderBudget(); };
+  $("#nx").onclick = () => { V.ym = shiftYM(ym, 1); renderBudget(); };
+  const save = async (data, msg) => { try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg); renderBudget(); } catch (e) { fail(e); } };
+  $("#ed").onclick = () => sheet("每月总预算", `<input class="field" id="bv" inputmode="decimal" placeholder="比如 3000，空着就是不设" value="${b ? b / 100 : ""}"><button class="btn pri" id="ok">保存</button><div class="help" style="margin-top:8px">每个月都按这个数算，首页也会显示还剩多少。</div>`, (mm, close) => {
+    mm.querySelector("#ok").onclick = () => { close(); save({ budget: Math.round((parseFloat(mm.querySelector("#bv").value) || 0) * 100) }, "总预算已保存"); };
+    setTimeout(() => mm.querySelector("#bv").focus(), 50);
+  });
+  const catSheet = c0 => {
+    let pick = c0 || "";
+    const choices = catsOf("out").filter(c => c === c0 || !cb[c]);
+    sheet(c0 ? `「${esc(c0)}」的预算` : "添加分类预算", `
+      ${c0 ? "" : `<div class="lbl">选一个分类</div><div class="catgrid pickg">${choices.map(c => `<button data-pc="${esc(c)}">${icHtml(c, 40)}${esc(c)}</button>`).join("")}</div>`}
+      <div class="lbl">每月预算（元）</div><input class="field" id="cv" inputmode="decimal" placeholder="比如 800" value="${c0 && cb[c0] ? cb[c0] / 100 : ""}">
+      <button class="btn pri" id="ok">保存</button>${c0 ? '<button class="btn del" id="rm">不设这个分类的预算了</button>' : ""}`, (mm, close) => {
+      mm.querySelectorAll("[data-pc]").forEach(x => x.onclick = () => { pick = x.dataset.pc; mm.querySelectorAll("[data-pc]").forEach(y => y.classList.toggle("on", y === x)); mm.querySelector("#cv").focus(); });
+      mm.querySelector("#ok").onclick = () => {
+        const a = Math.round((parseFloat(mm.querySelector("#cv").value) || 0) * 100);
+        if (!pick) return toast("先选一个分类", true);
+        if (!a) return toast("填一下金额", true);
+        close(); save({ cb: { [pick]: a } }, `「${pick}」预算已保存`);
+      };
+      const rm = mm.querySelector("#rm"); if (rm) rm.onclick = () => { close(); save({ cb: { [c0]: 0 } }, "已去掉"); };
+    });
+  };
+  $("#addcb").onclick = () => catSheet("");
+  app.querySelectorAll("[data-cb]").forEach(r => r.onclick = () => catSheet(r.dataset.cb));
+}
+
 /* ---------- 全部：搜索、筛选、导出 ---------- */
 async function renderAll() {
   V.f = V.f || { q: "", y: "", c: "", k: "" };
@@ -711,7 +915,7 @@ function renderSet() {
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
     <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
-      <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["吃喝"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
+      <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["餐饮"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
     <div class="card"><b>账单怎么排</b>
       <div class="seg" style="margin-top:10px;background:var(--bg)"><button data-sort="at" class="${(S.sort || "at") === "at" ? "on" : ""}">新记的在最上面</button><button data-sort="time" class="${S.sort === "time" ? "on" : ""}">按日期时间分天</button></div>
       <div class="s12" style="margin-top:8px">${(S.sort || "at") === "at" ? "刚记的不管是几点花的，都排第一个，补记早上的也看得到" : "按花钱的日期和时间排，每天一组，显示当天花了多少"}</div></div>
@@ -719,7 +923,7 @@ function renderSet() {
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
       <div style="margin-top:16px"><b>收入分类</b></div><div style="margin-top:10px">${grid(ins, "in")}</div></div>
-    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过一笔的分类，就记下来，以后同样的名字自动这样分。名字里要是还写了更具体的字，按更具体的分：比如「美团 → 买菜」，记「美团外卖」还是算吃喝。不对就删掉。</div>
+    <div class="card"><b>记住的改法</b><div class="s12" style="margin:2px 0 8px">你改过一笔的分类，就记下来，以后同样的名字自动这样分。名字里要是还写了更具体的字，按更具体的分：比如「美团 → 买菜」，记「美团外卖」还是算餐饮。不对就删掉。</div>
       ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
     <div class="card" style="padding:4px 18px">
       <div class="it" id="gimp"><div class="ic" style="background:#FFF1E6;color:#C25E14">⇩</div><div class="tx"><div class="nm">导入账单</div><div class="sb">支付宝、微信导出的账单，或别的记账软件的表格</div></div><span class="s13">›</span></div>
@@ -776,7 +980,7 @@ const SRC = [
 const HOWTO = {
   ali: `<ol class="steps"><li>打开支付宝 → <b>我的</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>开具交易流水证明</b> → <b>用于个人对账</b></li><li>选时间范围，填邮箱，申请</li><li>邮件里的压缩包解压（密码在支付宝通知里），里面的 <b>.csv</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
   wx: `<ol class="steps"><li>打开微信 → <b>我</b> → <b>服务</b> → <b>钱包</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>下载账单</b> → <b>用于个人对账</b></li><li>选时间，发到邮箱</li><li>邮件里的压缩包解压（密码在微信支付公众号里），里面的 <b>.xlsx</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
-  other: `<div class="help" style="margin:8px 0">鲨鱼记账、随手记、钱迹等记账软件导出的 CSV 或 Excel（.xlsx）都行，只要表头里有「日期/时间」和「金额」。它们原来的类别（餐饮、服饰、通讯…）会自动对到这里的分类。本记账本「全部 → 导出」的表格也能导回来。<br>老的 .xls 格式要先用 Excel 或 Numbers 另存成 .xlsx。</div>`,
+  other: `<div class="help" style="margin:8px 0">鲨鱼记账、随手记、钱迹等记账软件导出的 CSV 或 Excel（.xlsx）都行，只要表头里有「日期/时间」和「金额」。记账本的分类和鲨鱼记账一样，原来的类别（买菜、餐饮、亲友…）按名字直接对上；这里没有的分类（比如你在鲨鱼里自己加的）会自动新建。本记账本「全部 → 导出」的表格也能导回来。<br>老的 .xls 格式要先用 Excel 或 Numbers 另存成 .xlsx。</div>`,
 };
 function renderImport() {
   V.src = V.src || "ali";
@@ -798,6 +1002,7 @@ function renderImport() {
         ${r.skip.bad ? `<div class="row"><span>失败 / 关闭的交易</span><span>跳过 ${r.skip.bad}</span></div>` : ""}
         <div class="row"><span>支出 / 收入</span><span>¥${yuan(r.out)} / ¥${yuan(r.inc)}</span></div>
       </div>
+      ${r.newCats && r.newCats.length ? `<div class="note">这些分类记账本里还没有，${r.dry ? "导入时会" : "已经"}新建：${r.newCats.map(c => esc(c.n) + (c.k === "in" ? "（收入）" : "")).join("、")}</div>` : ""}
       ${r.unknown ? `<div class="note">有 ${r.unknown} 个商家分不出类，导入时交给 AI 分；还分不出的放「其它」，标黄让你确认</div>` : ""}
       ${r.dry ? `${r.sample.length ? `<div class="lbl">前几笔看一下</div><div class="list">${r.sample.map(e => `<div class="it">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}</div><div class="sb">${esc(e.c)} · ${e.d} ${e.t}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`).join("")}</div>` : ""}
         ${r.fresh ? `<button class="btn pri" id="doit">导入这 ${r.fresh} 笔</button>` : '<div class="note ok-note">没有新的账要导入</div>'}`
@@ -924,6 +1129,8 @@ function billRows(table) {
     st: col(/交易状态/, /当前状态/, /状态/),
   };
   const isWx = H.includes("交易类型") && H.some(h => /当前状态/.test(h));
+  const isAli = H.includes("交易分类") && H.includes("交易对方");
+  const ownCat = !isWx && !isAli && C.cat >= 0;   // 记账软件（鲨鱼记账等）自己的分类：原样用，没有的新建
   const rows = [], refunds = [];
   for (const r of table.slice(hi + 1)) {
     const g = i => (i >= 0 ? String(r[i] ?? "").trim() : "");
@@ -937,7 +1144,7 @@ function billRows(table) {
     const cat0 = g(C.cat);
     // 没有「商家/对方」这一列（鲨鱼记账等）：名字用备注，备注也没有就用它原来的类别
     const row = { d: tt.d, t: tt.t || "12:00", a, k: k || "out", n: name && name !== "/" ? name : memo && memo !== "/" ? memo : cat0 || "未命名", m: memo && memo !== "/" && memo !== name && (name && name !== "/") ? memo : "", ty };
-    if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); }
+    if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); if (ownCat) row.nc = 1; }
     if (/关闭|失败|撤销/.test(st)) { row.bad = 1; rows.push({ ...row, a: NaN }); continue; }
     // 退款：先收着，等会儿从原来那笔里扣
     if (/退款/.test(st + ty + (k === "in" ? memo : "")) && (k === "in" || /^(不计收支|\/)?$/.test(io)) && !/已全额退款|已退款/.test(st)) { refunds.push(row); continue; }
@@ -994,7 +1201,7 @@ async function renderShort() {
     </ol>
     <div class="help">付完钱停在「支付成功」页面，轻点手机背面两下，就记好了。同一张图发两次不会重复记。<br>有 <b>ocr</b> 时先用文字拆，几秒就好；文字里认不出才用 image 看图（慢一些）。只想最快可以不加 image，旧的只发 image 的也照样能用。<br>想从相册里选截图或小票：在这个快捷指令的设置里打开「<b>在共享表单中显示</b>」，把第一步「截屏」换成「快捷指令输入」，以后在相册里点分享 → 截图记账。</div>
     <h2>③ 问花了多少</h2>
-    <ol class="steps"><li>新建「<b>花了多少</b>」，和 ① 一样，但不要「听写文本」，say 直接填「<b>这个月花了多少</b>」</li><li>想问某一类：填「这个月吃喝花了多少」</li></ol>
+    <ol class="steps"><li>新建「<b>花了多少</b>」，和 ① 一样，但不要「听写文本」，say 直接填「<b>这个月花了多少</b>」</li><li>想问某一类：填「这个月餐饮花了多少」</li></ol>
     <div class="help">问花了多少只要听答案，最后用「朗读文本」或「显示结果」，不用打开记账本。</div>
     <h2>④ 每周自动备份到手机</h2>
     <ol class="steps">
