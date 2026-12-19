@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.1";
+const VERSION = "3.2";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -83,7 +83,7 @@ async function route(req, env, ctx) {
     if (sm) {
       const r = await shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
       // 记下快捷指令这次回了什么，打开记账本时在页面上再弹一次（快捷指令的通知可能没弹出来，或者被跳转盖住了）
-      if (r.status !== 401) {
+      if (r.status !== 401 && !r.headers.get("x-jz-quiet")) {
         try { const t = await r.clone().text(); await env.DB.put("last:" + sm[1], JSON.stringify({ msg: t.slice(0, 300), at: Date.now(), ok: r.status < 400 }), { expirationTtl: 600 }); } catch {}
       }
       return r;
@@ -816,6 +816,16 @@ async function shortcutApi(req, env, code, url) {
   if (!u || !u.sk || !safeEq(key, u.sk)) return text("❌ 快捷指令的地址或密钥不对，到记账本的「快捷指令」里重新复制", 401);
   const cfg = await getCfg(env), set = await getSet(env, u.id), now = localParts(Date.now());
   const monthOut = async () => sumList(await getMonth(env, u.id, now.ym)).out;
+  // 备份：快捷指令带 backup=1，回整本账的表格（和「全部 → 导出」一样，能再导回来）
+  if (b.backup || url.searchParams.get("backup")) {
+    const mi = await getJ(env, "mi:" + u.id, {}), all = [];
+    for (const ym of Object.keys(mi).sort().reverse()) all.push(...await getMonth(env, u.id, ym));
+    const q = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+    const rows = [["日期", "时间", "收支", "分类", "名称", "金额", "备注"]].concat(all.map(e => [e.d, e.t || "", e.k === "in" ? "收入" : "支出", e.c, e.n, (e.a / 100).toFixed(2), e.m || ""]));
+    const csv = "\uFEFF" + rows.map(r => r.map(x => q(String(x))).join(",")).join("\r\n");
+    const name = `记账本备份_${now.ymd}.csv`;
+    return new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, "cache-control": "no-store", "x-jz-quiet": "1" } });
+  }
   // 截图
   let img = String(b.image || ""), mime = String(b.mime || "image/jpeg");
   // 快捷指令里「从图像中提取文本」认出来的字，键 ocr（也认 text）

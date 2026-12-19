@@ -996,6 +996,13 @@ async function renderShort() {
     <h2>③ 问花了多少</h2>
     <ol class="steps"><li>新建「<b>花了多少</b>」，和 ① 一样，但不要「听写文本」，say 直接填「<b>这个月花了多少</b>」</li><li>想问某一类：填「这个月吃喝花了多少」</li></ol>
     <div class="help">问花了多少只要听答案，最后用「朗读文本」或「显示结果」，不用打开记账本。</div>
+    <h2>④ 每周自动备份到手机</h2>
+    <ol class="steps">
+      <li>「快捷指令」App 底部 <b>自动化</b> → 右上角 <b>＋</b> → <b>特定时间</b>，比如每周日 22:00，选「<b>立即运行</b>」</li>
+      <li>添加「<b>获取 URL 内容</b>」：URL 同上，方法 <b>POST</b>，请求体选 <b>表单</b>；加「文本」字段 <b>key</b> = 密钥；再加「文本」字段 <b>backup</b>，值填 <b>1</b></li>
+      <li>添加「<b>存储文件</b>」，文件选「URL 的内容」；关掉「询问存储位置」，位置选 <b>iCloud 云盘</b>，子路径填 <b>记账本备份/</b> 再插入变量「<b>当前日期</b>」，后面写 <b>.csv</b></li>
+    </ol>
+    <div class="help">到点手机自己把整本账存一份到「文件」App 的 iCloud 云盘 → 记账本备份，一周一个文件。这个表格 Excel、Numbers 能打开，也能在「导入账单 → 其它」里导回来（导回来会自动跳过已有的）。</div>
     <button class="btn out" id="rs">换一个新密钥（旧的快捷指令会失效）</button>`;
   $("#bk").onclick = () => go("set");
   $("#cu").onclick = () => copy(url, "地址");
