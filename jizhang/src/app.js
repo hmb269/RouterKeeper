@@ -149,11 +149,10 @@ const ymName = ym => { const [y, m] = ym.split("-").map(Number); return y === lo
 const shiftYM = (ym, n) => { let [y, m] = ym.split("-").map(Number); m += n; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return `${y}-${String(m).padStart(2, "0")}`; };
 function dayName(d) {
   const t = localParts(Date.now()), y = localParts(Date.now() - DAY);
-  const w = "周" + WK[new Date(d + "T00:00:00Z").getUTCDay()];
-  if (d === t.ymd) return "今天 · " + w;
-  if (d === y.ymd) return "昨天 · " + w;
+  const w = "星期" + WK[new Date(d + "T00:00:00Z").getUTCDay()];
   const [yy, m, dd] = d.split("-").map(Number);
-  return (yy === t.y ? "" : yy + "年") + `${m}月${dd}日 · ${w}`;
+  const tag = d === t.ymd ? "今天 " : d === y.ymd ? "昨天 " : "";
+  return tag + (yy === t.y ? "" : yy + "年") + `${String(m).padStart(2, "0")}月${String(dd).padStart(2, "0")}日 ${w}`;
 }
 function sheet(title, body, mount) {
   const m = document.createElement("div");
@@ -218,17 +217,18 @@ function rowHtml(e, when) {
 }
 function listHtml(list, max, byTime) {
   if (!list.length) return "";
-  if (!byTime && (S?.sort || "at") === "at") {
+  if (!byTime && (S?.sort || "time") === "at") {
     const arr = list.slice().sort((a, b) => (b.at || 0) - (a.at || 0) || (b.d + b.t).localeCompare(a.d + a.t));
     const shown = max ? arr.slice(0, max) : arr;
     return `<div class="dayh"><span>新记的在最上面</span><span>向左滑可以删除</span></div><div class="list">` + shown.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("") + "</div>";
   }
   let h = "", last = "";
   const shown = max ? list.slice(0, max) : list;
-  const daySum = {};
-  for (const e of list) if (e.k === "out") daySum[e.d] = (daySum[e.d] || 0) + e.a;
+  const daySum = {}, dayIn = {};
+  for (const e of list) { const o = e.k === "out" ? daySum : dayIn; o[e.d] = (o[e.d] || 0) + e.a; }
+  const tot = d => [dayIn[d] ? "收入：" + yuan(dayIn[d]) : "", daySum[d] ? "支出：" + yuan(daySum[d]) : ""].filter(Boolean).join("　");
   for (const e of shown) {
-    if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${daySum[e.d] ? "支出 ¥" + yuan(daySum[e.d]) : ""}</span></div><div class="list">`; last = e.d; }
+    if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${tot(e.d)}</span></div><div class="list">`; last = e.d; }
     h += rowHtml(e, e.t);
   }
   return h + "</div>";
@@ -607,6 +607,37 @@ async function sendVoice(blob) {
   if (ok) addSay(true);
 }
 
+/* ---------- 滚轮选年月 ---------- */
+// 两列滚轮（年、月），像手机上的日期滚轮；不能选到以后的月份
+function wheelCol(items, idx) {
+  return `<div class="whc"><div class="whs">${items.map((t, i) => `<div class="whi" data-i="${i}">${t}</div>`).join("")}</div></div>`;
+}
+function pickYM(ym, done) {
+  const now = localParts(Date.now()), keys = Object.keys(S.months || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
+  const y0 = Math.min(keys.length ? +keys[0].slice(0, 4) : now.y, now.y - 5, +ym.slice(0, 4));
+  const years = []; for (let y = y0; y <= now.y; y++) years.push(y);
+  const months = Array.from({ length: 12 }, (_, i) => i + 1);
+  let sy = +ym.slice(0, 4), sm = +ym.slice(5, 7);
+  sheet("选择月份", `<div class="wheel">${wheelCol(years.map(y => y + "年"))}${wheelCol(months.map(m => m + "月"))}<div class="whband"></div></div>
+    <button class="btn pri" id="ok">确定</button>`, (m, close) => {
+    const [cy, cm] = m.querySelectorAll(".whs"), H = 44;
+    const mark = () => {
+      cy.querySelectorAll(".whi").forEach((x, i) => x.classList.toggle("on", years[i] === sy));
+      cm.querySelectorAll(".whi").forEach((x, i) => { x.classList.toggle("on", months[i] === sm); x.classList.toggle("off", sy === now.y && months[i] > now.m); });
+    };
+    const to = (el, i, smooth) => el.scrollTo({ top: i * H, behavior: smooth ? "smooth" : "auto" });
+    const watch = (el, onPick) => {
+      let t = 0;
+      el.addEventListener("scroll", () => { clearTimeout(t); t = setTimeout(() => onPick(Math.round(el.scrollTop / H)), 90); });
+      el.querySelectorAll(".whi").forEach(x => x.onclick = () => to(el, +x.dataset.i, true));
+    };
+    watch(cy, i => { i = Math.max(0, Math.min(years.length - 1, i)); sy = years[i]; if (sy === now.y && sm > now.m) { sm = now.m; to(cm, sm - 1, true); } mark(); });
+    watch(cm, i => { i = Math.max(0, Math.min(11, i)); sm = months[i]; if (sy === now.y && sm > now.m) { sm = now.m; to(cm, sm - 1, true); } mark(); });
+    requestAnimationFrame(() => { to(cy, years.indexOf(sy)); to(cm, sm - 1); mark(); });
+    m.querySelector("#ok").onclick = () => { close(); done(`${sy}-${String(sm).padStart(2, "0")}`); };
+  });
+}
+
 /* ---------- 月报 ---------- */
 function catBars(cats, total, sel) {
   const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
@@ -627,7 +658,7 @@ async function renderMonth() {
   const shown = V.cat ? list.filter(e => e.c === V.cat) : list;
   const diff = out - d.prevOut;
   app.innerHTML = `
-    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${ymName(ym)}</h1><button class="circ" id="nx"${ym >= cur ? " disabled" : ""}>›</button></div>
+    <div class="hdr"><button class="circ" id="pv">‹</button><h1><button class="ympk" id="ymp">${ymName(ym)} <span>▾</span></button></h1><span class="circ" style="visibility:hidden"></span></div>
     <div class="card">
       <div class="s13">支出</div><div class="big">¥${yuan(out)}</div>
       <div class="row s13" style="margin-top:6px"><span>${d.prevOut ? `比上个月${diff >= 0 ? "多" : "少"} ¥${yuan(Math.abs(diff))}` : "上个月没记账"}</span><span>${list.length} 笔${inc ? ` · 收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
@@ -638,8 +669,8 @@ async function renderMonth() {
     <h2>${V.cat ? esc(V.cat) + " 的账" : "这个月的账"}<small>${V.cat ? "¥" + yuan(sum(shown)) : ""}</small></h2>
     ${listHtml(shown) || '<div class="empty">没有</div>'}
     <button class="btn out" id="bk2">返回首页</button>`;
-  $("#pv").onclick = () => go("month", { ym: shiftYM(ym, -1) });
-  $("#nx").onclick = () => go("month", { ym: shiftYM(ym, 1) });
+  $("#pv").onclick = () => go("home");
+  $("#ymp").onclick = () => pickYM(ym, v => { if (v !== ym) go("month", { ym: v }); });
   $("#bk2").onclick = () => go("home");
   app.querySelectorAll(".cbar").forEach(x => x.onclick = () => { V.cat = V.cat === x.dataset.c ? "" : x.dataset.c; renderMonth(); });
   bindList(list, () => { V.data = null; renderMonth(); });
@@ -917,8 +948,8 @@ function renderSet() {
     <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
       <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["餐饮"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
     <div class="card"><b>账单怎么排</b>
-      <div class="seg" style="margin-top:10px;background:var(--bg)"><button data-sort="at" class="${(S.sort || "at") === "at" ? "on" : ""}">新记的在最上面</button><button data-sort="time" class="${S.sort === "time" ? "on" : ""}">按日期时间分天</button></div>
-      <div class="s12" style="margin-top:8px">${(S.sort || "at") === "at" ? "刚记的不管是几点花的，都排第一个，补记早上的也看得到" : "按花钱的日期和时间排，每天一组，显示当天花了多少"}</div></div>
+      <div class="seg" style="margin-top:10px;background:var(--bg)"><button data-sort="at" class="${(S.sort || "time") === "at" ? "on" : ""}">新记的在最上面</button><button data-sort="time" class="${(S.sort || "time") === "time" ? "on" : ""}">按日期分天</button></div>
+      <div class="s12" style="margin-top:8px">${(S.sort || "time") === "at" ? "刚记的不管是几点花的，都排第一个，补记早上的也看得到" : "和鲨鱼记账一样，按花钱的日期排，每天一组，写着几月几日星期几和当天花了多少"}</div></div>
     <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
@@ -936,7 +967,7 @@ function renderSet() {
   const saveSet = async (data, msg) => {
     try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg || "已保存"); renderSet(); } catch (e) { fail(e); }
   };
-  app.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { if (b.dataset.sort !== (S.sort || "at")) saveSet({ sort: b.dataset.sort }, "排序已改"); });
+  app.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { if (b.dataset.sort !== (S.sort || "time")) saveSet({ sort: b.dataset.sort }, "排序已改"); });
   app.querySelectorAll("[data-th]").forEach(b => b.onclick = async () => {
     const t = b.dataset.th; if (t === theme()) return;
     S.theme = t; store("jz_theme", t); applyTheme(t); renderSet(); toast("换好了，回首页看看");
