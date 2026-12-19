@@ -198,8 +198,8 @@ function userLogin() {
   $("#go").onclick = go;
   $("#pw").onkeydown = e => { if (e.key === "Enter") go(); };
 }
-const busy = () => BUSY || REC || document.querySelector(".mask") || document.activeElement?.id === "say" || ["set", "import", "short"].includes(VIEW);
-function go(view, opts = {}) { VIEW = view; V = opts; scrollTo(0, 0); render(); }
+const busy = () => BUSY || REC || SEL || document.querySelector(".mask") || document.activeElement?.id === "say" || ["set", "import", "short"].includes(VIEW);
+function go(view, opts = {}) { endSel(); VIEW = view; V = opts; scrollTo(0, 0); render(); }
 function render() {
   if (!S) return;
   applyTheme();
@@ -213,10 +213,13 @@ const shortDay = d => { const t = localParts(Date.now()), y = localParts(Date.no
 const srcTag = e => e.s === "shot" ? " · 截图" : e.s === "import" ? " · 导入" : e.s === "siri" ? " · Siri" : "";
 // 一行账：向左滑露出「删除」，点开可以改
 function rowHtml(e, when) {
-  return `<div class="rw"><button class="rdel" data-del="${e.id}">删除</button><div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${when}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div></div>`;
+  return `<div class="rw"><button class="rdel" data-del="${e.id}">删除</button><div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}"><span class="ck"></span>${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${when}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div></div>`;
 }
 function listHtml(list, max, byTime) {
   if (!list.length) return "";
+  return `<div class="lsel"><button class="link" data-selmode>多选</button></div>` + listBody(list, max, byTime);
+}
+function listBody(list, max, byTime) {
   if (!byTime && (S?.sort || "time") === "at") {
     const arr = list.slice().sort((a, b) => (b.at || 0) - (a.at || 0) || (b.d + b.t).localeCompare(a.d + a.t));
     const shown = max ? arr.slice(0, max) : arr;
@@ -233,13 +236,56 @@ function listHtml(list, max, byTime) {
   }
   return h + "</div>";
 }
+/* 多选：点「多选」后每行前面出现圆圈，点一行勾上/取消，底部一条：全选、删除、完成 */
+let SEL = null;
+function endSel() {
+  SEL = null;
+  document.body.classList.remove("selecting");
+  document.querySelector(".selbar")?.remove();
+  app.querySelectorAll(".it.on").forEach(x => x.classList.remove("on"));
+}
+function startSel(list, after) {
+  endSel();
+  SEL = new Set();
+  app.querySelectorAll(".rw.open").forEach(o => o.classList.remove("open"));
+  document.body.classList.add("selecting");
+  const bar = document.createElement("div");
+  bar.className = "selbar";
+  document.body.appendChild(bar);
+  const rows = () => [...app.querySelectorAll(".it[data-id]")];
+  const draw = () => {
+    const all = rows(), picked = list.filter(e => SEL.has(e.id));
+    const allOn = all.length && all.every(x => SEL.has(x.dataset.id));
+    all.forEach(x => x.classList.toggle("on", SEL.has(x.dataset.id)));
+    bar.innerHTML = `<button class="link" id="sa">${allOn ? "取消全选" : "全选"}</button>
+      <span class="s13">已选 <b>${picked.length}</b> 笔${picked.length ? ` · ¥${yuan(picked.reduce((a, e) => a + e.a, 0))}` : ""}</span>
+      <button class="btn sdel" id="sd"${picked.length ? "" : " disabled"}>删除</button><button class="link" id="sx">完成</button>`;
+    bar.querySelector("#sx").onclick = endSel;
+    bar.querySelector("#sa").onclick = () => { if (allOn) SEL.clear(); else all.forEach(x => SEL.add(x.dataset.id)); draw(); };
+    bar.querySelector("#sd").onclick = async () => {
+      if (!picked.length || !confirm(`删除选中的 ${picked.length} 笔？删了就找不回来了。`)) return;
+      const byYM = {};
+      for (const e of picked) (byYM[e.d.slice(0, 7)] = byYM[e.d.slice(0, 7)] || []).push(e.id);
+      bar.querySelector("#sd").disabled = true;
+      try {
+        for (const [ym, ids] of Object.entries(byYM)) { const j = await api(UB + "/del", { ids, ym }); S.list = j.list; }
+        endSel();
+        toast(`已删除 ${picked.length} 笔`);
+        after ? after() : render();
+      } catch (er) { fail(er); draw(); }
+    };
+  };
+  SEL.draw = draw;
+  draw();
+}
 function bindList(list, after) {
+  app.querySelectorAll("[data-selmode]").forEach(b => b.onclick = () => startSel(list, after));
   const closeAll = except => app.querySelectorAll(".rw.open").forEach(o => o !== except && o.classList.remove("open"));
   app.querySelectorAll(".rw").forEach(rw => {
     const el = rw.querySelector(".it[data-id]");
     if (!el) return;
     let sx = null, sy = 0, base = 0, dx = 0, moved = false, skip = false;
-    el.addEventListener("pointerdown", e => { sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -84 : 0; });
+    el.addEventListener("pointerdown", e => { if (SEL) return; sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -84 : 0; });
     el.addEventListener("pointermove", e => {
       if (sx === null) return;
       dx = e.clientX - sx;
@@ -258,6 +304,7 @@ function bindList(list, after) {
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
     el.addEventListener("click", () => {
+      if (SEL) { const id = el.dataset.id; SEL.has(id) ? SEL.delete(id) : SEL.add(id); return SEL.draw(); }
       if (skip) { skip = false; return; }
       if (rw.classList.contains("open")) return rw.classList.remove("open");
       if (app.querySelector(".rw.open")) return closeAll();
