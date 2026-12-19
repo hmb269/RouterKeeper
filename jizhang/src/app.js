@@ -92,8 +92,6 @@ const svgOf = (path, color, size = 22, sw = 1.9) => `<svg width="${size}" height
 function icHtml(c, size = 40) {
   const [bg, fg] = colOf(c), t = lay(), r = t === "a" ? Math.round(size / 3.1) : size / 2, isz = Math.round(size * 0.52);
   const box = (b, inner) => `<div class="ic" style="width:${size}px;height:${size}px;border-radius:${r}px;background:${b};color:${fg}">${inner}</div>`;
-  // 花呗：自己画的蓝底白字「花」，所有主题都用这个（不是支付宝的官方标志）
-  if (c === "花呗") return `<div class="ic ichb" style="width:${size}px;height:${size}px;border-radius:${r}px;font-size:${Math.round(size * 0.5)}px">花</div>`;
   if (t === "b") return box("var(--acc2)", CEMOJI[c] ? `<span style="font-size:${Math.round(size * 0.5)}px;line-height:1">${CEMOJI[c]}</span>` : esc(String(c).slice(0, 1)));
   if (t === "c") return CICON[c] ? box(fg, svgOf(CICON[c], "#fff", isz, 2)) : box(fg, `<span style="color:#fff">${esc(String(c).slice(0, 1))}</span>`);
   return CICON[c] ? box(bg, svgOf(CICON[c], fg, isz)) : box(bg, esc(String(c).slice(0, 1)));
