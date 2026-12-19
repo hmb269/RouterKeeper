@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.9";
+const VERSION = "4.0";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -783,7 +783,7 @@ async function userApi(act, b, env, u, url) {
         for (const [k, v] of Object.entries(b.rules).slice(0, 300)) { const kk = String(k).trim().slice(0, 20); if (kk && typeof v === "string") r[kk] = v.slice(0, 8); }
         set.rules = r;
       }
-      if (["a", "b", "c"].includes(b.theme)) set.theme = b.theme;
+      if (/^[a-h]$/.test(b.theme || "")) set.theme = b.theme;
       if (["at", "time"].includes(b.sort)) set.sort = b.sort;
       if ("budget" in b) set.budget = Math.max(0, Math.min(MAX_AMT, Math.round(Number(b.budget) || 0)));
       // 分类预算：{ 分类名: 分 }，填 0 就是不设

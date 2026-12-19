@@ -71,18 +71,26 @@ const CICON = {
   薅羊毛: '<path d="M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4z"/><path d="M9.5 14.5l5-5M10 10h.01M14 14h.01"/>',
 };
 const CEMOJI = { 买菜: "🥬", 餐饮: "🍜", 花呗: "🌸", 京东白条: "💳", 通讯: "📱", 服饰: "👕", 住房: "🏠", 水电: "⚡", 亲友: "👨‍👩‍👧", 礼金: "🧧", 汽车: "🚗", 加油: "⛽", 交通: "🚌", 党费: "🚩", 水果: "🍎", 零食: "🍬", 居家: "🛋️", 购物: "🛍️", 日用: "🧻", 液化气: "🔥", 快递: "📦", 汽车用品: "🛞", 医疗: "💊", 旅行: "🧳", 运动: "🏋️", 娱乐: "🎬", 学习: "🎓", 办公: "📄", 美容: "💄", 孩子: "🧸", 长辈: "👵", 社交: "💬", 烟酒: "🍷", 数码: "💻", 书籍: "📖", 礼物: "🎁", 彩票: "🎱", 捐赠: "❤️", 社团: "⭐", 电器: "📺", 蔬菜: "🥕", 维修: "🔧", 酒水饮料: "🥤", 其它: "▫️", 工资: "💰", 兼职: "⏰", 理财: "📈", 薅羊毛: "🎟️" };
-const THEMES = [["a", "清新", "#EEF0FA", "#5B5BD6"], ["b", "暖色手账", "#FBF5EC", "#E8743B"], ["c", "深色头部", "#3E3FB8", "#8E5BE0"]];
-const theme = () => ["a", "b", "c"].includes(S?.theme) ? S.theme : ["a", "b", "c"].includes(store("jz_theme")) ? store("jz_theme") : "a";
+// 主题：[代号, 名字, 底色, 主色, 版式]。版式 a 清新卡片 / b 手账（表情图标）/ c 彩色头部；同一个版式可以配不同颜色
+const THEMES = [
+  ["a", "清新", "#EEF0FA", "#5B5BD6", "a"], ["b", "暖色手账", "#FBF5EC", "#D9622B", "b"], ["c", "深色头部", "#3E3FB8", "#8E5BE0", "c"],
+  ["d", "鲨鱼黄", "#F6F6F3", "#F5C518", "a"], ["e", "薄荷绿", "#EDF6F2", "#1E9468", "a"], ["f", "樱花手账", "#FDF2F5", "#D2456F", "b"],
+  ["g", "海蓝头部", "#1F6FD1", "#1FA8C9", "c"], ["h", "黑金头部", "#1E1E22", "#C9A24B", "c"],
+];
+const THM = Object.fromEntries(THEMES.map(x => [x[0], x]));
+const theme = () => THM[S?.theme] ? S.theme : THM[store("jz_theme")] ? store("jz_theme") : "a";
+const lay = (t = theme()) => (THM[t] || THM.a)[4];
 function applyTheme(t) {
   t = t || theme();
   document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.lay = lay(t);
   const m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = { a: "#EEF0FA", b: "#FBF5EC", c: "#F3F4FA" }[t];
+  if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() || "#EEF0FA";
 }
 const svgOf = (path, color, size = 22, sw = 1.9) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 // 一个分类的小图标块：按主题换画法
 function icHtml(c, size = 40) {
-  const [bg, fg] = colOf(c), t = theme(), r = t === "a" ? Math.round(size / 3.1) : size / 2, isz = Math.round(size * 0.52);
+  const [bg, fg] = colOf(c), t = lay(), r = t === "a" ? Math.round(size / 3.1) : size / 2, isz = Math.round(size * 0.52);
   const box = (b, inner) => `<div class="ic" style="width:${size}px;height:${size}px;border-radius:${r}px;background:${b};color:${fg}">${inner}</div>`;
   if (t === "b") return box("var(--acc2)", CEMOJI[c] ? `<span style="font-size:${Math.round(size * 0.5)}px;line-height:1">${CEMOJI[c]}</span>` : esc(String(c).slice(0, 1)));
   if (t === "c") return CICON[c] ? box(fg, svgOf(CICON[c], "#fff", isz, 2)) : box(fg, `<span style="color:#fff">${esc(String(c).slice(0, 1))}</span>`);
@@ -386,7 +394,7 @@ function homeB(d) {
     <div class="topB"><div><div class="kicker">${d.now.m} 月 · 已经花了</div><div class="bigB">¥${yuan(d.out)}${d.b ? `<span> / ${yuan(d.b)}</span>` : ""}</div></div><div class="lock">🔒 只有你能看</div></div>
     ${d.b || d.inc ? `<div class="s13" style="margin:-6px 2px 10px">${d.b ? budgetLine(d) : ""}${d.inc ? `${d.b ? " · " : ""}收入 ¥${yuan(d.inc)}` : ""}</div>` : ""}
     <div class="card"><div class="row s13"><span>这周每天</span><span>今天 <b style="color:var(--ink)">¥${yuan(d.today)}</b></span></div>
-      <div class="wk">${wk.map(w => `<div><div class="wb"><i style="height:${w.a ? Math.max(4, Math.round(w.a / mx * 56)) : 3}px;${w.today ? "background:var(--acc)" : w.a ? "" : "background:var(--line)"}"></i></div><span class="${w.today ? "on" : ""}">${w.n}</span></div>`).join("")}</div></div>
+      <div class="wk">${wk.map(w => `<div><div class="wb"><i style="height:${w.a ? Math.max(4, Math.round(w.a / mx * 56)) : 3}px;${w.today ? "background:var(--acc);opacity:1" : w.a ? "" : "background:var(--line);opacity:1"}"></i></div><span class="${w.today ? "on" : ""}">${w.n}</span></div>`).join("")}</div></div>
     ${top.length ? `<div class="topcats">${top.map(([c, a]) => `<button data-c="${esc(c)}">${icHtml(c, 46)}<span>${esc(c)}</span><small>¥${yuan(a)}</small></button>`).join("")}</div>` : ""}
     <div class="navB">${NAV.map(([v, n, p]) => `<button data-v="${v}">${svgOf(p, "var(--acc)", 17, 2)}${n}</button>`).join("")}</div>
     ${listPart(d)}
@@ -418,8 +426,8 @@ function homeC(d) {
     </div>`;
 }
 function renderHome() {
-  const d = homeData(), t = theme();
-  applyTheme(t);
+  const d = homeData(), t = lay();
+  applyTheme();
   app.innerHTML = (t === "b" ? homeB : t === "c" ? homeC : homeA)(d);
   app.querySelectorAll("[data-v]").forEach(x => x.onclick = () => go(x.dataset.v, x.dataset.v === "month" ? { ym: d.now.ym } : x.dataset.v === "year" ? { y: d.now.y } : {}));
   app.querySelectorAll(".topcats [data-c]").forEach(x => x.onclick = () => go("month", { ym: d.now.ym, cat: x.dataset.c }));
@@ -689,6 +697,22 @@ function pickYM(ym, done) {
   });
 }
 
+// 一列滚轮选年份（年报）
+function pickY(y, done) {
+  const now = localParts(Date.now()), years = stripItems("year", y).map(x => x.v);
+  let sy = y;
+  sheet("选择年份", `<div class="wheel">${wheelCol(years.map(v => v + "年"))}<div class="whband"></div></div><button class="btn pri" id="ok">确定</button>`, (m, close) => {
+    const cy = m.querySelector(".whs"), H = 44;
+    const mark = () => cy.querySelectorAll(".whi").forEach((x, i) => x.classList.toggle("on", years[i] === sy));
+    const to = (i, smooth) => cy.scrollTo({ top: i * H, behavior: smooth ? "smooth" : "auto" });
+    let t = 0;
+    cy.addEventListener("scroll", () => { clearTimeout(t); t = setTimeout(() => { sy = years[Math.max(0, Math.min(years.length - 1, Math.round(cy.scrollTop / H)))]; mark(); }, 90); });
+    cy.querySelectorAll(".whi").forEach(x => x.onclick = () => to(+x.dataset.i, true));
+    requestAnimationFrame(() => { to(Math.max(0, years.indexOf(sy))); mark(); });
+    m.querySelector("#ok").onclick = () => { close(); done(sy); };
+  });
+}
+
 /* ---------- 横向滑动选时间（图表、年报） ---------- */
 // 一排可以左右滑的月份 / 年份 / 周，点一下就切过去；打开时把选中的那个滚到中间
 function firstYM() {
@@ -743,7 +767,8 @@ async function renderMonth() {
   const shown = V.cat ? list.filter(e => e.c === V.cat) : list;
   const diff = out - d.prevOut;
   app.innerHTML = `
-    <div class="hdr"><button class="back" id="pv">‹ 返回</button><h1 style="margin:6px 0"><button class="ympk" id="ymp">${ymName(ym)} <span>▾</span></button></h1><span style="width:48px"></span></div>
+    <div class="hdr"><button class="back" id="pv">‹ 返回</button><h1 style="margin:6px 0"><button class="ympk" id="ymp">${+ym.slice(0, 4) === localParts(Date.now()).y ? ymName(ym) : `${ym.slice(0, 4)}年${+ym.slice(5)}月`}<i class="dd"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></button></h1><span style="width:48px"></span></div>
+    ${stripHtml(stripItems("month", ym), ym)}
     <div class="card">
       <div class="s13">支出</div><div class="big">¥${yuan(out)}</div>
       <div class="row s13" style="margin-top:6px"><span>${d.prevOut ? `比上个月${diff >= 0 ? "多" : "少"} ¥${yuan(Math.abs(diff))}` : "上个月没记账"}</span><span>${list.length} 笔${inc ? ` · 收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
@@ -756,6 +781,7 @@ async function renderMonth() {
     <button class="btn out" id="bk2">返回首页</button>`;
   $("#pv").onclick = () => go("home");
   $("#ymp").onclick = () => pickYM(ym, v => { if (v !== ym) go("month", { ym: v }); });
+  bindStrip(v => { if (v !== ym) go("month", { ym: v }); });
   $("#bk2").onclick = () => go("home");
   app.querySelectorAll(".cbar").forEach(x => x.onclick = () => {
     const keep = x.getBoundingClientRect().top;
@@ -787,7 +813,7 @@ async function renderYear() {
   const avg = done.length ? Math.round(d.out / done.length) : 0;
   const hi = done.slice().sort((a, b) => b.out - a.out)[0];
   app.innerHTML = `
-    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1 style="margin:6px 0">${y} 年</h1><span style="width:48px"></span></div>
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1 style="margin:6px 0"><button class="ympk" id="ypk">${y} 年<i class="dd"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></button></h1><span style="width:48px"></span></div>
     ${stripHtml(stripItems("year", y), y)}
     <div class="card">
       <div class="s13">一年花了</div><div class="big">¥${yuan(d.out)}</div>
@@ -803,6 +829,7 @@ async function renderYear() {
     <button class="btn out" id="bk2">返回首页</button>`;
   $("#bk").onclick = () => go("home");
   bindStrip(v => { if (+v !== y) go("year", { y: +v }); });
+  $("#ypk").onclick = () => pickY(y, v => { if (v !== y) go("year", { y: v }); });
   $("#bk2").onclick = () => go("home");
   app.querySelectorAll(".bars [data-ym]").forEach(x => x.onclick = () => go("month", { ym: x.dataset.ym }));
   $("#ai").onclick = async ev => {
@@ -1038,7 +1065,7 @@ function renderSet() {
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
     <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
-      <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["餐饮"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
+      <div class="themes">${THEMES.map(([k, n, bg, ac, l]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${l === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${l === "c" ? "#fff" : ac}"></i><i style="background:${l === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${l === "b" ? (k === "f" ? "🌸" : "🍜") : svgOf(CICON["餐饮"], l === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
     <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}

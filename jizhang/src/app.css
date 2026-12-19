@@ -31,7 +31,7 @@ h2 small{font-size:13px;font-weight:400;color:var(--sub)}
 .it .ic{width:40px;height:40px;border-radius:13px}
 .it .tx{flex:1;min-width:0}
 .it .nm{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.it .sb{font-size:12px;color:#6B7090;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .sb{font-size:12px;color:var(--sub);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .am{font-size:16px;font-weight:600;white-space:nowrap}
 .it .am.in{color:var(--ok)}
 .it.q .ic{box-shadow:0 0 0 2px #F2B705}
@@ -156,17 +156,17 @@ select.field{height:46px;padding:0 10px}
 .themes button.on{font-weight:600;color:var(--acc)}
 
 /* ===== 主题 B 暖色手账 ===== */
-html[data-theme="b"]{--bg:#FBF5EC;--ink:#2B2420;--sub:#8F857A;--faint:#A89E92;--line:#F1E8DD;--acc:#E8743B;--acc2:#FFF1E6;--chip:#F6EDE3;--warn:#FFF4E0}
-html[data-theme="b"] .card,html[data-theme="b"] .list{box-shadow:0 6px 20px rgba(120,80,40,.06)}
-html[data-theme="b"] .it{border-bottom-style:dashed;border-color:#EADFD2}
-html[data-theme="b"] .dock .go,html[data-theme="b"] .btn.pri{background:var(--ink)}
+html[data-theme="b"]{--bg:#FBF5EC;--ink:#231C17;--sub:#5E554C;--faint:#7D7266;--line:#EFE4D6;--acc:#D9622B;--acc2:#FFEBDD;--chip:#F4E9DC;--warn:#FFF4E0}
+html[data-lay="b"] .card,html[data-lay="b"] .list{box-shadow:0 6px 20px rgba(120,80,40,.06)}
+html[data-lay="b"] .it{border-bottom-style:dashed;border-color:#EADFD2}
+html[data-lay="b"] .dock .go,html[data-lay="b"] .btn.pri{background:var(--ink)}
 .topB{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-bottom:12px}
 .bigB{font-size:40px;font-weight:800;letter-spacing:-1px;line-height:1.15}
 .bigB span{font-size:16px;color:var(--sub);font-weight:500;letter-spacing:0}
 .wk{display:flex;gap:4px;margin-top:8px}
 .wk>div{flex:1;display:flex;flex-direction:column;align-items:center;gap:5px}
 .wb{height:56px;width:100%;display:flex;align-items:flex-end;justify-content:center}
-.wb i{display:block;width:14px;border-radius:7px;background:#F6D8C6}
+.wb i{display:block;width:14px;border-radius:7px;background:var(--acc);opacity:.32}
 .wk span{font-size:11px;color:var(--faint)}.wk span.on{color:var(--ink);font-weight:700}
 .topcats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin:4px 0 12px}
 .topcats button{border:0;background:none;padding:0;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;color:var(--ink)}
@@ -180,15 +180,15 @@ html[data-theme="b"] .dock .go,html[data-theme="b"] .btn.pri{background:var(--in
 .dockB .rb{border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
 .dockB .cam{width:42px;height:42px;border-radius:21px;background:var(--acc2);color:var(--acc)}
 .dockB .cam svg{width:21px;height:21px}
-.dockB .big{width:62px;height:62px;border-radius:31px;background:var(--acc);color:#fff;box-shadow:0 10px 24px rgba(232,116,59,.4);font-size:20px;font-weight:700}
+.dockB .big{width:62px;height:62px;border-radius:31px;background:var(--acc);color:#fff;box-shadow:0 10px 24px rgba(0,0,0,.18);font-size:20px;font-weight:700}
 .dockB .big svg{width:26px;height:26px}
 .dockB .big.on{background:var(--bad)}
 .dockB .big.send{background:var(--ink);box-shadow:0 10px 24px rgba(43,36,32,.35)}
-html[data-theme="b"] .dockfade{background:linear-gradient(rgba(251,245,236,0),var(--bg) 55%);height:120px}
+html[data-lay="b"] .dockfade{background:linear-gradient(transparent,var(--bg) 55%);height:120px}
 
 /* ===== 主题 C 深色头部 ===== */
 html[data-theme="c"]{--bg:#F3F4FA;--acc:#6B4BD8;--acc2:#EEE9FF}
-.hdrC{margin:calc(-16px - env(safe-area-inset-top)) -16px 0;padding:calc(env(safe-area-inset-top) + 18px) 22px 46px;background:linear-gradient(150deg,#3E3FB8 0%,#6B4BD8 60%,#8E5BE0 100%);color:#fff;border-radius:0 0 28px 28px}
+.hdrC{margin:calc(-16px - env(safe-area-inset-top)) -16px 0;padding:calc(env(safe-area-inset-top) + 18px) 22px 46px;background:linear-gradient(150deg,var(--h1,#3E3FB8) 0%,var(--h2,#6B4BD8) 60%,var(--h3,#8E5BE0) 100%);color:#fff;border-radius:0 0 28px 28px}
 .bigC{font-size:40px;font-weight:800;letter-spacing:-1px;line-height:1.2}
 .lgC{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin-top:14px;font-size:12px;color:rgba(255,255,255,.88)}
 .lgC div{display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}
@@ -201,7 +201,7 @@ html[data-theme="c"]{--bg:#F3F4FA;--acc:#6B4BD8;--acc2:#EEE9FF}
 .bodyC .btn.out{margin-bottom:8px}
 .dockC{background:#1E2440}
 .dockC input{color:#fff}.dockC input::placeholder{color:rgba(255,255,255,.55)}
-.dockC .mic{background:linear-gradient(150deg,#5B5BD6,#8E5BE0)}
+.dockC .mic{background:linear-gradient(150deg,var(--h1,#5B5BD6),var(--h3,#8E5BE0))}
 .dockC .cam{background:rgba(255,255,255,.12);color:#fff}
 .dockC .go{background:#fff;color:#1E2440}
 /* iPhone 的日期/时间框有自己的最小宽度，会挤出去盖住旁边的框 */
@@ -213,7 +213,7 @@ input[type=date]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and
 .rw{position:relative;overflow:hidden;margin:0 -14px}
 .rw .it{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;position:relative;z-index:1;background:var(--card);padding:11px 14px;transition:transform .2s;touch-action:pan-y}
 .rw:not(:last-child) .it{border-bottom:1px solid var(--line)}
-html[data-theme="b"] .rw:not(:last-child) .it{border-bottom:1px dashed #EADFD2}
+html[data-lay="b"] .rw:not(:last-child) .it{border-bottom:1px dashed #EADFD2}
 .rw:last-child .it{border-bottom:0}
 .rw.drag .it{transition:none}
 .rw.open .it{transform:translateX(-84px)}
@@ -255,8 +255,8 @@ html[data-theme="b"] .rw:not(:last-child) .it{border-bottom:1px dashed #EADFD2}
 .pickg{max-height:42vh;overflow:auto;padding:4px 0}
 .pickg button{border-radius:14px;padding:6px 0}
 .pickg button.on{background:var(--acc2);box-shadow:inset 0 0 0 2px var(--acc)}
-.ympk{border:0;background:none;font:inherit;font-size:22px;font-weight:700;color:var(--ink,inherit);cursor:pointer;padding:4px 8px}
-.ympk span{font-size:14px;color:var(--sub)}
+.ympk{border:0;background:var(--card);font:inherit;font-size:20px;font-weight:700;color:var(--ink,inherit);cursor:pointer;padding:6px 10px 6px 16px;border-radius:22px;display:inline-flex;align-items:center;gap:8px;box-shadow:0 3px 12px rgba(30,36,64,.08)}
+.ympk .dd{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:12px;background:var(--acc);color:#fff;font-style:normal}
 .wheel{position:relative;display:flex;gap:8px;height:220px;margin:6px 0 14px}
 .whc{flex:1;position:relative;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent)}
 .whs{height:100%;overflow-y:scroll;scroll-snap-type:y mandatory;padding:88px 0;box-sizing:border-box;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -287,3 +287,17 @@ body.selecting .dock,body.selecting .dockB,body.selecting .dockfade{display:none
 .cdet{margin:2px -6px 10px;border-radius:14px;background:var(--bg);overflow:hidden}
 .cdet .dayh{padding:8px 10px 4px;margin:0}
 .cdet .list{box-shadow:none;margin:0 6px 6px}
+
+/* ===== 更多主题（配色，版式沿用 a/b/c） ===== */
+html[data-theme="b"] .it .nm{font-weight:600}
+html[data-theme="b"] .dayh{color:var(--sub);font-weight:500}
+html[data-theme="d"]{--bg:#F6F6F3;--ink:#1F1F1F;--sub:#5C5C57;--faint:#85857F;--line:#ECECE6;--acc:#E0A800;--acc2:#FFF4C9;--chip:#F1F0EA;--warn:#FFF7D6}
+html[data-theme="d"] .btn.pri,html[data-theme="d"] .dock .go,html[data-theme="d"] .seg button.on{background:#1F1F1F;color:#FFD84D}
+html[data-theme="d"] .ympk .dd{background:#1F1F1F;color:#FFD84D}
+html[data-theme="d"] .hs button.on{border-bottom-color:#F5C518}
+html[data-theme="e"]{--bg:#EDF6F2;--ink:#14302A;--sub:#4C6860;--faint:#77918A;--line:#E1EEE8;--acc:#1E9468;--acc2:#DDF2E9;--chip:#E5F1EC;--warn:#FFF6E0}
+html[data-theme="f"]{--bg:#FDF2F5;--ink:#2E1A22;--sub:#6A5059;--faint:#8E7480;--line:#F4E1E8;--acc:#D2456F;--acc2:#FDE3EC;--chip:#F8E7EE;--warn:#FFF4E6}
+html[data-theme="g"]{--bg:#EFF5FB;--acc:#1F6FD1;--acc2:#E2EEFB;--h1:#1F5FC2;--h2:#1F7FD6;--h3:#1FA8C9}
+html[data-theme="h"]{--bg:#F4F2EE;--ink:#1E1E22;--sub:#5D5A55;--faint:#85817A;--acc:#B48A2E;--acc2:#F4ECDA;--h1:#141416;--h2:#26262B;--h3:#3A3530}
+html[data-theme="h"] .navC b{background:rgba(201,162,75,.22)}
+html[data-theme="d"] .btn.acc{background:#F5C518;color:#1F1F1F}
