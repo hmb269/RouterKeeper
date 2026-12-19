@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.7";
+const VERSION = "3.8";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -233,14 +233,23 @@ function cleanEntry(e, set) {
   return out;
 }
 // 存几笔（可能跨月）
-async function saveEntries(env, uid, items) {
+// 一次存好几个月：每个月写一次，月份目录（mi）最后只写一次 —— Cloudflare KV 同一个键 1 秒内只能写 1 次，
+// 以前每个月都写一遍目录，导入一整年就会报「429 Too Many Requests」
+// touch：顺便把这几个月在目录里的笔数也对一遍（上次导入半路出错留下的，再导一次就修好）
+async function saveEntries(env, uid, items, touch = []) {
   const by = {};
   for (const e of items) (by[e.d.slice(0, 7)] = by[e.d.slice(0, 7)] || []).push(e);
-  for (const [ym, list] of Object.entries(by)) {
+  const mi = await getJ(env, "mi:" + uid, {}), mi0 = JSON.stringify(mi);
+  for (const ym of new Set([...Object.keys(by), ...touch])) {
     const cur = await getMonth(env, uid, ym);
-    for (const e of list) { const i = cur.findIndex(x => x.id === e.id); if (i >= 0) cur[i] = e; else cur.push(e); }
-    await putMonth(env, uid, ym, cur);
+    if (by[ym]) {
+      for (const e of by[ym]) { const i = cur.findIndex(x => x.id === e.id); if (i >= 0) cur[i] = e; else cur.push(e); }
+      cur.sort((a, b) => (b.d + b.t).localeCompare(a.d + a.t));
+      await putJ(env, `e:${uid}:${ym}`, cur);
+    }
+    if (cur.length) mi[ym] = cur.length; else delete mi[ym];
   }
+  if (JSON.stringify(mi) !== mi0) await putJ(env, "mi:" + uid, mi);
 }
 // 按你的规则 / 常见字眼分类；分不出来返回 null
 function guessCat(name, kind, set) {
@@ -739,10 +748,16 @@ async function userApi(act, b, env, u, url) {
       return json({ ok: true, items, list: await getMonth(env, u.id, now.ym) });
     }
     case "del": {
-      const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
-      const ids = new Set((Array.isArray(b.ids) ? b.ids : [b.id]).map(String));
-      const list = await getMonth(env, u.id, ym);
-      await putMonth(env, u.id, ym, list.filter(x => !ids.has(x.id)));
+      // groups：{ "2021-01": [id…], "2021-02": [id…] } 多选跨了好几个月，一次删完，目录只写一次
+      const groups = b.groups && typeof b.groups === "object" ? b.groups : { [/^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym]: Array.isArray(b.ids) ? b.ids : [b.id] };
+      const mi = await getJ(env, "mi:" + u.id, {}), mi0 = JSON.stringify(mi);
+      for (const [ym, arr] of Object.entries(groups).slice(0, 240)) {
+        if (!/^\d{4}-\d\d$/.test(ym) || !Array.isArray(arr)) continue;
+        const ids = new Set(arr.map(String)), list = await getMonth(env, u.id, ym), left = list.filter(x => !ids.has(x.id));
+        if (left.length !== list.length) await putJ(env, `e:${u.id}:${ym}`, left);
+        if (left.length) mi[ym] = left.length; else delete mi[ym];
+      }
+      if (JSON.stringify(mi) !== mi0) await putJ(env, "mi:" + u.id, mi);
       return json({ ok: true, list: await getMonth(env, u.id, now.ym) });
     }
     case "settings": {
@@ -892,7 +907,7 @@ async function importRows(env, cfg, u, set, rows, dry) {
   if (dry) return res;
   if (newCats.length) await putJ(env, "set:" + u.id, set);
   const items = fresh.map(e => cleanEntry({ ...e, q: e.q }, set));
-  await saveEntries(env, u.id, items);
+  await saveEntries(env, u.id, items, Object.keys(byM));
   await useAdd(env, "import", { n: items.length });
   return res;
 }
@@ -1360,7 +1375,11 @@ async function getJ(env, k, def) {
 }
 async function putJ(env, k, v, opt) {
   const s = JSON.stringify(v);
-  await env.DB.put(k, s, opt);
+  // 同一个键写太快会被 KV 拦（429），等一下再写，最多试 5 次
+  for (let i = 0; ; i++) {
+    try { await env.DB.put(k, s, opt); break; }
+    catch (e) { if (i >= 4 || !/429|Too Many/i.test(String(e?.message || e))) throw e; await new Promise(r => setTimeout(r, 1100 * (i + 1))); }
+  }
   recent.set(k, { s, t: Date.now() });
 }
 async function delK(env, k) {

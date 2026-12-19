@@ -268,7 +268,7 @@ function startSel(list, after) {
       for (const e of picked) (byYM[e.d.slice(0, 7)] = byYM[e.d.slice(0, 7)] || []).push(e.id);
       bar.querySelector("#sd").disabled = true;
       try {
-        for (const [ym, ids] of Object.entries(byYM)) { const j = await api(UB + "/del", { ids, ym }); S.list = j.list; }
+        const j = await api(UB + "/del", { groups: byYM }); S.list = j.list;
         endSel();
         toast(`已删除 ${picked.length} 笔`);
         after ? after() : render();
