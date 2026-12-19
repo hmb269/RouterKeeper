@@ -984,6 +984,9 @@ async function renderYear() {
   const done = d.months.filter(m => m.n);
   const avg = done.length ? Math.round(d.out / done.length) : 0;
   const hi = done.slice().sort((a, b) => b.out - a.out)[0];
+  // 点了某个分类：那一年这类的账（第一次点要去拿，拿到前先显示「加载中」）
+  const yk = V.cat ? `yc:${y}:${V.cat}` : "", yl = yk ? DC[yk] : null;
+  if (yk && !yl) yearCat(y, V.cat);
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1 style="margin:6px 0"><button class="ympk" id="ypk">${y} 年<i class="dd"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></i></button></h1><span style="width:48px"></span></div>
     ${stripHtml(stripItems("year", y), y)}
@@ -994,7 +997,7 @@ async function renderYear() {
       <div class="bars">${d.months.map((m, i) => `<div data-ym="${m.ym}"><i style="height:${Math.max(2, m.out / max * 90)}px;${hi && hi.ym === m.ym ? "background:var(--bad)" : m.n ? "" : "background:#DADCEB"}"></i><span>${i + 1}</span></div>`).join("")}</div>
       ${hi ? `<div class="s12" style="margin-top:6px">花得最多是 ${+hi.ym.slice(5)} 月 ¥${yuan(hi.out)} · 点柱子看那个月</div>` : ""}
     </div>
-    <div class="card"><b>花在哪了</b><div style="margin-top:4px">${catBars(d.cats, d.out)}</div></div>
+    <div class="card"><div class="row" style="margin-bottom:4px"><b>花在哪了</b><span class="s12">${V.cat ? "再点一下收起" : "点一项展开明细"}</span></div>${catBars(d.cats, d.out, V.cat, V.cat ? (yl ? listBody(yl) || '<div class="s13" style="padding:8px 0">没有</div>' : '<div class="s13" style="padding:10px 4px">加载中…</div>') : "")}</div>
     ${d.topNames.length ? `<div class="card"><b>最常花钱的</b><div class="kv" style="margin-top:8px">${d.topNames.map(x => `<div class="row"><span>${esc(x.n)}</span><span class="s13">${x.c} 次 · ¥${yuan(x.a)}</span></div>`).join("")}</div></div>` : ""}
     <div class="card"><div class="row"><b>✨ AI 年度小结</b><button class="link" id="ai">${d.summary ? "重新生成" : "生成"}</button></div>
       <div class="ai" id="ait">${d.summary ? esc(d.summary.text) : d.n ? '<span class="s13">点「生成」，AI 帮你回顾这一年</span>' : '<span class="s13">这一年还没账</span>'}</div></div>
@@ -1004,12 +1007,35 @@ async function renderYear() {
   $("#ypk").onclick = () => pickY(y, v => { if (v !== y) go("year", { y: v }); });
   $("#bk2").onclick = () => go("home");
   app.querySelectorAll(".bars [data-ym]").forEach(x => x.onclick = () => go("month", { ym: x.dataset.ym }));
+  app.querySelectorAll(".cbar").forEach(x => x.onclick = () => {
+    V.cat = V.cat === x.dataset.c ? "" : x.dataset.c; keepYear(x.dataset.c, x.getBoundingClientRect().top);
+  });
+  if (yl) bindList(yl, () => { V.data = null; renderYear(); });
   $("#ai").onclick = async ev => {
     if (!d.n) return toast("这一年还没账", true);
     ev.target.disabled = true; $("#ait").innerHTML = '<span class="s13">⏳ AI 正在看…</span>';
     try { const j = await api(UB + "/summary", { y }); d.summary = j.summary; } catch (e) { fail(e); }
     renderYear();
   };
+}
+
+// 年报重画时，点的那一项留在原来的位置，明细就在它下面展开
+function keepYear(c, keep) {
+  renderYear();
+  const nx = [...app.querySelectorAll(".cbar")].find(y => y.dataset.c === c);
+  if (nx) scrollBy(0, nx.getBoundingClientRect().top - keep);
+}
+async function yearCat(y, c) {
+  const k = `yc:${y}:${c}`;
+  if (DCP[k]) return;
+  try {
+    DCP[k] = api(UB + "/all", { q: "", y: String(y), c, k: "out", full: 1 });
+    DC[k] = (await DCP[k]).list;
+  } catch (e) { V.cat = ""; fail(e); }
+  finally { delete DCP[k]; }
+  if (VIEW !== "year" || (V.y || localParts(Date.now()).y) !== y || V.cat !== c) return;
+  const nx = [...app.querySelectorAll(".cbar")].find(x => x.dataset.c === c);
+  keepYear(c, nx ? nx.getBoundingClientRect().top : 0);
 }
 
 /* ---------- 图表：支出/收入，周 / 月 / 年，折线 + 平均线 + 排行榜 ---------- */
@@ -1239,6 +1265,7 @@ async function renderAll() {
       <select id="fc"><option value="">全部分类</option>${cats.map(c => `<option${f.c === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
       <select id="fk"><option value="">收支都看</option><option value="out"${f.k === "out" ? " selected" : ""}>只看支出</option><option value="in"${f.k === "in" ? " selected" : ""}>只看收入</option></select>
     </div>
+    <div class="row" style="justify-content:flex-end;margin:-4px 2px 6px"><button class="link" id="rep" style="font-size:13px">${f.q ? `把名字里的「${esc(f.q.trim().slice(0, 10))}」换成…` : "批量改名字"}</button></div>
     <div class="stat">找到 <b>${d.total}</b> 笔 · 支出 <b>¥${yuan(d.out)}</b>${d.inc ? ` · 收入 <b>¥${yuan(d.inc)}</b>` : ""}${d.total > d.list.length ? `<br>只显示最近 ${d.list.length} 笔，导出能拿到全部` : ""}</div>
     ${listHtml(d.list, 0, true) || '<div class="empty">没找到</div>'}
     <button class="btn acc" id="ex">导出成表格（Excel 能打开）</button>
@@ -1254,6 +1281,40 @@ async function renderAll() {
   $("#fk").onchange = e => { f.k = e.target.value; refetch(); };
   bindList(d.list, refetch);
   $("#ex").onclick = () => exportCSV(f);
+  $("#rep").onclick = () => replaceSheet(f, refetch);
+}
+/* 批量改名字：名字里的某几个字统一换掉。按当前选的年份、分类、收支来改；先数一下有几笔、给几个例子，点确认才改 */
+function replaceSheet(f, after) {
+  const scope = [f.y ? f.y + " 年" : "", f.c ? `「${esc(f.c)}」分类` : "", f.k === "out" ? "支出" : f.k === "in" ? "收入" : ""].filter(Boolean).join("、");
+  sheet("批量改名字", `<div class="lbl">名字里有这几个字</div><input class="field" id="rf" maxlength="40" placeholder="比如：阿波" value="${esc((f.q || "").trim())}">
+    <div class="lbl">换成</div><input class="field" id="rt" maxlength="40" placeholder="想要的名字；空着就是把这几个字去掉">
+    <div class="help" style="margin-top:6px">${scope ? `只改${scope}的账（上面筛选选的）。` : "所有年份、所有分类都会改。"}只改名字，金额、分类、备注不动。</div>
+    <div id="rv"></div><button class="btn pri" id="rn">先看看会改几笔</button>`, (m, close) => {
+    const btn = m.querySelector("#rn"), rv = m.querySelector("#rv");
+    let ready = null;
+    const val = () => ({ from: m.querySelector("#rf").value.trim(), to: m.querySelector("#rt").value.trim(), y: f.y, c: f.c, k: f.k });
+    m.querySelectorAll("input").forEach(i => i.oninput = () => { ready = null; rv.innerHTML = ""; btn.textContent = "先看看会改几笔"; btn.classList.remove("del"); });
+    btn.onclick = async () => {
+      const v = val();
+      if (!v.from) return toast("先填要找的字", true);
+      if (v.from === v.to) return toast("换成的和原来一样", true);
+      btn.disabled = true;
+      try {
+        if (!ready) {
+          const j = await api(UB + "/replace", v);
+          if (!j.n) { rv.innerHTML = `<div class="s13" style="margin:10px 2px">没有名字里带「${esc(v.from)}」的账</div>`; return; }
+          rv.innerHTML = `<div class="s13" style="margin:10px 2px 4px">有 <b>${j.n}</b> 笔会改，比如：</div><div class="kv">${j.samples.map(x => `<div class="row"><span>${esc(x.from)} → <b>${esc(x.to || "（用分类名）")}</b></span><span class="s12">${x.n} 笔</span></div>`).join("")}</div>`;
+          ready = j.n; btn.textContent = `确认改这 ${j.n} 笔`;
+        } else {
+          const j = await api(UB + "/replace", { ...v, commit: 1 });
+          dropCache(); if (j.list) S.list = j.list;
+          close(); toast(`改好了 ${j.n} 笔`);
+          if (f.q && f.q.trim() === v.from) f.q = v.to;
+          after();
+        }
+      } catch (e) { fail(e); } finally { btn.disabled = false; }
+    };
+  });
 }
 async function exportCSV(f) {
   let j;

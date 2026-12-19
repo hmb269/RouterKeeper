@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.18";
+const VERSION = "4.19";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -868,6 +868,30 @@ async function userApi(act, b, env, u, url) {
       }
       const s = sumList(hits);
       return json({ total: hits.length, out: s.out, inc: s.inc, list: b.full ? hits : hits.slice(0, 300), years: [...new Set(Object.keys(mi).map(x => x.slice(0, 4)))].sort().reverse() });
+    }
+    case "replace": {
+      // 批量改名字：把账单名字里的 from 换成 to；按「全部账单」当前的年份、分类、收支筛选；先 dry 数一下，确认后再改
+      const from = String(b.from || "").trim().slice(0, MAX_NAME), to = String(b.to || "").trim().slice(0, MAX_NAME);
+      if (!from) return json({ error: "先填要找的字" }, 400);
+      if (from === to) return json({ error: "换成的和原来一样" }, 400);
+      const mi = await getJ(env, "mi:" + u.id, {});
+      let yms = Object.keys(mi).sort().reverse();
+      if (/^\d{4}$/.test(String(b.y || ""))) yms = yms.filter(x => x.startsWith(b.y + "-"));
+      const cat = String(b.c || ""), kind = b.k === "in" || b.k === "out" ? b.k : "";
+      const hit = e => e.n.includes(from) && (!kind || e.k === kind) && (!cat || e.c === cat);
+      const lists = [];
+      for (let i = 0; i < yms.length; i += 24) lists.push(...await Promise.all(yms.slice(i, i + 24).map(ym => getMonth(env, u.id, ym))));
+      let n = 0; const samples = [], names = {};
+      for (const list of lists) for (const e of list) if (hit(e)) { n++; names[e.n] = (names[e.n] || 0) + 1; }
+      for (const [k, c] of Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 6)) samples.push({ from: k, to: (k.split(from).join(to).trim() || "").slice(0, MAX_NAME), n: c });
+      if (!b.commit) return json({ n, samples });
+      let months = 0;
+      for (let i = 0; i < yms.length; i++) {
+        const list = lists[i]; let ch = false;
+        for (const e of list) if (hit(e)) { e.n = e.n.split(from).join(to).trim().slice(0, MAX_NAME) || e.c; ch = true; }
+        if (ch) { await putJ(env, `e:${u.id}:${yms[i]}`, list); months++; }
+      }
+      return json({ ok: true, n, months, list: await getMonth(env, u.id, now.ym) });
     }
     case "parse": {
       const say = String(b.say || "").trim().slice(0, 500);
