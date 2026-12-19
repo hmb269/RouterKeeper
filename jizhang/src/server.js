@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.0";
+const VERSION = "3.1";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -418,19 +418,30 @@ function fieldsFromText(t) {
   const d = t.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/), tm = t.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\b/);
   return { items: [{ name: str("name"), memo: str("memo"), amount: +amt, income: /income["']?\s*[:：]\s*true/i.test(t), date: d ? `${d[1]}-${d[2]}-${d[3]}` : null, time: tm ? `${tm[1]}:${tm[2]}` : null }] };
 }
-// 看图：付款截图、小票。用智谱的看图模型
-async function visionItems(env, cfg, b64, mime, set) {
-  if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
+// 截图记账的提示词。fromText=true 时给的是 iPhone 从截图里认出来的文字（没有排版），false 时给的是图
+function shotPrompt(set, fromText) {
   const t = localParts(Date.now());
-  const prompt = `这是用户为了记账发来的截图：可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
+  const outs = set.cats.filter(c => c.k === "out").map(c => c.n).join("、");
+  return (fromText ? `下面是用户 iPhone 从一张记账截图里认出来的文字（顺序可能有点乱，没有排版）。截图` : `这是用户为了记账发来的截图：`) + `可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
 找出这一笔花了多少钱：付款页用实付金额；商品页用页面上最醒目的售价（不是原价、划线价、优惠、补贴、免息、余额、已售数量）。
 这几乎都是「花钱」（支出）。只有图里明确写着「收款成功」「已收款」「到账」「收入」「退款成功」这类字样时，才是收到钱。
 name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「滴滴出行」「盒马」，看商品图上的 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）。
 京东、淘宝、天猫、拼多多、抖音、美团、饿了么是购物/外卖平台，不是品牌：在这些平台买东西时，name 写店铺或商品的品牌（比如「优衣库」），实在认不出品牌才写平台名。
 memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个字。
+cat 从这些分类里选一个最合适的：${outs}（买菜、超市、生鲜一般是买菜；吃饭、外卖、奶茶算吃喝那类）。
 只输出 JSON：
-{"items":[{"name":"品牌或商家","memo":"买的什么","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
+{"items":[{"name":"品牌或商家","memo":"买的什么","cat":"分类","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
+}
+// 快：iPhone 自己先把截图里的字认出来，发文字过来，用文字 AI 拆（比看图快很多）
+async function textShotItems(env, cfg, ocr, set) {
+  const { o, model } = await aiJSON(env, cfg, shotPrompt(set, true), ocr);
+  return { items: await shotPost(env, cfg, o, set), model };
+}
+// 看图：付款截图、小票。用智谱的看图模型
+async function visionItems(env, cfg, b64, mime, set) {
+  if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
+  const prompt = shotPrompt(set, false);
   const t0 = Date.now();
   let model, tok = 0;
   const ask = async (text) => {
@@ -466,6 +477,10 @@ income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通�
     console.log("看图第二次还不是 JSON:", String(raw).slice(0, 400));
     throw new Error("截图没认出来：看图的 AI 这次回的内容格式乱了。再发一次试试，老是这样就换一张截图，或者直接打字记");
   }
+  return shotPost(env, cfg, o, set);
+}
+// 截图认出来的 JSON → 账（金额、日期整理，品牌名，分类）
+async function shotPost(env, cfg, o, set) {
   const arr = (Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : o && typeof o === "object" && "amount" in o ? [o] : []).filter(x => x && typeof x === "object");
   for (const x of arr) {
     // 金额：账单页常写成 -73.82、"¥73.82"、"73.82元"，都按 73.82 算
@@ -482,7 +497,7 @@ income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通�
   }
   for (const x of arr) x.kind = x.income === true && /收款|到账|收入|退款|红包|转账|工资/.test(String(x.name || "") + " " + JSON.stringify(o)) ? "in" : "out";
   const items = itemsFromAI({ items: arr }, set, "shot");
-  // 看图拿不到分类：按商家名再分一次
+  // 按商家名再分一次（你的规则、常见商家优先）；AI 已经给了分类的就不用再问
   for (const e of items) { const g = guessCat(e.n + " " + (e.m || ""), e.k, set); if (g) { e.c = g; e.q = 0; } }
   const need = items.filter(e => e.q);
   if (need.length) {
@@ -803,14 +818,21 @@ async function shortcutApi(req, env, code, url) {
   const monthOut = async () => sumList(await getMonth(env, u.id, now.ym)).out;
   // 截图
   let img = String(b.image || ""), mime = String(b.mime || "image/jpeg");
+  // 快捷指令里「从图像中提取文本」认出来的字，键 ocr（也认 text）
+  const ocr = String(b.ocr || b.text || "").replace(/[ \t]+/g, " ").trim().slice(0, 4000);
   if (file) { const buf = new Uint8Array(await file.arrayBuffer()); mime = file.type || mime; let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000)); img = btoa(s); }
-  if (img) {
+  if (img || ocr.length >= 4) {
     img = img.replace(/^data:[^,]+,/, "").replace(/\s/g, "");
     if (img.length > 8e6) return text("图片太大了，快捷指令里先「调整图像大小」到宽 1000 再发");
-    const hash = (await sha256(img)).slice(0, 24);
+    const hash = (await sha256(img || "ocr:" + ocr.replace(/\s/g, ""))).slice(0, 24);
     if (await env.DB.get(`shot:${u.id}:${hash}`)) return text("这张图已经记过了");
     if (!aiOk("s" + u.id, 3000)) return text("太快了，等几秒再试");
-    const items = await visionItems(env, cfg, img, mime, set);
+    let items = [], firstErr;
+    if (ocr.length >= 4) {
+      try { items = (await textShotItems(env, cfg, ocr, set)).items; } catch (e) { firstErr = e; console.log("文字截图", errText(e)); }
+    }
+    if (!items.length && img) items = await visionItems(env, cfg, img, mime, set);   // 文字没认出来，再用看图兜底
+    else if (!items.length && firstErr) throw firstErr;
     if (!items.length) return text("图里没认出金额，换一张清楚点的");
     const saved = items.map(e => cleanEntry({ ...e, s: "shot" }, set));
     // 同一笔（金额、日期、时间、收支都一样）已经在账上，就不再记一遍（截图换了一张、裁了一下也认得出来）
