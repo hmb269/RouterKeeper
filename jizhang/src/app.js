@@ -200,6 +200,7 @@ async function userLoad(quiet) {
   const sig = x => x ? JSON.stringify(x.months || {}) + "|" + (x.list || []).map(e => e.id + e.a + e.c + e.d).join(",") : "";
   if (S && sig(S) !== sig(j)) dropCache();
   S = j;
+  pinSync();
   if (quiet && busy()) { showLast(j); return; }
   render();
   showLast(j);
@@ -371,8 +372,27 @@ function budgetLine(d) {
   if (!d.b) return d.list.length ? `记了 ${d.list.length} 笔` : "";
   return d.out > d.b ? `超预算 ¥${yuan(d.out - d.b)}` : `预算还剩 ¥${yuan(d.b - d.out)}${d.daysLeft > 0 ? ` · 每天 ¥${yuan(Math.floor((d.b - d.out) / d.daysLeft / 100) * 100)}` : ""}`;
 }
+/* 刚截图识别的账：这次打开页面时先排在最上面，方便马上核对；下次重新打开（或点「对好了」）就回到它自己的日期里 */
+let PINAT = 0;
+function pinSync() {
+  const f = S && S.fresh, k = "jzfresh:" + CODE;
+  if (!f || !f.at || !f.list || !f.list.length) { PINAT = 0; return; }
+  if (f.at === PINAT) return;
+  let seen = 0; try { seen = Number(localStorage.getItem(k) || 0); } catch {}
+  if (f.at > seen) { PINAT = f.at; try { localStorage.setItem(k, String(f.at)); } catch {} }
+  else PINAT = 0;
+}
+const pinned = () => PINAT && S && S.fresh && S.fresh.at === PINAT ? S.fresh.list : [];
+const unpin = list => { const p = pinned(); if (!p.length) return list; const ids = new Set(p.map(e => e.id)); return list.filter(e => !ids.has(e.id)); };
+function pinHtml() {
+  const p = pinned();
+  if (!p.length) return "";
+  return `<div class="pinb"><div class="pinh"><span>${SVG.cam}刚截图识别的 ${p.length} 笔 · 先对一下</span><button class="link" id="pinok">对好了</button></div><div class="list">${p.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("")}</div><div class="pinf">点一笔可以改；下次打开会回到它自己的日期里</div></div>`;
+}
 function listPart(d) {
   const older = `<div id="olderBox"></div><div id="older" class="older"></div>`;
+  const rest = unpin(d.list), ph = pinHtml();
+  if (ph) return `<div class="lsel"><button class="link" data-selmode>多选</button></div>` + ph + (rest.length ? listBody(rest) : "") + older;
   if (d.list.length) return listHtml(d.list) + older;
   if (olderYMs(d.now.ym).length) return `<div class="lsel"><button class="link" data-selmode>多选</button></div><div class="s13" style="text-align:center;margin:14px 0 4px">这个月还没记账</div>` + older;
   return `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`;
@@ -397,12 +417,12 @@ function setupOlder(d, all, after) {
   if (!OLD || OLD.cur !== d.now.ym) OLD = { cur: d.now.ym, yms: [], lists: {} };
   const todo = olderYMs(d.now.ym);
   const put = ym => {
-    const list = OLD.lists[ym] || [];
+    const list = OLD.lists[ym] || [], rest = unpin(list);
     if (!list.length) return;
-    all.push(...list);
+    all.push(...rest);
     const sec = document.createElement("section");
     sec.className = "oldm"; sec.dataset.ym = ym;
-    sec.innerHTML = monthDiv(ym, list) + listBody(list);
+    sec.innerHTML = monthDiv(ym, list) + (rest.length ? listBody(rest) : "");
     box.appendChild(sec);
     bindList(all, after, sec);
     if (SEL) SEL.draw();
@@ -552,8 +572,9 @@ function renderHome() {
     toast(`${dayName(ymd)}没记账`, true);
   });
   // 首页上的账（这个月 + 往下滑加载的更早月份）放在同一个数组里，多选、点开改、删除都认得
-  const all = d.list.slice(), after = async () => { await refreshOld(); userLoad(true); };
+  const all = unpin(d.list).concat(pinned()), after = async () => { await refreshOld(); userLoad(true); };
   bindList(all, after);
+  const pok = $("#pinok"); if (pok) pok.onclick = () => { PINAT = 0; render(); };
   setupOlder(d, all, after);
   setTimeout(prefetchAll, 1200);
   const say = $("#say");
@@ -593,6 +614,7 @@ async function addSay(fromVoice) {
 async function saveItems(items, learn, single) {
   const j = await api(UB + "/save", { items, learn });
   S.list = j.list;
+  if ("fresh" in j) { S.fresh = j.fresh; pinSync(); }
   window.__hl = j.items.map(e => e.id);
   if (VIEW === "home") render(); else userLoad(true);
   const e = j.items[0];
@@ -661,6 +683,7 @@ function editSheet(e0, after) {
         try {
           const j = await api(UB + "/save", { items: [{ ...e, q: 0 }], learn, from: fromYM });
           S.list = j.list;
+          if ("fresh" in j) S.fresh = j.fresh;
           close(); toast("已保存" + (learn.length && e.c !== e0.c ? `，以后「${e.n.slice(0, 12)}」都记到${e.c}` : ""));
           after ? after() : render();
         } catch (er) { fail(er); ev.target.disabled = false; }

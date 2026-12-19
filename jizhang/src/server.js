@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.5";
+const VERSION = "4.6";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -648,21 +648,47 @@ async function aiSummary(env, cfg, what, facts) {
   return String(o?.text || "").slice(0, 400);
 }
 
+/* 刚截图识别的账：记下来（一天内有效），首页先排在最上面让人核对；页面下次重新打开再回到原来的日期里 */
+async function freshMark(env, uid, add = [], move = []) {
+  const k = "fresh:" + uid;
+  let f = null;
+  try { f = JSON.parse(await env.DB.get(k) || "null"); } catch {}
+  if (!add.length && !move.some(e => f && f.ids && f.ids[e.id])) return f;
+  // 半小时内又识别了几张：并到同一批里；隔得久了就重新算一批
+  if (add.length) { if (!f || !f.ids || Date.now() - f.at > 30 * 60e3) f = { at: 0, ids: {} }; f.at = Date.now(); }
+  for (const e of add) f.ids[e.id] = e.d.slice(0, 7);
+  for (const e of move) if (f.ids[e.id]) f.ids[e.id] = e.d.slice(0, 7);
+  const ks = Object.keys(f.ids); if (ks.length > 60) for (const id of ks.slice(0, ks.length - 60)) delete f.ids[id];
+  try { await env.DB.put(k, JSON.stringify(f), { expirationTtl: 86400 }); } catch (err) { console.log("fresh", err && err.message); }
+  return f;
+}
+// 把记下的 id 换成账上现在的样子（改过的用改后的，删了的就不要了）
+async function freshList(env, uid, f, have = {}) {
+  if (!f || !f.ids || !Object.keys(f.ids).length) return null;
+  const yms = [...new Set(Object.values(f.ids))];
+  await Promise.all(yms.filter(ym => !have[ym]).map(async ym => { have[ym] = await getMonth(env, uid, ym); }));
+  const list = [];
+  for (const [id, ym] of Object.entries(f.ids)) { const e = (have[ym] || []).find(x => x.id === id); if (e) list.push(e); }
+  list.sort((a, b) => (b.d + b.t).localeCompare(a.d + a.t));
+  return list.length ? { at: f.at, list } : null;
+}
+
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, url) {
   const [cfg, set] = await Promise.all([getCfg(env), getSet(env, u.id)]);
   const now = localParts(Date.now());
   switch (act) {
     case "": {
-      const [list, prevList, mi, last] = await Promise.all([getMonth(env, u.id, now.ym), getMonth(env, u.id, prevYM(now.ym)), getJ(env, "mi:" + u.id, {}), getJ(env, "last:" + u.code, null)]);
+      const [list, prevList, mi, last, fr] = await Promise.all([getMonth(env, u.id, now.ym), getMonth(env, u.id, prevYM(now.ym)), getJ(env, "mi:" + u.id, {}), getJ(env, "last:" + u.code, null), freshMark(env, u.id)]);
       const prev = sumList(prevList);
+      const fresh = await freshList(env, u.id, fr, { [now.ym]: list, [prevYM(now.ym)]: prevList });
       // 这周（周一到今天）落在上个月的那几天，每天花了多少
       const week = [];
       for (let i = now.dow - 1; i > 0; i--) {
         const p = localParts(Date.now() - i * 864e5);
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
-      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "time", cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, fresh, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "time", cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
@@ -747,7 +773,10 @@ async function userApi(act, b, env, u, url) {
         const old = await getMonth(env, u.id, b.from);
         await putMonth(env, u.id, b.from, old.filter(x => x.id !== items[0].id));
       }
-      return json({ ok: true, items, list: await getMonth(env, u.id, now.ym) });
+      // 截图认出来、刚记上的：先排在首页最上面；改了日期的跟着挪
+      const fr = b.from ? await freshMark(env, u.id, [], items) : await freshMark(env, u.id, items.filter(e => e.s === "shot"));
+      const list = await getMonth(env, u.id, now.ym);
+      return json({ ok: true, items, list, fresh: await freshList(env, u.id, fr, { [now.ym]: list }) });
     }
     case "del": {
       // groups：{ "2021-01": [id…], "2021-02": [id…] } 多选跨了好几个月，一次删完，目录只写一次
@@ -976,7 +1005,7 @@ async function shortcutApi(req, env, code, url) {
       if (!have[ym]) have[ym] = await getMonth(env, u.id, ym);
       if (have[ym].some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k) || fresh.some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k)) dup.push(e); else fresh.push(e);
     }
-    if (fresh.length) await saveEntries(env, u.id, fresh);
+    if (fresh.length) { await saveEntries(env, u.id, fresh); await freshMark(env, u.id, fresh); }
     // 记住这张图，60 天内再发同一张就直接说记过了（KV 的过期时间单位是秒）
     try { await env.DB.put(`shot:${u.id}:${hash}`, "1", { expirationTtl: 60 * 86400 }); } catch (err) { console.log("shot mark", err && err.message); }
     if (!fresh.length) return text(`这笔已经记过了：${dup.map(e => `${e.n} ¥${yuan(e.a)}`).join("；")}`);
@@ -1049,7 +1078,7 @@ async function adminApi(act, b, env) {
       const u = findU();
       const mi = await getJ(env, "mi:" + u.id, {});
       for (const ym of Object.keys(mi)) await delK(env, `e:${u.id}:${ym}`);
-      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id);
+      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id);
       users.splice(users.indexOf(u), 1);
       await saveUsers();
       return json({ ok: true });
