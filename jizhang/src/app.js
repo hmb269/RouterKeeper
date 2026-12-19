@@ -685,6 +685,40 @@ function pickYM(ym, done) {
   });
 }
 
+/* ---------- 横向滑动选时间（图表、年报） ---------- */
+// 一排可以左右滑的月份 / 年份 / 周，点一下就切过去；打开时把选中的那个滚到中间
+function firstYM() {
+  const now = localParts(Date.now()), keys = Object.keys(S.months || {}).filter(k => /^\d{4}-\d{2}$/.test(k) && (S.months[k] || 0) > 0).sort();
+  return keys.length && keys[0] < now.ym ? keys[0] : now.ym;
+}
+function stripItems(per, sel) {
+  const now = localParts(Date.now()), out = [];
+  if (per === "year") {
+    const y0 = Math.min(+firstYM().slice(0, 4), now.y - 1, +sel);
+    for (let y = y0; y <= now.y; y++) out.push({ v: y, l: y === now.y ? "今年" : y === now.y - 1 ? "去年" : y + "年" });
+  } else if (per === "month") {
+    let m = [firstYM(), shiftYM(now.ym, -1), sel].sort()[0];
+    for (; m <= now.ym; m = shiftYM(m, 1)) out.push({ v: m, l: m === now.ym ? "本月" : m === shiftYM(now.ym, -1) ? "上月" : `${m}月` });
+  } else {
+    const thisMon = mondayOf(now.ymd);
+    let w = [mondayOf(firstYM() + "-01"), addDays(thisMon, -7), sel].sort()[0];
+    for (; w <= thisMon; w = addDays(w, 7)) {
+      const e = addDays(w, 6), md = d => `${+d.slice(5, 7)}.${+d.slice(8)}`;
+      out.push({ v: w, l: w === thisMon ? "本周" : w === addDays(thisMon, -7) ? "上周" : `${w.slice(0, 4) === now.ymd.slice(0, 4) ? "" : w.slice(0, 4) + "."}${md(w)}-${md(e)}` });
+    }
+  }
+  return out;
+}
+function stripHtml(items, sel) {
+  return `<div class="hs" id="hs">${items.map(x => `<button data-hv="${x.v}"${String(x.v) === String(sel) ? ' class="on"' : ""}>${x.l}</button>`).join("")}</div>`;
+}
+function bindStrip(onPick) {
+  const h = $("#hs"); if (!h) return;
+  const on = h.querySelector(".on");
+  if (on) h.scrollLeft = Math.max(0, on.offsetLeft - h.offsetLeft - (h.clientWidth - on.offsetWidth) / 2);
+  h.querySelectorAll("[data-hv]").forEach(b => b.onclick = () => onPick(b.dataset.hv));
+}
+
 /* ---------- 月报 ---------- */
 function catBars(cats, total, sel) {
   const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
@@ -743,7 +777,8 @@ async function renderYear() {
   const avg = done.length ? Math.round(d.out / done.length) : 0;
   const hi = done.slice().sort((a, b) => b.out - a.out)[0];
   app.innerHTML = `
-    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${y} 年</h1><button class="circ" id="nx"${y >= cy ? " disabled" : ""}>›</button></div>
+    <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1 style="margin:6px 0">${y} 年</h1><span style="width:48px"></span></div>
+    ${stripHtml(stripItems("year", y), y)}
     <div class="card">
       <div class="s13">一年花了</div><div class="big">¥${yuan(d.out)}</div>
       <div class="row s13" style="margin-top:6px"><span>收入 <b style="color:var(--ok)">¥${yuan(d.inc)}</b>${d.inc ? ` · 结余 ¥${yuan(d.inc - d.out)}` : ""}</span><span>${d.n} 笔</span></div>
@@ -756,8 +791,8 @@ async function renderYear() {
     <div class="card"><div class="row"><b>✨ AI 年度小结</b><button class="link" id="ai">${d.summary ? "重新生成" : "生成"}</button></div>
       <div class="ai" id="ait">${d.summary ? esc(d.summary.text) : d.n ? '<span class="s13">点「生成」，AI 帮你回顾这一年</span>' : '<span class="s13">这一年还没账</span>'}</div></div>
     <button class="btn out" id="bk2">返回首页</button>`;
-  $("#pv").onclick = () => go("year", { y: y - 1 });
-  $("#nx").onclick = () => go("year", { y: y + 1 });
+  $("#bk").onclick = () => go("home");
+  bindStrip(v => { if (+v !== y) go("year", { y: +v }); });
   $("#bk2").onclick = () => go("home");
   app.querySelectorAll(".bars [data-ym]").forEach(x => x.onclick = () => go("month", { ym: x.dataset.ym }));
   $("#ai").onclick = async ev => {
@@ -840,9 +875,9 @@ async function renderChart() {
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><div class="seg ksw"><button data-k="out" class="${k === "out" ? "on" : ""}">支出</button><button data-k="in" class="${k === "in" ? "on" : ""}">收入</button></div><span style="width:48px"></span></div>
     <div class="seg per"><button data-p="week" class="${per === "week" ? "on" : ""}">周</button><button data-p="month" class="${per === "month" ? "on" : ""}">月</button><button data-p="year" class="${per === "year" ? "on" : ""}">年</button></div>
+    ${stripHtml(stripItems(per, at), at)}
     <div class="card">
-      <div class="row"><button class="circ" id="pv">‹</button><b style="font-size:17px">${label}</b><button class="circ" id="nx"${nextOk ? "" : " disabled"}>›</button></div>
-      <div class="s13" style="margin-top:10px">总${word}：<b style="color:var(--ink);font-size:17px">${yuan(total)}</b></div>
+      <div class="s13">${label} · 总${word}：<b style="color:var(--ink);font-size:17px">${yuan(total)}</b></div>
       <div class="s12">${unit}平均：${yuan(avg)}</div>
       ${lineSvg(pts, avg, sp ? V.pt : -1, ticks)}
       <div class="s12" style="min-height:18px">${sp ? `${per === "year" ? sp.l : dayName(sp.d)}：${word} ¥${yuan(sp.a)}${per === "year" ? ` · <button class="link" id="gom" style="font-size:12px;padding:0">看这个月 ›</button>` : ""}` : "点图上的某一天看金额，虚线是平均值"}</div>
@@ -855,9 +890,7 @@ async function renderChart() {
   $("#bk").onclick = $("#bk2").onclick = () => go("home");
   app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => re({ kind: b.dataset.k, sel: "", pt: null }));
   app.querySelectorAll("[data-p]").forEach(b => b.onclick = () => re({ per: b.dataset.p, sel: "", pt: null }));
-  const step = n => { const a = V.at; if (per === "year") a.year += n; else if (per === "month") a.month = shiftYM(a.month, n); else a.week = addDays(a.week, 7 * n); re({ sel: "", pt: null }); };
-  $("#pv").onclick = () => step(-1);
-  $("#nx").onclick = () => step(1);
+  bindStrip(v => { if (v === String(at)) return; V.at[per] = per === "year" ? +v : v; re({ sel: "", pt: null }); });
   app.querySelectorAll("[data-pt]").forEach(r => r.onclick = () => { V.pt = +r.dataset.pt; renderChart(); });
   const gm = $("#gom"); if (gm) gm.onclick = () => { V.at.month = sp.ym; re({ per: "month", sel: "", pt: null }); };
   app.querySelectorAll(".rk[data-c]").forEach(r => r.onclick = () => {
@@ -1232,7 +1265,8 @@ function billRows(table) {
     if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); if (ownCat) row.nc = 1; }
     if (/关闭|失败|撤销/.test(st)) { row.bad = 1; rows.push({ ...row, a: NaN }); continue; }
     // 退款：先收着，等会儿从原来那笔里扣
-    if (/退款/.test(st + ty + (k === "in" ? memo : "")) && (k === "in" || /^(不计收支|\/)?$/.test(io)) && !/已全额退款|已退款/.test(st)) { refunds.push(row); continue; }
+    // 鲨鱼记账等记账软件导出的表：每一笔都原样导入，备注里写了「退款」的收入也照样记成收入
+    if (!ownCat && /退款/.test(st + ty + (k === "in" ? memo : "")) && (k === "in" || /^(不计收支|\/)?$/.test(io)) && !/已全额退款|已退款/.test(st)) { refunds.push(row); continue; }
     if (isWx && /已全额退款/.test(st)) { refunds.push({ ...row, full: 1 }); continue; }
     if (!k) { row.skip = 1; rows.push(row); continue; }   // 不计收支、「/」：转给自己、提现、理财
     if (isWx) { const pm = st.match(/已退款[（(]?[¥￥]?([\d.]+)/); if (pm) { row.a = Math.max(0, a - parseFloat(pm[1])); if (!row.a) { refunds.push({ ...row, full: 1 }); continue; } } }
