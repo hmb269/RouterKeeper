@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.15";
+const VERSION = "4.16";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -667,7 +667,7 @@ async function freshMark(env, uid, add = [], move = []) {
   try { f = JSON.parse(await env.DB.get(k) || "null"); } catch {}
   if (!add.length && !move.some(e => f && f.ids && f.ids[e.id])) return f;
   // 半小时内又识别了几张：并到同一批里；隔得久了就重新算一批
-  if (add.length) { if (!f || !f.ids || Date.now() - f.at > 30 * 60e3) f = { at: 0, ids: {} }; f.at = Date.now(); }
+  if (add.length) f = { at: Date.now(), ids: {} };   // 每次新记的只框这一次的（一句话说了几笔就框那几笔），之前框着的回到自己的日期
   for (const e of add) f.ids[e.id] = e.d.slice(0, 7);
   for (const e of move) if (f.ids[e.id]) f.ids[e.id] = e.d.slice(0, 7);
   const ks = Object.keys(f.ids); if (ks.length > 60) for (const id of ks.slice(0, ks.length - 60)) delete f.ids[id];
