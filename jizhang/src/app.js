@@ -386,8 +386,7 @@ const pinned = () => PINAT && S && S.fresh && S.fresh.at === PINAT ? S.fresh.lis
 const unpin = list => { const p = pinned(); if (!p.length) return list; const ids = new Set(p.map(e => e.id)); return list.filter(e => !ids.has(e.id)); };
 function pinHtml() {
   const p = pinned();
-  if (!p.length) return "";
-  return `<div class="pinb"><div class="pinh"><span>${SVG.cam}刚截图识别的 ${p.length} 笔 · 先对一下</span><button class="link" id="pinok">对好了</button></div><div class="list">${p.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("")}</div><div class="pinf">点一笔可以改；下次打开会回到它自己的日期里</div></div>`;
+  return p.length ? `<div class="pinb"><div class="list">${p.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("")}</div></div>` : "";
 }
 function listPart(d) {
   const older = `<div id="olderBox"></div><div id="older" class="older"></div>`;
@@ -574,7 +573,6 @@ function renderHome() {
   // 首页上的账（这个月 + 往下滑加载的更早月份）放在同一个数组里，多选、点开改、删除都认得
   const all = unpin(d.list).concat(pinned()), after = async () => { await refreshOld(); userLoad(true); };
   bindList(all, after);
-  const pok = $("#pinok"); if (pok) pok.onclick = () => { PINAT = 0; render(); };
   setupOlder(d, all, after);
   setTimeout(prefetchAll, 1200);
   const say = $("#say");
@@ -617,8 +615,11 @@ async function saveItems(items, learn, single) {
   if ("fresh" in j) { S.fresh = j.fresh; pinSync(); }
   window.__hl = j.items.map(e => e.id);
   if (VIEW === "home") render(); else userLoad(true);
+  const dup = j.dup || [], dupT = dup.length ? `${dup.map(x => `${x.n} ¥${yuan(x.a)}`).join("；")} 之前记过，没再记` : "";
+  if (!j.items.length) { toast("这笔已经记过了：" + dupT.replace(/ 之前记过，没再记$/, ""), true); return j; }
   const e = j.items[0];
-  if (single || j.items.length === 1) toast(e.q ? `记好了：${e.n} ¥${yuan(e.a)}\n分类拿不准，点它选一下` : `✓ ${e.c} · ${e.n}${e.m ? " " + e.m : ""} ¥${yuan(e.a)}`);
+  if (dupT) toast(`✓ 记好了 ${j.items.length} 笔\n（${dupT}）`);
+  else if (single || j.items.length === 1) toast(e.q ? `记好了：${e.n} ¥${yuan(e.a)}\n分类拿不准，点它选一下` : `✓ ${e.c} · ${e.n}${e.m ? " " + e.m : ""} ¥${yuan(e.a)}`);
   else toast(`✓ 记好了 ${j.items.length} 笔，共 ¥${yuan(j.items.reduce((a, x) => a + (x.k === "out" ? x.a : 0), 0))}`);
   return j;
 }
@@ -735,7 +736,8 @@ async function sendShot(file) {
     const image = await shrink(file);
     const j = await api(UB + "/shot", { image, mime: "image/jpeg" });
     clearInterval(tick); $("#toast").className = "";
-    confirmSheet(j.items.map(x => ({ ...x, id: rid() })), "从图里认出来的，对一下");
+    // 认出来就直接记上，排在首页最上面（红框）；哪笔不对，点它改
+    await saveItems(j.items.map(x => ({ ...x, id: rid() })), []);
   } catch (e) { clearInterval(tick); fail(e.message === "Failed to fetch" ? new Error("网络不通，稍后再试") : e); }
   clearInterval(tick);
   BUSY = false;

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.6";
+const VERSION = "4.7";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -763,8 +763,21 @@ async function userApi(act, b, env, u, url) {
       return json({ items });
     }
     case "save": {
-      const items = (Array.isArray(b.items) ? b.items : []).slice(0, 50).map(e => cleanEntry(e, set));
+      let items = (Array.isArray(b.items) ? b.items : []).slice(0, 50).map(e => cleanEntry(e, set));
       if (!items.length) return json({ error: "没有要记的" }, 400);
+      // 截图识别完直接记：同一笔（金额、日期、时间、收支都一样）已经在账上，就不再记一遍
+      let dup = [];
+      if (!b.from && items.some(e => e.s === "shot")) {
+        const have = {};
+        await Promise.all([...new Set(items.map(e => e.d.slice(0, 7)))].map(async ym => { have[ym] = await getMonth(env, u.id, ym); }));
+        const keep = [];
+        for (const e of items) {
+          const same = x => x.id !== e.id && x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k;
+          if (e.s === "shot" && (have[e.d.slice(0, 7)].some(same) || keep.some(same))) dup.push(e); else keep.push(e);
+        }
+        items = keep;
+        if (!items.length) { const list = await getMonth(env, u.id, now.ym); return json({ ok: true, items, dup, list, fresh: await freshList(env, u.id, await freshMark(env, u.id), { [now.ym]: list }) }); }
+      }
       // 改了分类 → 记住：以后同样的名字就这样分
       if (Array.isArray(b.learn) && b.learn.length) await learn(env, u.id, set, items.filter(e => b.learn.includes(e.id)));
       await saveEntries(env, u.id, items);
@@ -776,7 +789,7 @@ async function userApi(act, b, env, u, url) {
       // 截图认出来、刚记上的：先排在首页最上面；改了日期的跟着挪
       const fr = b.from ? await freshMark(env, u.id, [], items) : await freshMark(env, u.id, items.filter(e => e.s === "shot"));
       const list = await getMonth(env, u.id, now.ym);
-      return json({ ok: true, items, list, fresh: await freshList(env, u.id, fr, { [now.ym]: list }) });
+      return json({ ok: true, items, dup, list, fresh: await freshList(env, u.id, fr, { [now.ym]: list }) });
     }
     case "del": {
       // groups：{ "2021-01": [id…], "2021-02": [id…] } 多选跨了好几个月，一次删完，目录只写一次
