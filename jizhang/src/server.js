@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.4";
+const VERSION = "2.5";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -656,7 +656,9 @@ async function renameCat(env, uid, from, to, k) {
 
 /* ---------- 导入：网页把支付宝/微信/其它账单读成一行一行，这里去重、分类 ---------- */
 // 支付宝自带的「交易分类」直接对上我们的分类
-const ALI_CAT = [[/餐饮|美食/, "吃喝"], [/交通|出行|加油|爱车/, "交通"], [/服饰|数码|电器|家居|美容|美妆|母婴|运动户外/, "购物"], [/日用|百货|超市|便利店/, "日用"], [/充值|缴费|通讯/, "话费网费"], [/住房|物业|房产/, "住房"], [/医疗|健康|药/, "医疗"], [/教育|培训|文具/, "孩子"], [/休闲|娱乐|文化|酒店|旅行|运动/, "娱乐"], [/红包|亲友|人情/, "人情"], [/生鲜|蔬菜|水果|菜/, "买菜"]];
+// 支付宝的「交易分类」、鲨鱼记账等记账软件的「类别」→ 我们的分类
+const ALI_CAT = [[/生鲜|蔬菜|买菜|肉蛋|粮油/, "买菜"], [/餐饮|美食|零食|水果|烟酒|饮料|早餐|午餐|晚餐|夜宵|外卖/, "吃喝"], [/交通|出行|加油|爱车|汽车|打车|停车/, "交通"], [/服饰|衣服|鞋|数码|电器|家电|美容|美妆|化妆|母婴|运动户外|购物|网购/, "购物"], [/日用|百货|超市|便利店|居家|家居|快递/, "日用"], [/充值|缴费|通讯|话费|网费|宽带/, "话费网费"], [/住房|物业|房产|房租|房贷|水电|维修|装修/, "住房"], [/医疗|健康|药|医院/, "医疗"], [/教育|培训|文具|孩子|学习|书籍|宝宝/, "孩子"], [/红包|亲友|人情|礼金|礼物|社交|长辈|请客|孝敬/, "人情"], [/休闲|娱乐|文化|酒店|旅行|旅游|运动|健身|游戏|电影|彩票|会员/, "娱乐"]];
+const ALI_CAT_IN = [[/工资|薪水|奖金|年终/, "工资"], [/红包|礼金|转账|亲友/, "红包转账"]];
 async function importRows(env, cfg, u, set, rows, dry) {
   const clean = [], skip = { dup: 0, bad: 0, self: 0 };
   for (const r of rows) {
@@ -666,7 +668,7 @@ async function importRows(env, cfg, u, set, rows, dry) {
     const k = r.k === "in" ? "in" : "out";
     const n = String(r.n || r.m || "").trim().slice(0, MAX_NAME) || "未命名";
     let c = set.cats.some(x => x.n === r.c && x.k === k) ? r.c : null;
-    if (!c && r.ac) for (const [re, cc] of ALI_CAT) if (re.test(r.ac) && set.cats.some(x => x.n === cc && x.k === k)) { c = cc; break; }
+    if (!c && r.ac) for (const [re, cc] of k === "in" ? ALI_CAT_IN : ALI_CAT) if (re.test(r.ac) && set.cats.some(x => x.n === cc && x.k === k)) { c = cc; break; }
     if (!c && /红包/.test(r.ty || "") && k === "out") c = "人情";
     if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in") c = "红包转账";
     const g = guessCat(n + " " + (r.m || ""), k, set);

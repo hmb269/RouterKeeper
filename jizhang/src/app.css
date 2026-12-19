@@ -118,8 +118,8 @@ select.field{height:46px;padding:0 10px}
 .uitem:last-child{border-bottom:0}
 .uitem .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .uitem .acts button{border:0;background:var(--chip);border-radius:12px;padding:6px 10px;font-size:13px;cursor:pointer}
-#toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translate(-50%,-140%);background:var(--ink);color:#fff;padding:11px 16px;border-radius:16px;font-size:14px;line-height:1.5;max-width:calc(100% - 32px);white-space:pre-line;z-index:99;transition:transform .25s;text-align:center}
-#toast.show{transform:translate(-50%,0)}
+#toast{opacity:0;visibility:hidden;pointer-events:none;position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translate(-50%,-120px);background:var(--ink);color:#fff;padding:11px 16px;border-radius:16px;font-size:14px;line-height:1.5;max-width:calc(100% - 32px);white-space:pre-line;z-index:99;transition:transform .25s,opacity .2s,visibility .25s;text-align:center}
+#toast.show{opacity:1;visibility:visible;pointer-events:auto;transform:translate(-50%,0)}
 #toast.bad{background:var(--bad)}
 #ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 4px);transform:translateX(-50%);z-index:60;background:rgba(255,255,255,.95);color:var(--acc);font-size:14px;font-weight:600;padding:8px 16px;border-radius:18px;box-shadow:0 6px 18px rgba(30,36,64,.15);pointer-events:none;opacity:0;transition:opacity .15s}
 .filters{display:flex;gap:8px;margin:10px 0}

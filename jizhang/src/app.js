@@ -767,7 +767,7 @@ const SRC = [
 const HOWTO = {
   ali: `<ol class="steps"><li>打开支付宝 → <b>我的</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>开具交易流水证明</b> → <b>用于个人对账</b></li><li>选时间范围，填邮箱，申请</li><li>邮件里的压缩包解压（密码在支付宝通知里），里面的 <b>.csv</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
   wx: `<ol class="steps"><li>打开微信 → <b>我</b> → <b>服务</b> → <b>钱包</b> → <b>账单</b></li><li>右上角 <b>…</b> → <b>下载账单</b> → <b>用于个人对账</b></li><li>选时间，发到邮箱</li><li>邮件里的压缩包解压（密码在微信支付公众号里），里面的 <b>.xlsx</b> 文件存到「文件」App</li><li>回到这里点下面的按钮，选这个文件</li></ol>`,
-  other: `<div class="help" style="margin:8px 0">别的记账软件导出的 CSV 或 Excel 都行，只要第一行有「日期/时间」和「金额」这样的表头。本记账本「全部 → 导出」的表格也能导回来。</div>`,
+  other: `<div class="help" style="margin:8px 0">鲨鱼记账、随手记、钱迹等记账软件导出的 CSV 或 Excel（.xlsx）都行，只要表头里有「日期/时间」和「金额」。它们原来的类别（餐饮、服饰、通讯…）会自动对到这里的分类。本记账本「全部 → 导出」的表格也能导回来。<br>老的 .xls 格式要先用 Excel 或 Numbers 另存成 .xlsx。</div>`,
 };
 function renderImport() {
   V.src = V.src || "ali";
@@ -925,7 +925,9 @@ function billRows(table) {
     if (isNaN(a) || a === 0) continue;
     let k = /收入/.test(io) ? "in" : /支出/.test(io) ? "out" : a < 0 ? "out" : "";
     a = Math.abs(a);
-    const row = { d: tt.d, t: tt.t || "12:00", a, k: k || "out", n: name && name !== "/" ? name : memo, m: memo && memo !== "/" && memo !== name ? memo : "", ty };
+    const cat0 = g(C.cat);
+    // 没有「商家/对方」这一列（鲨鱼记账等）：名字用备注，备注也没有就用它原来的类别
+    const row = { d: tt.d, t: tt.t || "12:00", a, k: k || "out", n: name && name !== "/" ? name : memo && memo !== "/" ? memo : cat0 || "未命名", m: memo && memo !== "/" && memo !== name && (name && name !== "/") ? memo : "", ty };
     if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); }
     if (/关闭|失败|撤销/.test(st)) { row.bad = 1; rows.push({ ...row, a: NaN }); continue; }
     // 退款：先收着，等会儿从原来那笔里扣
