@@ -92,6 +92,8 @@ const svgOf = (path, color, size = 22, sw = 1.9) => `<svg width="${size}" height
 function icHtml(c, size = 40) {
   const [bg, fg] = colOf(c), t = lay(), r = t === "a" ? Math.round(size / 3.1) : size / 2, isz = Math.round(size * 0.52);
   const box = (b, inner) => `<div class="ic" style="width:${size}px;height:${size}px;border-radius:${r}px;background:${b};color:${fg}">${inner}</div>`;
+  // 花呗：自己画的蓝底白字「花」，所有主题都用这个（不是支付宝的官方标志）
+  if (c === "花呗") return `<div class="ic ichb" style="width:${size}px;height:${size}px;border-radius:${r}px;font-size:${Math.round(size * 0.5)}px">花</div>`;
   if (t === "b") return box("var(--acc2)", CEMOJI[c] ? `<span style="font-size:${Math.round(size * 0.5)}px;line-height:1">${CEMOJI[c]}</span>` : esc(String(c).slice(0, 1)));
   if (t === "c") return CICON[c] ? box(fg, svgOf(CICON[c], "#fff", isz, 2)) : box(fg, `<span style="color:#fff">${esc(String(c).slice(0, 1))}</span>`);
   return CICON[c] ? box(bg, svgOf(CICON[c], fg, isz)) : box(bg, esc(String(c).slice(0, 1)));
@@ -207,7 +209,7 @@ function userLogin() {
   $("#pw").onkeydown = e => { if (e.key === "Enter") go(); };
 }
 const busy = () => BUSY || REC || SEL || document.querySelector(".mask") || document.activeElement?.id === "say" || ["set", "import", "short"].includes(VIEW);
-function go(view, opts = {}) { endSel(); VIEW = view; V = opts; scrollTo(0, 0); render(); }
+function go(view, opts = {}) { endSel(); if (view !== "home") OLD = null; VIEW = view; V = opts; scrollTo(0, 0); render(); if (window.__topUpd) window.__topUpd(); }
 function render() {
   if (!S) return;
   applyTheme();
@@ -290,12 +292,13 @@ function startSel(list, after) {
   SEL.draw = draw;
   draw();
 }
-function bindList(list, after) {
-  app.querySelectorAll("[data-selmode]").forEach(b => b.onclick = () => startSel(list, after));
+function bindList(list, after, root = app) {
+  root.querySelectorAll("[data-selmode]").forEach(b => b.onclick = () => startSel(list, after));
   const closeAll = except => app.querySelectorAll(".rw.open").forEach(o => o !== except && o.classList.remove("open"));
-  app.querySelectorAll(".rw").forEach(rw => {
+  root.querySelectorAll(".rw").forEach(rw => {
     const el = rw.querySelector(".it[data-id]");
-    if (!el) return;
+    if (!el || rw.dataset.b) return;
+    rw.dataset.b = "1";
     let sx = null, sy = 0, base = 0, dx = 0, moved = false, skip = false;
     el.addEventListener("pointerdown", e => { if (SEL) return; sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -84 : 0; });
     el.addEventListener("pointermove", e => {
@@ -364,9 +367,99 @@ function budgetLine(d) {
   return d.out > d.b ? `超预算 ¥${yuan(d.out - d.b)}` : `预算还剩 ¥${yuan(d.b - d.out)}${d.daysLeft > 0 ? ` · 每天 ¥${yuan(Math.floor((d.b - d.out) / d.daysLeft / 100) * 100)}` : ""}`;
 }
 function listPart(d) {
-  return d.list.length ? listHtml(d.list, 60) + (d.list.length > 60 ? `<button class="btn out" id="more">看这个月全部 ${d.list.length} 笔</button>` : "")
-    : `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`;
+  const older = `<div id="olderBox"></div><div id="older" class="older"></div>`;
+  if (d.list.length) return listHtml(d.list) + older;
+  if (olderYMs(d.now.ym).length) return `<div class="lsel"><button class="link" data-selmode>多选</button></div><div class="s13" style="text-align:center;margin:14px 0 4px">这个月还没记账</div>` + older;
+  return `<div class="empty">还没有账。<br>在下面说一句或打字，比如「<b>午饭 25</b>」<br>一句话说几笔也行：「早上包子八块，打车二十三」${S.ai ? "" : "<br><br>（管理员还没开 AI，现在只认「名称 金额」这种）"}</div>`;
 }
+/* 首页一直往下滑：这个月的账后面接着上个月、再上个月……直到最早一笔 */
+let OLD = null;   // { cur, yms: [已经加载的月份], lists: {月份: 账} }，离开首页就清掉
+function olderYMs(cur) { return Object.keys(S.months || {}).filter(k => /^\d{4}-\d\d$/.test(k) && k < cur && S.months[k] > 0).sort().reverse(); }
+const ymLong = ym => { const [y, m] = ym.split("-").map(Number); return y === localParts(Date.now()).y ? `${m} 月` : `${y} 年 ${m} 月`; };
+function monthDiv(ym, list) {
+  const o = sum(list), i = sum(list, "in");
+  return `<div class="mdiv"><b>${ymLong(ym)}</b><span>${list.length} 笔 · 支出 ¥${yuan(o)}${i ? ` · 收入 ¥${yuan(i)}` : ""}</span></div>`;
+}
+async function refreshOld() {
+  if (!OLD || !OLD.yms.length) return;
+  const r = await Promise.all(OLD.yms.map(ym => api(UB + "/month", { ym }).catch(() => null)));
+  OLD.yms.forEach((ym, i) => { if (r[i]) OLD.lists[ym] = r[i].list; });
+}
+function setupOlder(d, all, after) {
+  const box = $("#olderBox"), sen = $("#older");
+  if (window.__oldIO) { window.__oldIO.disconnect(); window.__oldIO = null; }
+  if (!box || !sen) return;
+  if (!OLD || OLD.cur !== d.now.ym) OLD = { cur: d.now.ym, yms: [], lists: {} };
+  const todo = olderYMs(d.now.ym);
+  const put = ym => {
+    const list = OLD.lists[ym] || [];
+    if (!list.length) return;
+    all.push(...list);
+    const sec = document.createElement("section");
+    sec.className = "oldm"; sec.dataset.ym = ym;
+    sec.innerHTML = monthDiv(ym, list) + listBody(list);
+    box.appendChild(sec);
+    bindList(all, after, sec);
+    if (SEL) SEL.draw();
+  };
+  OLD.yms.forEach(put);
+  const left = () => todo.filter(y => !OLD.yms.includes(y));
+  const tail = () => {
+    sen.onclick = null;
+    if (left().length) sen.innerHTML = `<span class="spin"></span>往下滑，接着看 ${ymLong(left()[0])}`;
+    else sen.innerHTML = todo.length || d.list.length ? `<i></i><span>到底了${todo.length ? `，最早的账在 ${ymLong(todo[todo.length - 1])}` : ""}</span><i></i>` : "";
+  };
+  let loading = false;
+  const more = async () => {
+    const l = left();
+    if (loading || !l.length) return;
+    loading = true;
+    const ym = l[0];
+    try {
+      const j = await api(UB + "/month", { ym });
+      if (VIEW !== "home" || !document.body.contains(box)) return;
+      OLD.lists[ym] = j.list; OLD.yms.push(ym); put(ym);
+    } catch (e) {
+      loading = false;
+      sen.innerHTML = "没加载出来，点这里再试一次";
+      sen.onclick = () => more();
+      return;
+    }
+    loading = false; tail();
+    if (sen.getBoundingClientRect().top < innerHeight + 800) more();
+  };
+  tail();
+  if (!left().length) return;
+  const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { rootMargin: "0px 0px 800px 0px" });
+  io.observe(sen); window.__oldIO = io;
+}
+
+/* 回到顶部：滑下去一段后，底部中间浮出一个小胶囊，写着现在看到的是几月，点一下回到最上面 */
+(function backToTop() {
+  const b = document.createElement("button");
+  b.id = "totop"; b.type = "button"; b.setAttribute("aria-label", "回到顶部");
+  document.body.appendChild(b);
+  let raf = 0, last = null;
+  const arrow = `<i><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></i>`;
+  const upd = () => {
+    raf = 0;
+    const show = scrollY > 650 && !document.querySelector(".mask");
+    b.classList.toggle("on", show);
+    b.classList.toggle("hi", !!document.querySelector(".dock,.dockB,.selbar"));
+    if (!show) return;
+    // 找屏幕顶上那一天属于哪个月（二分查找，几百个日期也不卡）
+    const hs = [...app.querySelectorAll(".dayh[data-day]")].filter(h => !h.closest(".cdet"));
+    let lo = 0, hi = hs.length - 1, at = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (hs[mid].getBoundingClientRect().top < 110) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+    const ym = at >= 0 ? hs[at].dataset.day.slice(0, 7) : "";
+    if (ym === last) return;
+    last = ym;
+    b.innerHTML = arrow + (ym ? `<b>${ymLong(ym)}</b><span>回到顶部</span>` : `<span>回到顶部</span>`);
+  };
+  addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(upd); }, { passive: true });
+  b.onclick = () => scrollTo({ top: 0, behavior: "smooth" });
+  window.__topUpd = () => { last = null; upd(); };
+})();
 const catCol = c => c === "其余" ? "#B8BCCF" : colOf(c)[1];
 const DARK = ["#FFD166", "#7EE0B5", "#8EC5FF", "#FF9EC4", "#C7B8FF", "rgba(255,255,255,.5)"];
 function homeA(d) {
@@ -453,7 +546,10 @@ function renderHome() {
     if (ymd.slice(0, 7) !== d.now.ym || d.list.some(e => e.d === ymd)) return go("month", { ym: ymd.slice(0, 7), day: ymd });
     toast(`${dayName(ymd)}没记账`, true);
   });
-  bindList(d.list, () => userLoad(true));
+  // 首页上的账（这个月 + 往下滑加载的更早月份）放在同一个数组里，多选、点开改、删除都认得
+  const all = d.list.slice(), after = async () => { await refreshOld(); userLoad(true); };
+  bindList(all, after);
+  setupOlder(d, all, after);
   const say = $("#say");
   say.oninput = () => { store("jz_say", say.value); bigSync(); };
   say.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addSay(); } };
