@@ -282,3 +282,8 @@ body.selecting .dock,body.selecting .dockB,body.selecting .dockfade{display:none
 .hs::-webkit-scrollbar{display:none}
 .hs button{flex:none;border:0;background:none;font-size:15px;color:var(--sub);padding:8px 10px 6px;border-bottom:2px solid transparent;scroll-snap-align:center;white-space:nowrap;cursor:pointer}
 .hs button.on{color:var(--ink);font-weight:700;border-bottom-color:var(--acc)}
+.dnc{padding:0 16px;text-align:center}
+.dnc b{white-space:nowrap;line-height:1.15}
+.cdet{margin:2px -6px 10px;border-radius:14px;background:var(--bg);overflow:hidden}
+.cdet .dayh{padding:8px 10px 4px;margin:0}
+.cdet .list{box-shadow:none;margin:0 6px 6px}

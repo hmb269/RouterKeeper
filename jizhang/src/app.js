@@ -207,6 +207,9 @@ function render() {
   ({ home: renderHome, chart: renderChart, budget: renderBudget, month: renderMonth, year: renderYear, all: renderAll, set: renderSet, import: renderImport, short: renderShort }[VIEW] || renderHome)();
 }
 
+// 圆环中间的数字：按字数缩小字号，保证放得进圈里不压到圆环
+function fitPx(t, w, max) { let u = 0; for (const ch of String(t)) u += /[\d¥]/.test(ch) ? 0.6 : /[.,]/.test(ch) ? 0.3 : 1; return Math.max(10, Math.min(max, Math.floor(w / Math.max(1, u)))); }
+
 /* ---------- 列表 ---------- */
 // 两种排法（设置里选）：按记账先后（新记的在最上面）／按账上的日期时间（按天分组）
 const shortDay = d => { const t = localParts(Date.now()), y = localParts(Date.now() - DAY), [yy, m, dd] = d.split("-").map(Number); return d === t.ymd ? "今天" : d === y.ymd ? "昨天" : (yy === t.y ? "" : yy + "年") + `${m}月${dd}日`; };
@@ -220,7 +223,8 @@ function listHtml(list, max, byTime) {
   return `<div class="lsel"><button class="link" data-selmode>多选</button></div>` + listBody(list, max, byTime);
 }
 function listBody(list, max, byTime) {
-  if (!byTime && (S?.sort || "time") === "at") {
+  // 和鲨鱼记账一样：新的日期在最上面，每天一组（几月几日 星期几 + 当天收支），每笔下面小字写分类和时间
+  if (false) {
     const arr = list.slice().sort((a, b) => (b.at || 0) - (a.at || 0) || (b.d + b.t).localeCompare(a.d + a.t));
     const shown = max ? arr.slice(0, max) : arr;
     return `<div class="dayh"><span>新记的在最上面</span><span>向左滑可以删除</span></div><div class="list">` + shown.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("") + "</div>";
@@ -353,7 +357,7 @@ function homeA(d) {
   return `
     <div class="top"><div><div class="kicker">${d.now.m}月${d.now.d}日 · 周${WK[new Date(d.now.ymd + "T00:00:00Z").getUTCDay()]}</div><div class="hname">${esc(S.name)}的账本</div></div><div class="lock">🔒 只有你能看</div></div>
     <div class="card sumA">
-      <div class="dn">${donutSvg(d.cats, 112, 13, catCol, "var(--bg)")}<div class="dnc"><small>${d.now.m} 月已花</small><b>¥${yuan(d.out)}</b></div></div>
+      <div class="dn">${donutSvg(d.cats, 112, 13, catCol, "var(--bg)")}<div class="dnc"><small>${d.now.m} 月已花</small><b style="font-size:${fitPx("¥" + yuan(d.out), 76, 20)}px">¥${yuan(d.out)}</b></div></div>
       <div class="sumR">${legend || '<div class="s13">还没有支出</div>'}
         ${d.b ? `<div class="barbg${d.out > d.b ? " over" : ""}"><div style="width:${Math.min(100, Math.round(d.out / d.b * 100))}%"></div></div>` : ""}
         <div class="s12">${budgetLine(d)}${d.inc ? ` · 收入 ¥${yuan(d.inc)}` : ""}</div></div>
@@ -720,11 +724,11 @@ function bindStrip(onPick) {
 }
 
 /* ---------- 月报 ---------- */
-function catBars(cats, total, sel) {
+function catBars(cats, total, sel, detail) {
   const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
   if (!arr.length) return '<div class="s13">还没有支出</div>';
   const max = arr[0][1];
-  return arr.map(([c, a]) => `<div class="cbar${sel === c ? " on" : ""}" data-c="${esc(c)}"><div class="row"><span style="display:flex;align-items:center;gap:8px">${icHtml(c, 26)}${esc(c)}</span><span>¥${yuan(a)} <span class="s12">${Math.round(a / total * 100)}%</span></span></div><div class="barbg"><div style="width:${Math.max(2, a / max * 100)}%;background:${colOf(c)[1]}"></div></div></div>`).join("");
+  return arr.map(([c, a]) => `<div class="cbar${sel === c ? " on" : ""}" data-c="${esc(c)}"><div class="row"><span style="display:flex;align-items:center;gap:8px">${icHtml(c, 26)}${esc(c)}</span><span>¥${yuan(a)} <span class="s12">${Math.round(a / total * 100)}%</span></span></div><div class="barbg"><div style="width:${Math.max(2, a / max * 100)}%;background:${colOf(c)[1]}"></div></div></div>${sel === c && detail ? `<div class="cdet">${detail}</div>` : ""}`).join("");
 }
 function sumCats(list, k = "out") { const r = {}; for (const e of list) if (e.k === k) r[e.c] = (r[e.c] || 0) + e.a; return r; }
 async function renderMonth() {
@@ -739,21 +743,27 @@ async function renderMonth() {
   const shown = V.cat ? list.filter(e => e.c === V.cat) : list;
   const diff = out - d.prevOut;
   app.innerHTML = `
-    <div class="hdr"><button class="circ" id="pv">‹</button><h1><button class="ympk" id="ymp">${ymName(ym)} <span>▾</span></button></h1><span class="circ" style="visibility:hidden"></span></div>
+    <div class="hdr"><button class="back" id="pv">‹ 返回</button><h1 style="margin:6px 0"><button class="ympk" id="ymp">${ymName(ym)} <span>▾</span></button></h1><span style="width:48px"></span></div>
     <div class="card">
       <div class="s13">支出</div><div class="big">¥${yuan(out)}</div>
       <div class="row s13" style="margin-top:6px"><span>${d.prevOut ? `比上个月${diff >= 0 ? "多" : "少"} ¥${yuan(Math.abs(diff))}` : "上个月没记账"}</span><span>${list.length} 笔${inc ? ` · 收入 <b style="color:var(--ok)">¥${yuan(inc)}</b>` : ""}</span></div>
     </div>
-    <div class="card"><div class="row" style="margin-bottom:4px"><b>花在哪了</b><span class="s12">${V.cat ? "点同一个取消" : "点一项只看它"}</span></div>${catBars(cats, out, V.cat)}</div>
+    <div class="card"><div class="row" style="margin-bottom:4px"><b>花在哪了</b><span class="s12">${V.cat ? "再点一下收起" : "点一项展开明细"}</span></div>${catBars(cats, out, V.cat, V.cat ? listBody(shown) : "")}</div>
     <div class="card"><div class="row"><b>✨ AI 小结</b><button class="link" id="ai">${d.summary ? "重新生成" : "生成"}</button></div>
       <div class="ai" id="ait">${d.summary ? esc(d.summary.text) : list.length ? '<span class="s13">点「生成」，AI 帮你看看这个月钱花哪了、怎么省</span>' : '<span class="s13">这个月还没账</span>'}</div></div>
-    <h2>${V.cat ? esc(V.cat) + " 的账" : "这个月的账"}<small>${V.cat ? "¥" + yuan(sum(shown)) : ""}</small></h2>
-    ${listHtml(shown) || '<div class="empty">没有</div>'}
+    <h2>这个月的账</h2>
+    ${listHtml(list) || '<div class="empty">没有</div>'}
     <button class="btn out" id="bk2">返回首页</button>`;
   $("#pv").onclick = () => go("home");
   $("#ymp").onclick = () => pickYM(ym, v => { if (v !== ym) go("month", { ym: v }); });
   $("#bk2").onclick = () => go("home");
-  app.querySelectorAll(".cbar").forEach(x => x.onclick = () => { V.cat = V.cat === x.dataset.c ? "" : x.dataset.c; renderMonth(); });
+  app.querySelectorAll(".cbar").forEach(x => x.onclick = () => {
+    const keep = x.getBoundingClientRect().top;
+    V.cat = V.cat === x.dataset.c ? "" : x.dataset.c; renderMonth();
+    // 点的那一项留在原来的位置，明细就在它下面展开
+    const nx = [...app.querySelectorAll(".cbar")].find(y => y.dataset.c === x.dataset.c);
+    if (nx) scrollBy(0, nx.getBoundingClientRect().top - keep);
+  });
   bindList(list, () => { V.data = null; renderMonth(); });
   $("#ai").onclick = async ev => {
     if (!list.length) return toast("这个月还没账", true);
@@ -829,11 +839,11 @@ function lineSvg(pts, avg, sel, ticks) {
   for (const [p, i] of live) h += `<rect x="${(x(i) - (W - L - R) / Math.max(1, n - 1) / 2).toFixed(1)}" y="0" width="${((W - L - R) / Math.max(1, n - 1)).toFixed(1)}" height="${H}" fill="transparent" data-pt="${i}"/>`;
   return h + "</svg>";
 }
-function rankHtml(cats, total, kind) {
+function rankHtml(cats, total, kind, detail) {
   const arr = Object.entries(cats).sort((a, b) => b[1] - a[1]);
   if (!arr.length) return `<div class="empty" style="padding:24px 0">这段时间没有${kind === "in" ? "收入" : "支出"}</div>`;
   const max = arr[0][1];
-  return arr.map(([c, a]) => `<div class="rk${V.sel === c ? " on" : ""}" data-c="${esc(c)}">${icHtml(c, 38)}<div class="rkr"><div class="row"><span><b>${esc(c)}</b> <span class="s12">${(a / total * 100).toFixed(1)}%</span></span><span>${yuan(a)}</span></div><div class="rkb"><i style="width:${Math.max(1.5, a / max * 100)}%"></i></div></div></div>`).join("");
+  return arr.map(([c, a]) => `<div class="rk${V.sel === c ? " on" : ""}" data-c="${esc(c)}">${icHtml(c, 38)}<div class="rkr"><div class="row"><span><b>${esc(c)}</b> <span class="s12">${(a / total * 100).toFixed(1)}%</span></span><span>${yuan(a)}</span></div><div class="rkb"><i style="width:${Math.max(1.5, a / max * 100)}%"></i></div></div></div>${V.sel === c && detail ? `<div class="cdet">${detail}</div>` : ""}`).join("");
 }
 async function renderChart() {
   const now = localParts(Date.now());
@@ -883,8 +893,7 @@ async function renderChart() {
       <div class="s12" style="min-height:18px">${sp ? `${per === "year" ? sp.l : dayName(sp.d)}：${word} ¥${yuan(sp.a)}${per === "year" ? ` · <button class="link" id="gom" style="font-size:12px;padding:0">看这个月 ›</button>` : ""}` : "点图上的某一天看金额，虚线是平均值"}</div>
     </div>
     <h2>${word}排行榜</h2>
-    <div class="card rank">${rankHtml(cats, total, k)}</div>
-    ${shown ? `<h2>${esc(V.sel)}<small>¥${yuan(sum(shown, k))}</small></h2>${listHtml(shown, 0, true)}` : ""}
+    <div class="card rank">${rankHtml(cats, total, k, shown ? listBody(shown, 0, true) : "")}</div>
     <button class="btn out" id="bk2">返回首页</button>`;
   const re = (o = {}) => { Object.assign(V, o); scrollTo(0, 0); renderChart(); };
   $("#bk").onclick = $("#bk2").onclick = () => go("home");
@@ -896,8 +905,10 @@ async function renderChart() {
   app.querySelectorAll(".rk[data-c]").forEach(r => r.onclick = () => {
     const c = r.dataset.c;
     if (per === "year") return go("all", { f: { q: "", y: String(at), c, k } });
+    const keep = r.getBoundingClientRect().top;
     V.sel = V.sel === c ? "" : c; renderChart();
-    if (V.sel) setTimeout(() => { const h = [...app.querySelectorAll("h2")].pop(); if (h) h.scrollIntoView({ behavior: "smooth", block: "start" }); }, 30);
+    const nx = [...app.querySelectorAll(".rk[data-c]")].find(y => y.dataset.c === c);
+    if (nx) scrollBy(0, nx.getBoundingClientRect().top - keep);
   });
   if (shown) bindList(shown, () => { V.cache = {}; userLoad(true).then(() => VIEW === "chart" && renderChart()); });
 }
@@ -919,7 +930,8 @@ async function renderBudget() {
   const rows = Object.entries(cb).filter(([c]) => catsOf("out").includes(c)).sort((x, y) => y[1] - x[1]);
   const cbSum = rows.reduce((s, [, a]) => s + a, 0);
   app.innerHTML = `
-    <div class="hdr"><button class="circ" id="pv">‹</button><h1>${ymName(ym)}预算</h1><button class="circ" id="nx"${ym >= now.ym ? " disabled" : ""}>›</button></div>
+    <div class="hdr"><button class="back" id="pv">‹ 返回</button><h1 style="margin:6px 0">${ymName(ym)}预算</h1><span style="width:48px"></span></div>
+    ${stripHtml(stripItems("month", ym), ym)}
     <div class="card">
       <div class="row"><b>${m}月总预算</b><button class="link" id="ed">编辑</button></div>
       <div class="bgt">
@@ -938,8 +950,8 @@ async function renderBudget() {
     <button class="btn acc" id="addcb">＋ 添加分类预算</button>
     <button class="btn out" id="bk2">返回首页</button>`;
   $("#bk2").onclick = () => go("home");
-  $("#pv").onclick = () => { V.ym = shiftYM(ym, -1); renderBudget(); };
-  $("#nx").onclick = () => { V.ym = shiftYM(ym, 1); renderBudget(); };
+  $("#pv").onclick = () => go("home");
+  bindStrip(v => { if (v !== ym) { V.ym = v; renderBudget(); } });
   const save = async (data, msg) => { try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg); renderBudget(); } catch (e) { fail(e); } };
   $("#ed").onclick = () => sheet("每月总预算", `<input class="field" id="bv" inputmode="decimal" placeholder="比如 3000，空着就是不设" value="${b ? b / 100 : ""}"><button class="btn pri" id="ok">保存</button><div class="help" style="margin-top:8px">每个月都按这个数算，首页也会显示还剩多少。</div>`, (mm, close) => {
     mm.querySelector("#ok").onclick = () => { close(); save({ budget: Math.round((parseFloat(mm.querySelector("#bv").value) || 0) * 100) }, "总预算已保存"); };
@@ -1027,9 +1039,6 @@ function renderSet() {
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>设置</h1><span style="width:48px"></span></div>
     <div class="card"><b>主题</b><div class="s12" style="margin:2px 0 10px">点一下马上换，每台手机都会跟着变</div>
       <div class="themes">${THEMES.map(([k, n, bg, ac]) => `<button data-th="${k}" class="${theme() === k ? "on" : ""}"><b style="background:${k === "c" ? `linear-gradient(150deg,${bg},${ac})` : bg}"><i style="background:${k === "c" ? "#fff" : ac}"></i><i style="background:${k === "c" ? "rgba(255,255,255,.5)" : ac};opacity:.45"></i><em>${k === "b" ? "🍜" : svgOf(CICON["餐饮"], k === "c" ? "#fff" : ac, 18)}</em></b>${n}</button>`).join("")}</div></div>
-    <div class="card"><b>账单怎么排</b>
-      <div class="seg" style="margin-top:10px;background:var(--bg)"><button data-sort="at" class="${(S.sort || "time") === "at" ? "on" : ""}">新记的在最上面</button><button data-sort="time" class="${(S.sort || "time") === "time" ? "on" : ""}">按日期分天</button></div>
-      <div class="s12" style="margin-top:8px">${(S.sort || "time") === "at" ? "刚记的不管是几点花的，都排第一个，补记早上的也看得到" : "和鲨鱼记账一样，按花钱的日期排，每天一组，写着几月几日星期几和当天花了多少"}</div></div>
     <div class="card"><div class="row"><b>每月预算</b><span class="s13">${S.budget ? "¥" + yuan(S.budget) : "没设"}</span></div>
       <div class="row2" style="margin-top:8px"><input class="field" id="bd" inputmode="numeric" placeholder="比如 5000，不想设就空着" value="${S.budget ? S.budget / 100 : ""}"><button class="btn pri" id="bds" style="flex:0 0 90px;margin:0;height:46px">保存</button></div></div>
     <div class="card"><b>支出分类</b><div class="s12" style="margin:2px 0 12px">点一个可以改名或删掉</div>${grid(outs, "out")}
@@ -1047,7 +1056,6 @@ function renderSet() {
   const saveSet = async (data, msg) => {
     try { const j = await api(UB + "/settings", data); Object.assign(S, j); delete S.ok; toast(msg || "已保存"); renderSet(); } catch (e) { fail(e); }
   };
-  app.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { if (b.dataset.sort !== (S.sort || "time")) saveSet({ sort: b.dataset.sort }, "排序已改"); });
   app.querySelectorAll("[data-th]").forEach(b => b.onclick = async () => {
     const t = b.dataset.th; if (t === theme()) return;
     S.theme = t; store("jz_theme", t); applyTheme(t); renderSet(); toast("换好了，回首页看看");
