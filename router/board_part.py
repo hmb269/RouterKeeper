@@ -804,6 +804,10 @@ def _air_rules_eval(d):
             s["active"] = bool(_air_vstate(vid))
         c = _air_cond(r, float(v))
         s["cond"] = c
+        pk = _air["pushed"].get(rid)
+        if pk and pk.get("on") and not pk.get("off"):
+            pk["max"] = max(float(v), pk.get("max", float(v)))
+            pk["min"] = min(float(v), pk.get("min", float(v)))
         if c == s["active"]:
             s["since"] = None
             continue
@@ -864,7 +868,9 @@ def _air_rule_out(r, virt):
             "active": bool(v.get("on")) if v else bool(s.get("active")),
             "cond": s.get("cond"), "pending": int(time.time() - s["since"]) if s.get("since") else 0,
             "dev_name": (v.get("name") or "") if v else "", "dev_type": (v.get("type") or "") if v else "",
-            "dev_ok": v is not None}
+            "dev_ok": v is not None,
+            "to": r.get("to") if isinstance(r.get("to"), list) else None,
+            "msg_on": str(r.get("msg_on") or ""), "msg_off": str(r.get("msg_off") or "")}
 
 
 def air_status(data):
@@ -934,6 +940,7 @@ def air_save(data):
                 "metric": metric, "mode": mode, "lo": lo, "hi": hi,
                 "hold": max(0, min(7200, int(r.get("hold") or 0))), "clear": max(0, min(7200, int(r.get("clear") or 0))),
                 "vid": int(r.get("vid") or 0)}
+        rule.update(_air_rule_push_fields(r))
         nt = str(r.get("new_type") or "")
         if not rule["vid"]:
             if nt not in AIR_DEV_TYPES:
@@ -1063,8 +1070,8 @@ def _air_push_save(d):
         _write_json(AIR_FILE, c)
 
 
-def _air_send(title, text, force=False):
-    ids = _air_channels()
+def _air_send(title, text, force=False, ids=None):
+    ids = _air_channels() if ids is None else [str(x) for x in ids]
     if not ids:
         if force:
             raise ApiError("还没选推送渠道")
@@ -1194,37 +1201,117 @@ def air_report(data):
     return {"text": title + "\n" + body, "title": title, "body": body, "results": res}
 
 
+AIR_VARS = ("{名称}", "{项目}", "{数值}", "{等级}", "{条件}", "{持续}", "{最高}", "{最低}")
+
+
+def _air_rule_push_fields(r):
+    """规则里和推送有关的三项:to = 通知谁(None 跟推送设置走),msg_on / msg_off = 自定义内容(空 = 用默认)"""
+    out = {}
+    to = r.get("to")
+    out["to"] = [str(x) for x in to][:8] if isinstance(to, list) else None
+    for k in ("msg_on", "msg_off"):
+        out[k] = str(r.get(k) or "").strip()[:300]
+    return out
+
+
+def _air_rule_ids(r):
+    """这条规则发给谁:规则里选了就按规则,没选就跟推送设置"""
+    return [str(x) for x in r["to"]] if isinstance(r.get("to"), list) else None
+
+
+def _air_cond_text(r):
+    k = r.get("metric") or "co2"
+    lo, hi = float(r.get("lo") or 0), float(r.get("hi") or 0)
+    u = AIR_UNIT.get(k, "")
+    return {"above": f"高于 {lo:g}{u}", "below": f"低于 {lo:g}{u}",
+            "between": f"在 {lo:g}~{hi:g}{u} 之间", "outside": f"超出 {lo:g}~{hi:g}{u}"}.get(r.get("mode") or "above", "")
+
+
+def _air_fill(tpl, r, v, mins=None, mx=None, mn=None):
+    k = r.get("metric") or "co2"
+    vals = {"{名称}": r.get("name") or "", "{项目}": AIR_NAME.get(k, k), "{数值}": _air_v(k, v),
+            "{等级}": _air_lv(k, v), "{条件}": _air_cond_text(r),
+            "{持续}": _dur_cn(max(1, mins)) if mins is not None else "",
+            "{最高}": _air_v(k, mx if mx is not None else v), "{最低}": _air_v(k, mn if mn is not None else v)}
+    for a, b in vals.items():
+        tpl = tpl.replace(a, b)
+    return tpl
+
+
+def _air_split(text):
+    """自定义内容:第一行当标题,后面的当正文(企业微信里第一行上面还有日期时间星期)"""
+    lines = [x.rstrip() for x in str(text).strip().split("\n")]
+    return lines[0], "\n".join(lines[1:]).strip()
+
+
+def _air_alert_msg(r, on, v, mins=None, mx=None, mn=None):
+    """返回 (标题, 正文)"""
+    k = r.get("metric") or "co2"
+    tpl = (r.get("msg_on") if on else r.get("msg_off")) or ""
+    if tpl.strip():
+        return _air_split(_air_fill(tpl, r, v, mins, mx, mn))
+    if on:
+        held = int(r.get("hold") or 0)
+        tip = {"co2": "开窗通通风吧", "pm25": "关窗，开净化器", "tvoc": "开窗散散味",
+               "hum": "开除湿机，或者空调开除湿" if (r.get("mode") or "above") == "above" else "开加湿器"}.get(k, "")
+        lines = ["", _air_line(k, v), _air_cond_text(r) + (f"，已持续 {held // 60} 分钟" if held >= 60 else "")]
+        if tip:
+            lines.append(f"👉 {tip}")
+        return f"⚠️ {r.get('name')}", "\n".join(lines)
+    return f"✅ {r.get('name')} · 恢复了", "\n".join(["", _air_line(k, v), f"超标持续了约 {_dur_cn(max(1, mins or 1))}"])
+
+
 def _air_alert(r, on, v):
     p = _air_push_cfg()
     if not p["alert"] or r.get("push") is False:
         return
-    k = r.get("metric") or "co2"
     rid = r.get("id")
     now = time.monotonic()
     last = _air["pushed"].get(rid) or {}
+    ids = _air_rule_ids(r)
     if on:
         if now - (last.get("on") or 0) < AIR_ALERT_GAP:
             last["skipped"] = True                     # 刚推过,这次不推;恢复时也就不推
             _air["pushed"][rid] = last
             return
-        _air["pushed"][rid] = {"on": now}
-        lo, hi = r.get("lo") or 0, r.get("hi") or 0
-        u = AIR_UNIT.get(k, "")
-        cond = {"above": f"高于 {lo:g}{u}", "below": f"低于 {lo:g}{u}",
-                "between": f"在 {lo:g}~{hi:g}{u} 之间", "outside": f"超出 {lo:g}~{hi:g}{u}"}.get(r.get("mode") or "above", "")
-        held = int(r.get("hold") or 0)
-        tip = {"co2": "开窗通通风吧", "pm25": "关窗，开净化器", "tvoc": "开窗散散味",
-               "hum": "开除湿机，或者空调开除湿" if (r.get("mode") or "above") == "above" else "开加湿器"}.get(k, "")
-        lines = ["", _air_line(k, v), cond + (f"，已持续 {held // 60} 分钟" if held >= 60 else "")]
-        if tip:
-            lines.append(f"👉 {tip}")
-        _air_send(f"⚠️ {r.get('name')}", "\n".join(lines))
+        _air["pushed"][rid] = {"on": now, "max": v, "min": v}
+        _air_send(*_air_alert_msg(r, True, v), ids=ids)
     else:
         if not p["recover"] or not last.get("on") or last.get("skipped") or last.get("off"):
             return
         last["off"] = now
         mins = int((now - last["on"]) / 60)
-        _air_send(f"✅ {r.get('name')} · 恢复了", "\n".join(["", _air_line(k, v), f"超标持续了约 {_dur_cn(max(1, mins))}"]))
+        _air_send(*_air_alert_msg(r, False, v, mins, last.get("max"), last.get("min")), ids=ids)
+
+
+def air_rule_test(data):
+    """规则编辑页「推一条试试」:按这条规则(还没保存也行)的通知人和内容,用现在的读数各推一条"""
+    r = data.get("rule") if isinstance(data.get("rule"), dict) else {}
+    k = str(r.get("metric") or "co2")
+    if k not in AIR_KEYS:
+        raise ApiError("读数选得不对")
+    rule = {"name": str(r.get("name") or "").strip()[:16] or "测试", "metric": k,
+            "mode": str(r.get("mode") or "above"), "lo": float(r.get("lo") or 0),
+            "hi": float(r["hi"]) if r.get("hi") is not None else None, "hold": int(r.get("hold") or 0)}
+    rule.update(_air_rule_push_fields(r))
+    d = _board_cache.get("air") or {}
+    v = d.get(k)
+    v = float(v) if v is not None else float(rule["lo"])
+    ids = _air_rule_ids(rule)
+    if ids is None:
+        ids = _air_channels()
+    if not ids:
+        raise ApiError("没选通知谁")
+    which = str(data.get("which") or "on")
+    msgs = []
+    if which in ("on", "both"):
+        msgs.append(_air_alert_msg(rule, True, v))
+    if which in ("off", "both"):
+        msgs.append(_air_alert_msg(rule, False, v, 25, v, v))
+    res = []
+    for t, b in msgs:
+        res += send_to(ids, "[测试] " + t, b)
+    return {"results": res, "text": "\n\n".join(t + ("\n" + b if b else "") for t, b in msgs)}
 
 
 def _air_daily_text(now=None):
@@ -1574,6 +1661,10 @@ def _board_until(s):
     return end
 
 
+# 家庭看板图标（180x180，Safari 书签 / 添加到主屏幕用）
+BOARD_ICON180 = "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"
+
+
 def _board_http(handler, method):
     """内网通道里处理 /board 开头的请求。返回 True 表示处理了。"""
     from urllib.parse import urlparse, parse_qs
@@ -1594,6 +1685,16 @@ def _board_http(handler, method):
 
     def js(code, obj):
         send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    if u.path == "/board/icon.png" and method == "GET":       # 书签 / 主屏幕图标，不用口令
+        body = base64.b64decode(BOARD_ICON180)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Cache-Control", "max-age=86400")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
 
     if not hmac.compare_digest(key.encode(), str(c.get("key")).encode()):
         if u.path == "/board" and method == "GET":

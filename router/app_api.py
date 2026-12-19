@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.7"
+VERSION = "12.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -5594,6 +5594,10 @@ def _board_until(s):
     return end
 
 
+# 家庭看板图标（180x180，Safari 书签 / 添加到主屏幕用）
+BOARD_ICON180 = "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"
+
+
 def _board_http(handler, method):
     """内网通道里处理 /board 开头的请求。返回 True 表示处理了。"""
     from urllib.parse import urlparse, parse_qs
@@ -5614,6 +5618,16 @@ def _board_http(handler, method):
 
     def js(code, obj):
         send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    if u.path == "/board/icon.png" and method == "GET":       # 书签 / 主屏幕图标，不用口令
+        body = base64.b64decode(BOARD_ICON180)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Cache-Control", "max-age=86400")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
 
     if not hmac.compare_digest(key.encode(), str(c.get("key")).encode()):
         if u.path == "/board" and method == "GET":
@@ -6064,6 +6078,8 @@ BOARD_HTML = r'''<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="家庭看板">
 <title>家庭看板</title>
+<link rel="apple-touch-icon" href="/board/icon.png">
+<link rel="icon" href="/board/icon.png">
 <style>
 :root{--bg1:#060a18;--bg2:#152448;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.62);--fg3:rgba(243,245,250,.36);--card:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--acc12:rgba(143,180,255,.12);--acc22:rgba(143,180,255,.22);--warn:#ffb45e;--ok:#7be0a6}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;cursor:pointer}
@@ -6624,6 +6640,8 @@ BOARD_PHONE_HTML = r'''<!doctype html>
 <meta name="apple-mobile-web-app-title" content="家庭看板">
 <meta name="theme-color" content="__BG1__">
 <title>家庭看板</title>
+<link rel="apple-touch-icon" href="/board/icon.png">
+<link rel="icon" href="/board/icon.png">
 <style>
 /* 手机版:只有天气、空气、NBA,一屏放完。尺寸全用 rem,脚本按屏幕大小算 1rem 是多少(设计稿 420x912 时 1rem=10px) */
 :root{--bg1:__BG1__;--bg2:__BG2__;--acc:#8fb4ff;--fg:#f3f5fa;--fg2:rgba(243,245,250,.74);--fg3:rgba(243,245,250,.6);--card:rgba(255,255,255,.06);--line:rgba(255,255,255,.12);--acc22:rgba(143,180,255,.2);--ok:#7be0a6;--mid:#f2d16b;--cold:#94c4ff;--warn:#ffb45e;--bad:#ff8a7a}
