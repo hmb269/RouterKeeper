@@ -359,3 +359,14 @@ html[data-theme="d"] .btn.acc{background:#F5C518;color:#1F1F1F}
 .edrow .edd{flex:0 0 40%}.edrow .edt{flex:0 0 24%}
 .edrow .field{padding-left:9px;padding-right:6px}
 .edsh .row2>*{min-width:0}
+/* 管理页：登录设备 */
+.accrow{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;margin-top:8px;padding:9px 12px;border:0;border-radius:12px;background:var(--chip);color:var(--sub);font-size:13px;text-align:left;cursor:pointer;line-height:1.45}
+.accrow>span:last-child{font-size:18px;opacity:.5;flex:none}
+.acctx{min-width:0}
+.accbad{display:inline-block;margin-left:6px;color:var(--bad);font-weight:600}
+.acci{padding:10px 0;border-top:1px solid var(--line);font-size:14px;line-height:1.5}
+.acci .row{align-items:flex-start}
+.acci.bad .acct{color:var(--bad)}
+.acct{font-weight:600}.accd{color:var(--ink)}.accw{color:var(--faint);font-size:13px;word-break:break-all}
+.acci .link{font-size:14px;padding:4px 0 0}
+.acctag{font-size:12px;font-weight:500;color:var(--bad);background:rgba(214,69,61,.1);padding:2px 8px;border-radius:10px}

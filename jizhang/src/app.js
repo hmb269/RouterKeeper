@@ -143,8 +143,17 @@ function toast(msg, bad) {
   clearTimeout(t._h);
   t._h = setTimeout(() => (t.className = bad ? "bad" : ""), Math.min(7000, Math.max(bad ? 4000 : 2600, String(msg).length * 110)));
 }
+// 告诉服务器这是什么设备（屏幕大小、是不是从主屏幕图标打开、安卓型号），管理页的「登录设备」用
+let DEVH = null;
+async function devHeader() {
+  if (DEVH) return DEVH;
+  const h = { s: `${screen.width}x${screen.height}@${Math.round((devicePixelRatio || 1) * 10) / 10}`, pwa: (navigator.standalone || matchMedia("(display-mode: standalone)").matches) ? 1 : 0, tp: navigator.maxTouchPoints || 0 };
+  try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) { const v = await Promise.race([navigator.userAgentData.getHighEntropyValues(["model"]), new Promise(r => setTimeout(r, 300))]); if (v && v.model) h.model = v.model; } } catch {}
+  return (DEVH = encodeURIComponent(JSON.stringify(h)));
+}
 async function api(path, data) {
-  const opt = data === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
+  const dh = { "x-jz-dev": await devHeader() };
+  const opt = data === undefined ? { headers: dh } : { method: "POST", headers: { "content-type": "application/json", ...dh }, body: JSON.stringify(data) };
   let res, j;
   try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error("网络不通，稍后再试"); }
   if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
@@ -1693,9 +1702,14 @@ function renderAdmin() {
     <div class="card" style="padding:4px 18px">${a.users.map(u => `<div class="uitem" data-id="${u.id}">
       <div class="row"><b>${esc(u.name)}</b><span class="s13">记了 ${u.count} 笔</span></div>
       <div class="s12">月报推送：${esc(pushName(u.push))}${u.push && !u.report ? "（已关）" : ""}</div>
+      ${accRow(u.last)}
       <div class="acts"><button data-a="link">复制链接</button><button data-a="push">月报推送</button><button data-a="pass">改密码</button><button data-a="more">更多</button></div>
     </div>`).join("") || '<div class="empty">还没有人，点下面加一个</div>'}</div>
     <button class="btn acc" id="addu">＋ 加一个人</button>
+    <h2>登录提醒</h2>
+    <div class="card"><div class="help" style="margin-top:0">有人在<b>陌生设备</b>上打开账本、或 1 小时内输错 3 次密码，就推送给你。设成可信的设备不推。</div>
+      <div class="row" style="margin-top:10px"><span>推送到</span><span class="s13">${esc(pushName(a.alert))}</span></div>
+      <div class="row2"><button class="btn out" id="alset">${a.alert ? "改推送方式" : "设置推送"}</button>${a.alert ? '<button class="btn out" id="altest">发条测试</button>' : ""}</div></div>
     <h2>AI</h2>
     <div class="card">
       <div class="kv">
@@ -1724,8 +1738,10 @@ function renderAdmin() {
   });
   app.querySelectorAll(".uitem[data-id]").forEach(el => {
     const u = a.users.find(x => x.id === el.dataset.id);
-    el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ link: () => copy(linkOf(u), "链接"), push: () => pushSheet(u), pass: () => passSheet(u), more: () => moreSheet(u) })[b.dataset.a]());
+    el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ link: () => copy(linkOf(u), "链接"), push: () => pushSheet(u), pass: () => passSheet(u), more: () => moreSheet(u), acc: () => accSheet(u) })[b.dataset.a]());
   });
+  $("#alset").onclick = alertSheet;
+  const alt = $("#altest"); if (alt) alt.onclick = () => act("alerttest", {}, "发出去了，看看收到没有");
   $("#aiset").onclick = aiSheet;
   $("#aitest").onclick = () => sheet("试一句", `<input class="field" id="ts" value="早上包子八块，打车二十三，晚上吃火锅两百一"><button class="btn pri" id="ok">试</button><div id="tr" class="help" style="margin-top:10px"></div>`, m => {
     m.querySelector("#ok").onclick = async ev => {
@@ -1757,30 +1773,89 @@ function moreSheet(u) {
     m.querySelector("#dl").onclick = () => confirm(`删除「${u.name}」和他记的 ${u.count} 笔账？删了找不回来。`) && confirm("真的删？") && act("deluser", { id: u.id }, "已删除", close);
   });
 }
+// 选推送方式（月报和登录提醒共用）
+function pushBody(t, p, extra) {
+  return `
+    <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["wxbot", "群机器人"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="help" style="margin-top:8px">会发给这个应用「可见范围」里的人，不用填成员账号。</div><details style="margin-top:8px"${p.user && p.user !== "@all" ? " open" : ""}><summary class="s13" style="cursor:pointer">只发给某几个人（一般不用）</summary><input class="field" id="pu" style="margin-top:8px" placeholder="成员账号，多个用 | 隔开；不填就是所有人" value="${esc(p.user && p.user !== "@all" ? p.user : "")}"></details>` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
+    ${t === "wxbot" ? (A.bots.length ? `<div class="lbl">发到哪个群</div><select class="field" id="pbt">${A.bots.map(x => `<option value="${x.id}"${p.bot === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="note">群里的人都能看到</div>` : '<div class="note">先在管理页下面加一个群机器人</div>') : ""}
+    ${t === "bark" ? `<div class="lbl">Bark 地址（App 里复制，形如 https://api.day.app/xxxx）</div><input class="field" id="pb" value="" placeholder="${p.type === "bark" ? "已填写，不改就空着" : ""}">` : ""}
+    ${t === "pushplus" ? `<div class="lbl">PushPlus token</div><input class="field" id="pp" value="" placeholder="${p.type === "pushplus" ? "已填写，不改就空着" : ""}">` : ""}
+    ${extra || ""}`;
+}
+function pushData(m, t) {
+  const q = s => m.querySelector(s)?.value || "";
+  return { type: t, bot: q("#pbt"), app: q("#pa"), user: q("#pu"), url: q("#pb"), token: q("#pp") };
+}
 function pushSheet(u) {
   const p = u.push || { type: "" };
-  const body = t => `
-    <div class="chips" id="pt">${[["", "不推"], ["wxapp", "企业微信"], ["wxbot", "群机器人"], ["bark", "Bark"], ["pushplus", "PushPlus"]].map(([k, n]) => `<button data-t="${k}" class="${t === k ? "on" : ""}">${n}</button>`).join("")}</div>
-    ${t === "wxapp" ? (A.apps.length ? `<div class="lbl">企业微信应用</div><select class="field" id="pa">${A.apps.map(x => `<option value="${x.id}"${p.app === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="help" style="margin-top:8px">月报会发给这个应用「可见范围」里的人，不用填成员账号。</div><details style="margin-top:8px"${p.user && p.user !== "@all" ? " open" : ""}><summary class="s13" style="cursor:pointer">只发给某几个人（一般不用）</summary><input class="field" id="pu" style="margin-top:8px" placeholder="成员账号，多个用 | 隔开；不填就是所有人" value="${esc(p.user && p.user !== "@all" ? p.user : "")}"></details>` : '<div class="note">先在管理页下面加一个企业微信应用</div>') : ""}
-    ${t === "wxbot" ? (A.bots.length ? `<div class="lbl">发到哪个群</div><select class="field" id="pbt">${A.bots.map(x => `<option value="${x.id}"${p.bot === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><div class="note">群里的人都能看到这个人的月报</div>` : '<div class="note">先在管理页下面加一个群机器人</div>') : ""}
-    ${t === "bark" ? `<div class="lbl">Bark 地址（App 里复制，形如 https://api.day.app/xxxx）</div><input class="field" id="pb" value="">` : ""}
-    ${t === "pushplus" ? `<div class="lbl">PushPlus token</div><input class="field" id="pp" value="">` : ""}
+  const body = t => pushBody(t, p, `
     ${t ? `<label class="row" style="margin-top:12px;justify-content:flex-start;gap:8px"><input type="checkbox" id="rp"${u.report !== false ? " checked" : ""}> 每月 1 号推月报</label>` : ""}
     <button class="btn pri" id="ok">保存</button>
-    ${u.push ? '<div class="row2"><button class="btn out" id="ts">发条测试</button><button class="btn out" id="rn">现在发上个月月报</button></div>' : ""}`;
+    ${u.push ? '<div class="row2"><button class="btn out" id="ts">发条测试</button><button class="btn out" id="rn">现在发上个月月报</button></div>' : ""}`);
   sheet(`${esc(u.name)} 的月报推送`, `<div id="pb0"></div>`, (m, close) => {
     let t = p.type || "";
     const draw = () => {
       m.querySelector("#pb0").innerHTML = body(t);
       m.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { t = b.dataset.t; draw(); });
-      m.querySelector("#ok").onclick = () => {
-        const q = s => m.querySelector(s)?.value || "";
-        act("push", { id: u.id, type: t, bot: q("#pbt"), app: q("#pa"), user: q("#pu"), url: q("#pb"), token: q("#pp"), report: m.querySelector("#rp") ? m.querySelector("#rp").checked : true }, "已保存", close);
-      };
+      m.querySelector("#ok").onclick = () => act("push", { id: u.id, ...pushData(m, t), report: m.querySelector("#rp") ? m.querySelector("#rp").checked : true }, "已保存", close);
       const ts = m.querySelector("#ts"); if (ts) ts.onclick = () => act("pushtest", { id: u.id }, "发出去了，看看收到没有");
       const rn = m.querySelector("#rn"); if (rn) rn.onclick = () => act("reportnow", { id: u.id }, "月报发出去了");
     };
     draw();
+  });
+}
+function alertSheet() {
+  const p = A.alert || { type: "" };
+  sheet("登录提醒推送到哪", `<div class="help" style="margin:-4px 0 10px">有人在陌生设备上打开账本、或连续输错密码时推送给你。一般选你自己收月报的那个。</div><div id="pb0"></div>`, (m, close) => {
+    let t = p.type || "";
+    const draw = () => {
+      m.querySelector("#pb0").innerHTML = pushBody(t, p, `<button class="btn pri" id="ok">保存</button>`);
+      m.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { t = b.dataset.t; draw(); });
+      m.querySelector("#ok").onclick = () => act("alert", pushData(m, t), t ? "已保存，可以点「发条测试」试试" : "已关闭登录提醒", close);
+    };
+    draw();
+  });
+}
+// 名字下面那一栏：最近一次用什么设备打开
+function agoText(t) {
+  const m = Math.floor((Date.now() - t) / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return m + " 分钟前";
+  if (m < 1440) return Math.floor(m / 60) + " 小时前";
+  const q = localParts(t);
+  return m < 7 * 1440 ? Math.floor(m / 1440) + " 天前" : `${q.m}月${q.d}日`;
+}
+function accRow(l) {
+  const txt = !l || !l.t ? "还没有打开记录" : `最近打开：${esc(l.os.split(" · ")[0])} · ${esc(l.br)} · ${esc(l.where)} · ${agoText(l.t)}`;
+  const warn = l && l.bad ? `<span class="accbad">⚠️ ${l.bad} 次陌生设备</span>` : "";
+  return `<button class="accrow" data-a="acc"><span class="acctx">📱 ${txt}${warn}</span><span>›</span></button>`;
+}
+async function accSheet(u) {
+  let j;
+  try { j = await api("/api/admin/access", { id: u.id }); } catch (e) { return fail(e); }
+  const K = { open: "打开", login: "登录", fail: "❌ 密码错" };
+  const when = t => { const q = localParts(t); return `${q.m}月${q.d}日 ${q.hm}`; };
+  const rows = j.list.map((x, i) => `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
+      <div class="acct">${when(x.t)} · ${K[x.kind] || x.kind}${x.ok ? "" : ' <span class="acctag">陌生设备</span>'}</div>
+      <div class="accd">${esc(x.os)} · ${esc(x.br)}${x.scr ? " · 屏幕 " + esc(x.scr) : ""}</div>
+      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div>
+      ${x.ok || j.list.findIndex(y => y.dk === x.dk) !== i ? "" : `<button class="link" data-tr="${i}">是他的，设为可信设备</button>`}</div>`).join("");
+  const trs = j.trust.map((x, i) => `<div class="acci"><div class="row"><div><div class="accd">${esc(x.os)}</div><div class="accw">屏幕 ${esc(x.dk.split("|")[1] || "不知道")}${x.last ? " · 最近 " + agoText(x.last) : ""}${x.auto ? " · 自动加的（他最常用的）" : ""}</div></div><button class="link" data-un="${i}">移除</button></div></div>`).join("");
+  sheet(`${esc(u.name)} 的登录设备`, `
+    ${A.alert ? "" : '<div class="note">还没设「登录提醒」的推送，陌生设备只记下来、不会推给你。在管理页「登录提醒」里设一下。</div>'}
+    <div class="lbl" style="margin-top:0">可信设备（${j.trust.length}）</div>
+    <div class="help" style="margin-bottom:4px">按「哪种设备 + 屏幕大小」认：系统升级、换浏览器、换网络都还算同一台；同型号的两台手机分不出来。</div>
+    ${trs || '<div class="s13" style="padding:8px 0">还没有。他下次打开时，那台会自动当成可信设备。</div>'}
+    <div class="lbl">最近打开</div>
+    <div class="help" style="margin-bottom:4px">同一台设备、同一个网络 6 小时内只记一次。快捷指令记账不算打开。</div>
+    ${rows || '<div class="s13" style="padding:8px 0">还没有记录。新版本部署之后，他再打开时才会开始记。</div>'}
+    ${j.list.length ? `<button class="btn out" id="accc">清空打开记录（可信设备留着）</button>` : ""}`, (m, close) => {
+    const again = () => { close(); accSheet(u); };
+    m.querySelectorAll("[data-tr]").forEach(b => b.onclick = async () => { const x = j.list[+b.dataset.tr]; if (await act("trust", { id: u.id, dk: x.dk, on: true }, "已设为可信，这台以后不推了")) again(); });
+    m.querySelectorAll("[data-un]").forEach(b => b.onclick = async () => { const x = j.trust[+b.dataset.un]; if (!confirm(`把「${x.os}」从可信设备里移除？以后它再打开会推送给你。`)) return; if (await act("trust", { id: u.id, dk: x.dk, on: false }, "已移除")) again(); });
+    const c = m.querySelector("#accc");
+    if (c) c.onclick = () => confirm("清空打开记录？可信设备不会删。") && act("accclear", { id: u.id }, "已清空", close);
   });
 }
 function botSheet(x) {

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.17";
+const VERSION = "4.18";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -158,8 +158,12 @@ async function route(req, env, ctx) {
     if (act === "login") {
       const lock = await checkLock(env, ip);
       if (lock) return json({ error: lock }, 429);
-      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) return json({ error: await addFail(env, ip) }, 401);
+      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) {
+        await track(env, u, req, ip, "fail").catch(() => {});
+        return json({ error: await addFail(env, ip) }, 401);
+      }
       await clearFail(env, ip);
+      await track(env, u, req, ip, "login").catch(() => {});
       const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
       return json({ ok: true }, 200, [cookie("jz_u", tok, 400 * 86400)]);
     }
@@ -167,9 +171,123 @@ async function route(req, env, ctx) {
       const s = await verify(env, getCookie(req, "jz_u"));
       if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
     }
+    // 记一下用什么设备打开的（快捷指令走的是另一个地址，不记）
+    if (act === "" && !url.searchParams.has("poll")) await track(env, u, req, ip, "open").catch(() => {});
     return userApi(act, body, env, u, url);
   }
   return json({ error: "找不到" }, 404);
+}
+
+/* ---------- 登录设备：什么设备、在哪、什么网络；陌生设备打开就推送给你 ---------- */
+function devOf(req) {
+  const ua = String(req.headers.get("user-agent") || "");
+  let hint = {};
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get(DEV_HDR) || "{}")) || {}; } catch {}
+  let os = "未知设备", m;
+  if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
+    // 按屏幕大小猜大概是哪款 iPhone
+    const IP = { "320x568@2": "SE 一代/5s", "375x667@2": "6/7/8/SE", "414x736@3": "6/7/8 Plus", "375x812@3": "X/XS/11 Pro/12 mini/13 mini", "414x896@2": "XR/11", "414x896@3": "XS Max/11 Pro Max",
+      "390x844@3": "12/13/14/16e", "428x926@3": "12/13 Pro Max/14 Plus", "393x852@3": "14 Pro/15/15 Pro/16", "430x932@3": "14 Pro Max/15 Plus/15 Pro Max/16 Plus", "402x874@3": "16 Pro/17/17 Pro", "440x956@3": "16 Pro Max/17 Pro Max", "420x912@3": "Air" };
+    const sc = String(hint.s || "").replace(/^(\d+)x(\d+)@(\d).*$/, (_, w, h, r) => `${Math.min(w, h)}x${Math.max(w, h)}@${r}`);
+    os = `iPhone${IP[sc] ? " " + IP[sc] : ""} · iOS ${m[1]}${m[2] && m[2] !== "0" ? "." + m[2] : ""}`;
+  }
+  else if ((m = ua.match(/iPad.*? OS (\d+)_?(\d+)?/))) os = `iPad · iPadOS ${m[1]}`;
+  else if (/Android/.test(ua)) {
+    m = ua.match(/Android ([\d.]+)/);
+    let model = String(hint.model || "");
+    if (!model) { const mm = ua.match(/Android [\d.]+;(?:\s*[^;)]*;)*?\s*([^;)]+?)(?:\s+Build\/|\))/); if (mm && mm[1] !== "K" && !/^wv$|^[a-z]{2}[-_][A-Za-z]{2}$/.test(mm[1])) model = mm[1]; }
+    os = `安卓${model ? " · " + model : ""}${m ? " · Android " + m[1].split(".")[0] : ""}`;
+  } else if (/Macintosh/.test(ua)) os = hint.tp > 1 ? "iPad（桌面模式）" : "Mac 电脑";
+  else if (/Windows/.test(ua)) os = "Windows 电脑";
+  else if (/Linux/.test(ua)) os = "Linux";
+  const br = /MicroMessenger/.test(ua) ? "微信里打开" : /wxwork/.test(ua) ? "企业微信里打开" : /\bQQ\//.test(ua) ? "QQ 里打开" : /MQQBrowser/.test(ua) ? "QQ 浏览器"
+    : /UCBrowser/.test(ua) ? "UC 浏览器" : /Quark/.test(ua) ? "夸克" : /baiduboxapp/.test(ua) ? "百度 App" : /HuaweiBrowser/.test(ua) ? "华为浏览器"
+    : /MiuiBrowser/.test(ua) ? "小米浏览器" : /HeyTapBrowser/.test(ua) ? "OPPO 浏览器" : /VivoBrowser/.test(ua) ? "vivo 浏览器" : /EdgiOS|EdgA|Edg\//.test(ua) ? "Edge"
+    : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox/.test(ua) ? "Firefox" : /Safari/.test(ua) ? (hint.pwa ? "主屏幕图标" : "Safari") : hint.pwa ? "主屏幕图标" : "浏览器";
+  const cf = req.cf || {};
+  const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
+  return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
+}
+// 可信设备按「哪种设备 + 屏幕大小」认：系统升级、换浏览器（Safari / 主屏幕图标）、换网络都还算同一台
+function devKey(d) { return String(d.os || "").replace(/\s·\s(iOS|iPadOS|Android)\s[\d.]+$/, "") + "|" + String(d.scr || "").replace(/@.*$/, ""); }
+// 旧的记录里没有「可信设备」：只把最常用的那台（和用过 3 次以上的）当可信，偶尔冒出来的设备不算，到管理页自己决定
+function accFix(A) {
+  A = A && typeof A === "object" ? A : {};
+  if (!Array.isArray(A.list)) A.list = [];
+  if (!A.nt || typeof A.nt !== "object") A.nt = {};
+  if (!A.trust || typeof A.trust !== "object") {
+    A.trust = {};
+    const n = {}, info = {};
+    for (const x of A.list) if (x.kind !== "fail") { const k = devKey(x); n[k] = (n[k] || 0) + 1; info[k] = info[k] ? { ...info[k], t: x.t } : { t: x.t, os: x.os, last: x.t }; }
+    const ks = Object.keys(n).sort((a, b) => n[b] - n[a]);
+    ks.forEach((k, i) => { if (i === 0 || n[k] >= 3) A.trust[k] = { ...info[k], auto: 1 }; });
+  }
+  delete A.devs;
+  return A;
+}
+const accSeen = new Map();
+async function track(env, u, req, ip, kind) {
+  const d = devOf(req), dk = devKey(d), now = Date.now();
+  // 同一台设备、同一个浏览器、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + dk + "|" + d.br + "|" + ip;
+  if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
+  const A = accFix(await getJ(env, "acc:" + u.id, null));
+  const last = A.list.find(x => x.kind !== "fail" && devKey(x) === dk && x.br === d.br && x.ip === ip);
+  if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
+  accSeen.set(mk, now);
+  // 第一次有人用：那台就是他自己的，直接当可信
+  if (kind !== "fail" && !Object.keys(A.trust).length && !A.list.some(x => x.kind !== "fail")) A.trust[dk] = { t: now, os: d.os, auto: 1 };
+  const ok = !!A.trust[dk];
+  if (ok && kind !== "fail") Object.assign(A.trust[dk], { last: now, os: d.os });
+  A.list.unshift({ t: now, kind, ip, ...d, ...(ok ? {} : { neu: 1 }) });
+  A.list = A.list.slice(0, 40);
+  const tk = Object.keys(A.trust);
+  if (tk.length > 30) for (const k of tk.sort((a, b) => (A.trust[a].last || A.trust[a].t) - (A.trust[b].last || A.trust[b].t)).slice(0, tk.length - 30)) delete A.trust[k];
+  for (const k of Object.keys(A.nt)) if (now - A.nt[k] > 7 * 864e5) delete A.nt[k];
+  const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
+  let msg = "";
+  // 陌生设备：同一台一天最多推一次，直到你把它设成可信
+  if (!ok && kind !== "fail" && now - (A.nt[dk] || 0) > 20 * 3600e3) {
+    A.nt[dk] = now;
+    msg = `🔔 「${u.name}」的${APP_NAME}在一台陌生设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n是他们自己的：到管理页点名字下面的「📱」那一栏，把这台设成可信设备，以后就不推了。\n不是的话：${accFixHint(u)}`;
+  }
+  if (kind === "fail") {
+    const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
+    if (n === 3) msg = `⚠️ 「${u.name}」的${APP_NAME} 1 小时内输错密码 ${n} 次\n${desc}`;
+  }
+  await putJ(env, "acc:" + u.id, A);
+  if (msg) await accNotify(env, msg).catch(() => {});
+}
+// 管理页用：打开记录 + 可信设备
+function accView(A) {
+  A = accFix(A);
+  return {
+    list: A.list.map(x => ({ ...x, dk: devKey(x), ok: !!A.trust[devKey(x)] })),
+    trust: Object.entries(A.trust).map(([dk, v]) => ({ dk, os: v.os, t: v.t, last: v.last || 0, auto: !!v.auto })).sort((a, b) => (b.last || b.t) - (a.last || a.t)),
+  };
+}
+async function accTrust(env, uid, dk, on) {
+  const A = accFix(await getJ(env, "acc:" + uid, null));
+  dk = String(dk || "").slice(0, 120);
+  if (!dk) throw new Error("没选设备");
+  if (on) { const x = A.list.find(y => devKey(y) === dk); A.trust[dk] = { t: Date.now(), os: x ? x.os : dk.split("|")[0], last: x ? x.t : 0 }; delete A.nt[dk]; }
+  else delete A.trust[dk];
+  await putJ(env, "acc:" + uid, A);
+}
+function accLast(A) {
+  if (!A) return null;
+  A = accFix(A);
+  const l = A.list.find(x => x.kind !== "fail");
+  const bad = A.list.filter(x => x.neu && Date.now() - x.t < 7 * 864e5 && !A.trust[devKey(x)]).length;
+  return l ? { t: l.t, os: l.os, br: l.br, where: l.where, neu: !A.trust[devKey(l)], bad } : bad ? { bad } : null;
+}
+const DEV_HDR = "x-jz-dev", APP_NAME = "记账本";
+const accFixHint = u => "到管理页给 TA 改密码（他所有手机都要重新登录），必要时换个新链接。";
+// 推送到管理页「登录提醒」里设的地方
+async function accNotify(env, text) {
+  const cfg = await getCfg(env);
+  if (!cfg.alert) throw new Error("还没设登录提醒推送");
+  await sendPush(env, cfg, cfg.alert, "记账本登录提醒", text);
 }
 
 /* ---------- 账目存储：每人每月一个 KV（e:<uid>:<YYYY-MM>），另有月份目录 mi:<uid> ---------- */
@@ -1059,6 +1177,16 @@ async function shortcutApi(req, env, code, url) {
 }
 
 /* ---------- 管理接口：只管用户、推送、AI；看不到任何人的账 ---------- */
+// 推送方式（月报、登录提醒共用）：type 空 = 不推；Bark/PushPlus 不重填就沿用原来的
+function pushOf(b, cfg, old) {
+  const t = b.type;
+  if (!t) return null;
+  if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return { error: "先选企业微信应用" }; const user = String(b.user || "").trim().replace(/[,，、\s]+/g, "|").slice(0, 200); return { type: t, app: b.app, user: user || "@all" }; }
+  if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return { error: "先选一个群机器人" }; return { type: t, bot: b.bot }; }
+  if (t === "bark") { const x = String(b.url || "").trim(); if (!x && old && old.type === t) return old; if (!/^https:\/\/[^\s]+$/.test(x)) return { error: "Bark 地址要以 https:// 开头" }; return { type: t, url: x }; }
+  if (t === "pushplus") { const x = String(b.token || "").trim(); if (!x && old && old.type === t) return old; if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return { error: "PushPlus token 不对" }; return { type: t, token: x }; }
+  return { error: "不认识的推送方式" };
+}
 async function adminApi(act, b, env) {
   const users = await getUsers(env);
   const saveUsers = () => putJ(env, "users", users);
@@ -1067,10 +1195,16 @@ async function adminApi(act, b, env) {
   switch (act) {
     case "state": {
       const counts = {};
-      for (const u of users) { const mi = await getJ(env, "mi:" + u.id, {}); counts[u.id] = Object.values(mi).reduce((a, n) => a + n, 0); }
+      const lastAcc = {};
+      for (const u of users) {
+        const [mi, A] = await Promise.all([getJ(env, "mi:" + u.id, {}), getJ(env, "acc:" + u.id, null)]);
+        counts[u.id] = Object.values(mi).reduce((a, n) => a + n, 0);
+        lastAcc[u.id] = accLast(A);
+      }
       return json({
         version: VERSION,
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false, last: lastAcc[u.id] || null })),
+        alert: pubPush(cfg.alert),
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret ? "已填写" : "" })),
         bots: cfg.bots.map(x => ({ id: x.id, name: x.name, key: botKey(x.url), used: users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === x.id).map(u => u.name) })),
         ai: { bound: !!env.AI, hasDs: !!cfg.dsKey, hasZhipu: !!cfg.zhipuKey, dsModel: cfg.dsModel || "", zhipuModel: cfg.zhipuModel || "", visionModel: cfg.visionModel || "", first: cfg.aiFirst || "" },
@@ -1105,21 +1239,44 @@ async function adminApi(act, b, env) {
       const u = findU();
       const mi = await getJ(env, "mi:" + u.id, {});
       for (const ym of Object.keys(mi)) await delK(env, `e:${u.id}:${ym}`);
-      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id);
+      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id); await delK(env, "acc:" + u.id);
       users.splice(users.indexOf(u), 1);
       await saveUsers();
       return json({ ok: true });
     }
     case "push": {
-      const u = findU(), t = b.type;
-      if (!t) delete u.push;
-      else if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return json({ error: "先选企业微信应用" }, 400); const user = String(b.user || "").trim().replace(/[,，、\s]+/g, "|").slice(0, 200); u.push = { type: t, app: b.app, user: user || "@all" }; }
-      else if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return json({ error: "先选一个群机器人" }, 400); u.push = { type: t, bot: b.bot }; }
-      else if (t === "bark") { const x = String(b.url || "").trim(); if (!/^https:\/\/[^\s]+$/.test(x)) return json({ error: "Bark 地址要以 https:// 开头" }, 400); u.push = { type: t, url: x }; }
-      else if (t === "pushplus") { const x = String(b.token || "").trim(); if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return json({ error: "PushPlus token 不对" }, 400); u.push = { type: t, token: x }; }
-      else return json({ error: "不认识的推送方式" }, 400);
+      const u = findU(), p = pushOf(b, cfg, u.push);
+      if (p && p.error) return json(p, 400);
+      if (p) u.push = p; else delete u.push;
       u.report = b.report !== false;
       await saveUsers();
+      return json({ ok: true });
+    }
+    case "alert": {
+      const p = pushOf(b, cfg, cfg.alert);
+      if (p && p.error) return json(p, 400);
+      if (p) cfg.alert = p; else delete cfg.alert;
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "alerttest": {
+      if (!cfg.alert) return json({ error: "还没设登录提醒推送" }, 400);
+      await sendPush(env, cfg, cfg.alert, "记账本登录提醒", "🔔 记账本登录提醒测试：以后有人在陌生设备上打开记账本、或连续输错密码，会推到这里。");
+      return json({ ok: true });
+    }
+    case "access": {
+      const u = findU();
+      return json({ ok: true, ...accView(await getJ(env, "acc:" + u.id, null)) });
+    }
+    case "trust": {
+      const u = findU();
+      await accTrust(env, u.id, b.dk, !!b.on);
+      return json({ ok: true });
+    }
+    case "accclear": {
+      const u = findU(), A = accFix(await getJ(env, "acc:" + u.id, null));
+      A.list = [];
+      await putJ(env, "acc:" + u.id, A);
       return json({ ok: true });
     }
     case "pushtest": {
@@ -1161,6 +1318,7 @@ async function adminApi(act, b, env) {
     case "delbot": {
       const used = users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === b.id);
       if (used.length) return json({ error: `还有人用这个机器人收月报：${used.map(u => u.name).join("、")}，先给他们换掉` }, 400);
+      if (cfg.alert && cfg.alert.type === "wxbot" && cfg.alert.bot === b.id) return json({ error: "登录提醒在用这个机器人，先在「登录提醒」里换掉" }, 400);
       cfg.bots = cfg.bots.filter(x => x.id !== b.id);
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
@@ -1173,6 +1331,7 @@ async function adminApi(act, b, env) {
     }
     case "delapp": {
       if (users.some(u => u.push && u.push.app === b.id)) return json({ error: "还有人用这个应用收月报，先给他们换掉" }, 400);
+      if (cfg.alert && cfg.alert.app === b.id) return json({ error: "登录提醒在用这个应用，先在「登录提醒」里换掉" }, 400);
       cfg.apps = cfg.apps.filter(a => a.id !== b.id);
       await putJ(env, "cfg", cfg);
       return json({ ok: true });

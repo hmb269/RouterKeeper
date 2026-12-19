@@ -294,3 +294,8 @@ html,body{overscroll-behavior-y:contain}
 .pldays>div span{color:#6B7090;white-space:nowrap}
 .pldays>div b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pldays>div.off b{color:#A0A4B8;font-weight:400}
+.acctx{min-width:0}
+.accbad{display:inline-block;margin-left:6px;color:#DC2626;font-weight:600}
+.acctag{font-size:12px;font-weight:500;color:#DC2626;background:rgba(220,38,38,.1);padding:2px 8px;border-radius:10px}
+.acclink{display:block;background:none;border:0;padding:4px 0 0;color:#6C5CE7;font-size:14px;cursor:pointer;flex:none}
+.accrw{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}

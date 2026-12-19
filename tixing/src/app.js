@@ -1019,7 +1019,7 @@ function renderAdmin() {
       <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
       <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
-      <button class="accrow" data-acc="${u.id}">📱 ${u.last ? `最近打开：${esc(u.last.os.split(" · ")[0])} · ${esc(u.last.br)} · ${esc(u.last.where)} · ${agoText(u.last.t)}` : "还没有打开记录"}<span>›</span></button>
+      <button class="accrow" data-acc="${u.id}"><span class="acctx">📱 ${u.last && u.last.t ? `最近打开：${esc(u.last.os.split(" · ")[0])} · ${esc(u.last.br)} · ${esc(u.last.where)} · ${agoText(u.last.t)}` : "还没有打开记录"}${u.last && u.last.bad ? `<span class="accbad">⚠️ ${u.last.bad} 次陌生设备</span>` : ""}</span><span>›</span></button>
       <div class="chl"><div class="lbl" style="margin-top:4px">他们能推给</div>
         ${u.ch.length ? u.ch.map(ch => `<div class="chrow" data-u="${u.id}" data-c="${ch.id}"><div class="n">${esc(ch.name)}</div><div class="t">${esc(ch.label)}</div></div>`).join("") : `<div class="sm">还没有，点「加推送对象」</div>`}</div>
       <div class="acts"><button data-addch="${u.id}">加推送对象</button><button data-view="${u.id}">看他们的提醒</button><button data-pass="${u.id}">${u.hasPass ? "换密码" : "设密码"}</button><button data-more="${u.id}">更多</button></div>
@@ -1278,17 +1278,25 @@ async function accSheet(u) {
   let j;
   try { j = await api("/api/admin/access", { id: u.id }); } catch (e) { return fail(e); }
   const K = { open: "打开", login: "登录", fail: "❌ 密码错" };
-  const rows = j.list.map(x => { const q = localParts(x.t); return `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
-      <div class="acct">${q.m}月${q.d}日 ${q.hm} · ${K[x.kind] || x.kind}${x.neu ? ` <span class="sytag">新设备</span>` : ""}</div>
+  const rows = j.list.map((x, i) => { const q = localParts(x.t); return `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
+      <div class="acct">${q.m}月${q.d}日 ${q.hm} · ${K[x.kind] || x.kind}${x.ok ? "" : ' <span class="acctag">陌生设备</span>'}</div>
       <div class="accd">${esc(x.os)} · ${esc(x.br)}${x.scr ? " · 屏幕 " + esc(x.scr) : ""}</div>
-      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div></div>`; }).join("");
-  sheet(`${esc(u.name)} 的打开记录`, `<div class="help" style="margin:-4px 0 10px">同一台设备、同一个网络 6 小时内只记一次。你用管理员身份打开不算。共见过 ${j.devs} 台设备。</div>
+      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div>
+      ${x.ok || j.list.findIndex(y => y.dk === x.dk) !== i ? "" : `<button class="acclink" data-tr="${i}">是他们的，设为可信设备</button>`}</div>`; }).join("");
+  const trs = j.trust.map((x, i) => `<div class="acci accrw"><div><div class="accd">${esc(x.os)}</div><div class="accw">屏幕 ${esc(x.dk.split("|")[1] || "不知道")}${x.last ? " · 最近 " + agoText(x.last) : ""}${x.auto ? " · 自动加的（他们最常用的）" : ""}</div></div><button class="acclink" data-un="${i}">移除</button></div>`).join("");
+  sheet(`${esc(u.name)} 的登录设备`, `
+    <div class="help" style="margin:-4px 0 6px"><b>可信设备（${j.trust.length}）</b>：这些设备打开不推送。按「哪种设备 + 屏幕大小」认，系统升级、换浏览器、换网络都还算同一台；同型号的两台手机分不出来。</div>
+    ${trs || '<div class="ckbox">还没有。他们下次打开时，那台会自动当成可信设备。</div>'}
+    <div class="help" style="margin:14px 0 6px"><b>最近打开</b>：不在可信设备里的会标「陌生设备」并推送给你，同一台一天最多推一次。同一台设备、同一个网络 6 小时内只记一次；你用管理员身份打开不算。</div>
     ${rows || `<div class="ckbox">还没有记录。新版本部署之后，他们再打开时才会开始记。</div>`}
-    <label class="who" style="cursor:pointer;margin-top:12px"><input type="checkbox" id="watch" ${A.watch ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">有新设备打开、或连续输错密码时通知我</div><div class="h">所有用户通用</div></div></label>
-    ${j.list.length ? `<button class="btn out" id="accc">清空 ${esc(u.name)} 的记录</button>` : ""}`, (m, close) => {
-    m.querySelector("#watch").onchange = e => act("watch", { on: e.target.checked }, e.target.checked ? "已打开：新设备会通知你" : "已关闭新设备通知");
+    <label class="who" style="cursor:pointer;margin-top:12px"><input type="checkbox" id="watch" ${A.watch ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">陌生设备打开、或连续输错密码时通知我</div><div class="h">所有用户通用</div></div></label>
+    ${j.list.length ? `<button class="btn out" id="accc">清空 ${esc(u.name)} 的打开记录（可信设备留着）</button>` : ""}`, (m, close) => {
+    const again = () => { close(); accSheet(u); };
+    m.querySelector("#watch").onchange = e => act("watch", { on: e.target.checked }, e.target.checked ? "已打开：陌生设备会通知你" : "已关闭陌生设备通知");
+    m.querySelectorAll("[data-tr]").forEach(b => b.onclick = async () => { const x = j.list[+b.dataset.tr]; if (await act("trust", { id: u.id, dk: x.dk, on: true }, "已设为可信，这台以后不推了")) again(); });
+    m.querySelectorAll("[data-un]").forEach(b => b.onclick = async () => { const x = j.trust[+b.dataset.un]; if (!confirm(`把「${x.os}」从可信设备里移除？以后它再打开会通知你。`)) return; if (await act("trust", { id: u.id, dk: x.dk, on: false }, "已移除")) again(); });
     const c = m.querySelector("#accc");
-    if (c) c.onclick = () => confirm("清空后，下次打开的设备都会当成新设备通知你。确定？") && act("accclear", { id: u.id }, "已清空", close);
+    if (c) c.onclick = () => confirm("清空打开记录？可信设备不会删。") && act("accclear", { id: u.id }, "已清空", close);
   });
 }
 function moreSheet(u) {

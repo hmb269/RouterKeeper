@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.1";
+const VERSION = "7.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -221,11 +221,11 @@ async function route(req, env, ctx) {
   return json({ error: "找不到" }, 404);
 }
 
-/* ---------- 打开记录：什么设备、在哪、什么网络 ---------- */
+/* ---------- 登录设备：什么设备、在哪、什么网络；陌生设备打开就推送给你 ---------- */
 function devOf(req) {
   const ua = String(req.headers.get("user-agent") || "");
   let hint = {};
-  try { hint = JSON.parse(decodeURIComponent(req.headers.get("x-tx-dev") || "{}")) || {}; } catch {}
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get(DEV_HDR) || "{}")) || {}; } catch {}
   let os = "未知设备", m;
   if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
     // 按屏幕大小猜大概是哪款 iPhone
@@ -251,31 +251,86 @@ function devOf(req) {
   const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
   return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
 }
+// 可信设备按「哪种设备 + 屏幕大小」认：系统升级、换浏览器（Safari / 主屏幕图标）、换网络都还算同一台
+function devKey(d) { return String(d.os || "").replace(/\s·\s(iOS|iPadOS|Android)\s[\d.]+$/, "") + "|" + String(d.scr || "").replace(/@.*$/, ""); }
+// 旧的记录里没有「可信设备」：只把最常用的那台（和用过 3 次以上的）当可信，偶尔冒出来的设备不算，到管理页自己决定
+function accFix(A) {
+  A = A && typeof A === "object" ? A : {};
+  if (!Array.isArray(A.list)) A.list = [];
+  if (!A.nt || typeof A.nt !== "object") A.nt = {};
+  if (!A.trust || typeof A.trust !== "object") {
+    A.trust = {};
+    const n = {}, info = {};
+    for (const x of A.list) if (x.kind !== "fail") { const k = devKey(x); n[k] = (n[k] || 0) + 1; info[k] = info[k] ? { ...info[k], t: x.t } : { t: x.t, os: x.os, last: x.t }; }
+    const ks = Object.keys(n).sort((a, b) => n[b] - n[a]);
+    ks.forEach((k, i) => { if (i === 0 || n[k] >= 3) A.trust[k] = { ...info[k], auto: 1 }; });
+  }
+  delete A.devs;
+  return A;
+}
 const accSeen = new Map();
 async function track(env, u, req, ip, kind) {
-  const d = devOf(req), key = `${d.os}|${d.br}|${d.scr}`, now = Date.now();
-  // 同一台设备、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
-  const mk = u.id + "|" + key + "|" + ip;
+  const d = devOf(req), dk = devKey(d), now = Date.now();
+  // 同一台设备、同一个浏览器、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + dk + "|" + d.br + "|" + ip;
   if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
-  const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
-  const last = A.list.find(x => x.key === key && x.ip === ip);
+  const A = accFix(await getJ(env, "acc:" + u.id, null));
+  const last = A.list.find(x => x.kind !== "fail" && devKey(x) === dk && x.br === d.br && x.ip === ip);
   if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
   accSeen.set(mk, now);
-  const isNew = !A.devs[key];
-  A.devs[key] = A.devs[key] || now;
-  const ks = Object.keys(A.devs);
-  if (ks.length > 30) for (const k of ks.sort((a, b) => A.devs[a] - A.devs[b]).slice(0, ks.length - 30)) delete A.devs[k];
-  A.list.unshift({ t: now, kind, key, ip, ...d, ...(isNew && ks.length > 1 ? { neu: 1 } : {}) });
+  // 第一次有人用：那台就是他自己的，直接当可信
+  if (kind !== "fail" && !Object.keys(A.trust).length && !A.list.some(x => x.kind !== "fail")) A.trust[dk] = { t: now, os: d.os, auto: 1 };
+  const ok = !!A.trust[dk];
+  if (ok && kind !== "fail") Object.assign(A.trust[dk], { last: now, os: d.os });
+  A.list.unshift({ t: now, kind, ip, ...d, ...(ok ? {} : { neu: 1 }) });
   A.list = A.list.slice(0, 40);
-  await putJ(env, "acc:" + u.id, A);
-  const cfg = await getCfg(env);
-  if (cfg.watch === false) return;
+  const tk = Object.keys(A.trust);
+  if (tk.length > 30) for (const k of tk.sort((a, b) => (A.trust[a].last || A.trust[a].t) - (A.trust[b].last || A.trust[b].t)).slice(0, tk.length - 30)) delete A.trust[k];
+  for (const k of Object.keys(A.nt)) if (now - A.nt[k] > 7 * 864e5) delete A.nt[k];
   const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
-  if (isNew && ks.length > 1) await notifyAdmin(env, cfg, `🔔 「${u.name}」的提醒页面在一台新设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n不是他们自己的话，到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`).catch(() => {});
+  let msg = "";
+  // 陌生设备：同一台一天最多推一次，直到你把它设成可信
+  if (!ok && kind !== "fail" && now - (A.nt[dk] || 0) > 20 * 3600e3) {
+    A.nt[dk] = now;
+    msg = `🔔 「${u.name}」的${APP_NAME}在一台陌生设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n是他们自己的：到管理页点名字下面的「📱」那一栏，把这台设成可信设备，以后就不推了。\n不是的话：${accFixHint(u)}`;
+  }
   if (kind === "fail") {
     const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
-    if (n === 3) await notifyAdmin(env, cfg, `⚠️ 「${u.name}」的提醒页面 1 小时内输错密码 ${n} 次\n${desc}`).catch(() => {});
+    if (n === 3) msg = `⚠️ 「${u.name}」的${APP_NAME} 1 小时内输错密码 ${n} 次\n${desc}`;
   }
+  await putJ(env, "acc:" + u.id, A);
+  if (msg) await accNotify(env, msg).catch(() => {});
+}
+// 管理页用：打开记录 + 可信设备
+function accView(A) {
+  A = accFix(A);
+  return {
+    list: A.list.map(x => ({ ...x, dk: devKey(x), ok: !!A.trust[devKey(x)] })),
+    trust: Object.entries(A.trust).map(([dk, v]) => ({ dk, os: v.os, t: v.t, last: v.last || 0, auto: !!v.auto })).sort((a, b) => (b.last || b.t) - (a.last || a.t)),
+  };
+}
+async function accTrust(env, uid, dk, on) {
+  const A = accFix(await getJ(env, "acc:" + uid, null));
+  dk = String(dk || "").slice(0, 120);
+  if (!dk) throw new Error("没选设备");
+  if (on) { const x = A.list.find(y => devKey(y) === dk); A.trust[dk] = { t: Date.now(), os: x ? x.os : dk.split("|")[0], last: x ? x.t : 0 }; delete A.nt[dk]; }
+  else delete A.trust[dk];
+  await putJ(env, "acc:" + uid, A);
+}
+function accLast(A) {
+  if (!A) return null;
+  A = accFix(A);
+  const l = A.list.find(x => x.kind !== "fail");
+  const bad = A.list.filter(x => x.neu && Date.now() - x.t < 7 * 864e5 && !A.trust[devKey(x)]).length;
+  return l ? { t: l.t, os: l.os, br: l.br, where: l.where, neu: !A.trust[devKey(l)], bad } : bad ? { bad } : null;
+}
+const DEV_HDR = "x-tx-dev", APP_NAME = "提醒页面";
+const accFixHint = u => `到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`;
+// 推给你：管理页「有新设备打开…通知我」关了就不推
+async function accNotify(env, text) {
+  const cfg = await getCfg(env);
+  if (cfg.watch === false) return;
+  await notifyAdmin(env, cfg, text);
 }
 
 /* ---------- 快捷指令 / Siri ---------- */
@@ -598,9 +653,8 @@ async function adminApi(act, b, env, ip) {
       const lastAcc = {};
       for (const u of users) {
         const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n;
-        const A = await getJ(env, "acc:" + u.id, null);
-        const l = A && A.list.find(x => x.kind !== "fail");
-        if (l) lastAcc[u.id] = { t: l.t, os: l.os, br: l.br, where: l.where };
+        const l = accLast(await getJ(env, "acc:" + u.id, null));
+        if (l) lastAcc[u.id] = l;
       }
       const today = localParts(Date.now()).ymd;
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
@@ -732,12 +786,17 @@ async function adminApi(act, b, env, ip) {
     }
     case "access": {
       const u = findU();
-      const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
-      return json({ ok: true, list: A.list, devs: Object.keys(A.devs).length });
+      return json({ ok: true, ...accView(await getJ(env, "acc:" + u.id, null)) });
+    }
+    case "trust": {
+      const u = findU();
+      await accTrust(env, u.id, b.dk, !!b.on);
+      return json({ ok: true });
     }
     case "accclear": {
-      const u = findU();
-      await putJ(env, "acc:" + u.id, { list: [], devs: {} });
+      const u = findU(), A = accFix(await getJ(env, "acc:" + u.id, null));
+      A.list = [];
+      await putJ(env, "acc:" + u.id, A);
       return json({ ok: true });
     }
     case "watch": {
