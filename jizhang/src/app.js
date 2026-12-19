@@ -1597,9 +1597,13 @@ async function pollOnce() {
   try { j = await api(UB + "?poll=1"); } catch { return; }
   if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
   const said = showLast(j);
-  if (busy() || JSON.stringify(j.list) === JSON.stringify(S.list)) return;
+  // 快捷指令截图记的账：服务器标了「刚识别」，就算这个月的账没变（记到了别的月份）也要重画，排到最上面加红框
+  const frAt = x => x && x.fresh && x.fresh.at || 0;
+  if (busy() || (JSON.stringify(j.list) === JSON.stringify(S.list) && frAt(j) === frAt(S))) return;
   const old = new Set(S.list.map(e => e.id)), added = j.list.filter(e => !old.has(e.id));
+  if (JSON.stringify(j.months || {}) !== JSON.stringify(S.months || {}) || added.length || frAt(j) !== frAt(S)) dropCache();
   S = j;
+  pinSync();
   if (VIEW === "home") { window.__hl = added.map(e => e.id); render(); }
   else if (VIEW === "month" && V.data && V.data.ym === j.ym) { V.data = null; render(); }
   if (added.length && !said) toast(`✓ 新记了 ${added.length === 1 ? `${added[0].n} ¥${yuan(added[0].a)}` : added.length + " 笔"}`);
