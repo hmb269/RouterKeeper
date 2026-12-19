@@ -150,7 +150,7 @@ async function api(path, data) {
   if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
   if (!res.ok || j.error) throw new Error(j.error || "出错了");
   // 记了、改了、删了、导入了：「全部账单」存的上一份就不准了，扔掉
-  if (/\/(del|import|save|shot|settings)$/.test(path) && typeof ALLC === "object") for (const k in ALLC) delete ALLC[k];
+  if (/\/(del|import|save|shot|settings)$/.test(path)) dropCache();
   return j;
 }
 function fail(e) { if (e.login) return (MODE === "admin" ? adminLogin() : userLogin()); toast(e.message, true); }
@@ -196,6 +196,9 @@ async function userLoad(quiet) {
   let j;
   try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
   if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
+  // 别的地方（快捷指令、另一台手机）记了账：存着的月报、年报、全部账单都作废
+  const sig = x => x ? JSON.stringify(x.months || {}) + "|" + (x.list || []).map(e => e.id + e.a + e.c + e.d).join(",") : "";
+  if (S && sig(S) !== sig(j)) dropCache();
   S = j;
   if (quiet && busy()) { showLast(j); return; }
   render();
@@ -418,7 +421,7 @@ function setupOlder(d, all, after) {
     loading = true;
     const ym = l[0];
     try {
-      const j = await api(UB + "/month", { ym });
+      const j = DC["m:" + ym] || await dcFetch("m:" + ym);
       if (VIEW !== "home" || !document.body.contains(box)) return;
       OLD.lists[ym] = j.list; OLD.yms.push(ym); put(ym);
     } catch (e) {
@@ -878,11 +881,14 @@ function sumCats(list, k = "out") { const r = {}; for (const e of list) if (e.k 
 async function renderMonth() {
   const ym = V.ym || localParts(Date.now()).ym, cur = localParts(Date.now()).ym;
   if (!V.data || V.data.ym !== ym) {
-    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
-    $("#bk").onclick = () => go("home");
-    try { V.data = await api(UB + "/month", { ym }); } catch (e) { return fail(e); }
+    if (!DC["m:" + ym]) {
+      app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+      $("#bk").onclick = () => go("home");
+    }
+    try { V.data = DC["m:" + ym] || await dcFetch("m:" + ym); } catch (e) { return fail(e); }
     if (VIEW !== "month" || V.ym !== ym && V.ym) return;
   }
+  setTimeout(() => prefetchNear(ym), 300);
   const d = V.data, list = d.list, out = sum(list), inc = sum(list, "in"), cats = sumCats(list);
   const shown = V.cat ? list.filter(e => e.c === V.cat) : list;
   const diff = out - d.prevOut;
@@ -925,9 +931,11 @@ async function renderMonth() {
 async function renderYear() {
   const y = V.y || localParts(Date.now()).y, cy = localParts(Date.now()).y;
   if (!V.data || V.data.y !== y) {
-    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
-    $("#bk").onclick = () => go("home");
-    try { V.data = await api(UB + "/year", { y }); } catch (e) { return fail(e); }
+    if (!DC["y:" + y]) {
+      app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
+      $("#bk").onclick = () => go("home");
+    }
+    try { V.data = DC["y:" + y] || await dcFetch("y:" + y); } catch (e) { return fail(e); }
     if (VIEW !== "year") return;
   }
   const d = V.data, max = Math.max(1, ...d.months.map(m => m.out));
@@ -966,12 +974,30 @@ async function renderYear() {
 const mondayOf = ymd => { const t = new Date(ymd + "T00:00:00Z"), dow = t.getUTCDay() || 7; return new Date(t.getTime() - (dow - 1) * DAY).toISOString().slice(0, 10); };
 const addDays = (ymd, n) => new Date(new Date(ymd + "T00:00:00Z").getTime() + n * DAY).toISOString().slice(0, 10);
 const daysIn = ym => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
-async function monthList(ym) {
-  V.cache = V.cache || {};
-  if (ym === localParts(Date.now()).ym && S.list) return S.list;
-  if (!V.cache["m" + ym]) V.cache["m" + ym] = (await api(UB + "/month", { ym })).list;
-  return V.cache["m" + ym];
+/* 月报、年报、图表、预算共用一份缓存：看过一次的月份/年份再打开马上就有；
+   首页打开后空闲时先悄悄拿好今年和这个月；记账、改账、删账、导入后整份扔掉 */
+const DC = {}, DCP = {};   // "m:2026-11" → /month 的结果，"y:2026" → /year 的结果；DCP 是正在拿的
+function dropCache() { for (const k in DC) delete DC[k]; if (typeof ALLC === "object") for (const k in ALLC) delete ALLC[k]; }
+function dcFetch(key) {
+  if (DCP[key]) return DCP[key];
+  const t = key[0], v = key.slice(2);
+  return DCP[key] = api(UB + (t === "m" ? "/month" : "/year"), t === "m" ? { ym: v } : { y: +v })
+    .then(j => (DC[key] = j)).finally(() => { delete DCP[key]; });
 }
+const dcHas = key => !!DC[key];
+// 某个月有没有账（账本目录里没有的月份不用去服务器拿）
+const hasMonth = ym => !!(S.months || {})[ym];
+function prefetchNear(ym) {
+  const p = shiftYM(ym, -1);
+  if (hasMonth(p) && !DC["m:" + p] && !DCP["m:" + p]) dcFetch("m:" + p).catch(() => {});
+}
+async function monthList(ym) {
+  if (ym === localParts(Date.now()).ym && S.list) return S.list;
+  if (!hasMonth(ym)) return [];
+  if (!DC["m:" + ym]) await dcFetch("m:" + ym);
+  return DC["m:" + ym].list;
+}
+const monthReady = ym => ym === localParts(Date.now()).ym || !hasMonth(ym) || dcHas("m:" + ym);
 // 折线图：pts=[{l:标签, a:金额, f:还没到}]，avg 画虚线
 function lineSvg(pts, avg, sel, ticks) {
   const W = 340, H = 150, L = 8, R = 8, T = 22, B = 24, n = pts.length;
@@ -1003,21 +1029,21 @@ async function renderChart() {
   const loading = () => { app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`; $("#bk").onclick = () => go("home"); };
   try {
     if (per === "year") {
-      V.cache = V.cache || {};
-      if (!V.cache["y" + at]) { loading(); V.cache["y" + at] = await api(UB + "/year", { y: at }); if (VIEW !== "chart") return; }
-      const d = V.cache["y" + at];
+      if (!DC["y:" + at]) { loading(); await dcFetch("y:" + at); if (VIEW !== "chart") return; }
+      const d = DC["y:" + at];
       pts = d.months.map((m, i) => ({ l: `${i + 1}月`, a: k === "in" ? m.inc : m.out, f: m.ym > now.ym, ym: m.ym }));
       cats = k === "in" ? d.catsIn : d.cats; total = k === "in" ? d.inc : d.out;
       label = at === now.y ? "今年" : at === now.y - 1 ? "去年" : `${at} 年`; nextOk = at < now.y; ticks = [0, 2, 5, 8, 11];
     } else if (per === "month") {
-      if (at !== now.ym && !(V.cache || {})["m" + at]) { loading(); await monthList(at); if (VIEW !== "chart") return; }
+      if (!monthReady(at)) { loading(); await monthList(at); if (VIEW !== "chart") return; }
+      setTimeout(() => prefetchNear(at), 300);
       list = (await monthList(at)).filter(e => e.k === k);
       const n = daysIn(at);
       for (let i = 1; i <= n; i++) { const ymd = `${at}-${String(i).padStart(2, "0")}`; pts.push({ l: `${i}日`, a: list.filter(e => e.d === ymd).reduce((s, e) => s + e.a, 0), f: ymd > now.ymd, d: ymd }); }
       label = ymName(at); nextOk = at < now.ym; ticks = [0, 4, 9, 14, 19, 24, n - 1];
     } else {
       const end = addDays(at, 6), yms = [...new Set([at.slice(0, 7), end.slice(0, 7)])];
-      if (yms.some(ym => ym !== now.ym && !(V.cache || {})["m" + ym])) { loading(); for (const ym of yms) await monthList(ym); if (VIEW !== "chart") return; }
+      if (yms.some(ym => !monthReady(ym))) { loading(); await Promise.all(yms.map(monthList)); if (VIEW !== "chart") return; }
       list = [];
       for (const ym of yms) list.push(...(await monthList(ym)).filter(e => e.k === k && e.d >= at && e.d <= end));
       for (let i = 0; i < 7; i++) { const ymd = addDays(at, i); pts.push({ l: "周" + "一二三四五六日"[i], a: list.filter(e => e.d === ymd).reduce((s, e) => s + e.a, 0), f: ymd > now.ymd, d: ymd }); }
@@ -1059,7 +1085,7 @@ async function renderChart() {
     const nx = [...app.querySelectorAll(".rk[data-c]")].find(y => y.dataset.c === c);
     if (nx) scrollBy(0, nx.getBoundingClientRect().top - keep);
   });
-  if (shown) bindList(shown, () => { V.cache = {}; userLoad(true).then(() => VIEW === "chart" && renderChart()); });
+  if (shown) bindList(shown, () => { dropCache(); userLoad(true).then(() => VIEW === "chart" && renderChart()); });
 }
 
 /* ---------- 预算：月总预算圆环 + 分类预算 ---------- */
@@ -1070,7 +1096,8 @@ function ringSvg(frac, over, size = 110, sw = 11) {
 async function renderBudget() {
   const now = localParts(Date.now()), ym = V.ym || now.ym;
   let list;
-  if (ym !== now.ym && !(V.cache || {})["m" + ym]) { app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`; $("#bk").onclick = () => go("home"); }
+  if (!monthReady(ym)) { app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`; $("#bk").onclick = () => go("home"); }
+  setTimeout(() => prefetchNear(ym), 300);
   try { list = await monthList(ym); } catch (e) { return fail(e); }
   if (VIEW !== "budget") return;
   const b = S.budget || 0, cb = S.cb || {}, out = sum(list), cats = sumCats(list), m = +ym.slice(5);
@@ -1133,8 +1160,10 @@ const ALLC = {};   // 筛选条件 → 上次拿到的结果
 const allKey = f => JSON.stringify([f.q || "", f.y || "", f.c || "", f.k || ""]);
 let ALLP = null;
 function prefetchAll() {
-  if (ALLP || ALLC[allKey({})]) return;
-  ALLP = api(UB + "/all", { q: "", y: "", c: "", k: "" }).then(j => { ALLC[allKey({})] = j; }).catch(() => {}).finally(() => { ALLP = null; });
+  const now = localParts(Date.now());
+  const rest = () => { if (!DC["y:" + now.y]) dcFetch("y:" + now.y).catch(() => {}); if (!DC["m:" + now.ym]) dcFetch("m:" + now.ym).catch(() => {}); };
+  if (ALLP || ALLC[allKey({})]) return rest();
+  ALLP = api(UB + "/all", { q: "", y: "", c: "", k: "" }).then(j => { ALLC[allKey({})] = j; }).catch(() => {}).finally(() => { ALLP = null; rest(); });
 }
 async function renderAll() {
   V.f = V.f || { q: "", y: "", c: "", k: "" };

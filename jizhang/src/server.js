@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.4";
+const VERSION = "4.5";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -624,8 +624,12 @@ function sumList(list) {
 function prevYM(ym) { let [y, m] = ym.split("-").map(Number); m--; if (!m) { m = 12; y--; } return `${y}-${String(m).padStart(2, "0")}`; }
 async function yearData(env, uid, y) {
   const months = [], all = [];
+  // 12 个月一起读；账本目录里没有账的月份不用读
+  const mi = await getJ(env, "mi:" + uid, {});
+  const yms = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, "0")}`);
+  const lists = await Promise.all(yms.map(ym => mi[ym] ? getMonth(env, uid, ym) : []));
   for (let m = 1; m <= 12; m++) {
-    const ym = `${y}-${String(m).padStart(2, "0")}`, list = await getMonth(env, uid, ym);
+    const ym = yms[m - 1], list = lists[m - 1];
     const s = sumList(list);
     months.push({ ym, out: s.out, inc: s.inc, n: s.n });
     all.push(...list);
@@ -646,35 +650,30 @@ async function aiSummary(env, cfg, what, facts) {
 
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, url) {
-  const cfg = await getCfg(env);
-  const set = await getSet(env, u.id);
+  const [cfg, set] = await Promise.all([getCfg(env), getSet(env, u.id)]);
   const now = localParts(Date.now());
   switch (act) {
     case "": {
-      const list = await getMonth(env, u.id, now.ym);
-      const prevList = await getMonth(env, u.id, prevYM(now.ym)), prev = sumList(prevList);
-      const mi = await getJ(env, "mi:" + u.id, {});
+      const [list, prevList, mi, last] = await Promise.all([getMonth(env, u.id, now.ym), getMonth(env, u.id, prevYM(now.ym)), getJ(env, "mi:" + u.id, {}), getJ(env, "last:" + u.code, null)]);
+      const prev = sumList(prevList);
       // 这周（周一到今天）落在上个月的那几天，每天花了多少
       const week = [];
       for (let i = now.dow - 1; i > 0; i--) {
         const p = localParts(Date.now() - i * 864e5);
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
-      const last = await getJ(env, "last:" + u.code, null);
       return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "time", cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
-      const list = await getMonth(env, u.id, ym);
-      const prev = sumList(await getMonth(env, u.id, prevYM(ym)));
-      const sum = await getJ(env, `sum:${u.id}:${ym}`, null);
+      const [list, pl, sum] = await Promise.all([getMonth(env, u.id, ym), getMonth(env, u.id, prevYM(ym)), getJ(env, `sum:${u.id}:${ym}`, null)]);
+      const prev = sumList(pl);
       return json({ ym, list, prevOut: prev.out, prevIn: prev.inc, summary: sum });
     }
     case "year": {
       const y = Number(b.y) || now.y;
-      const d = await yearData(env, u.id, y);
-      const last = await yearData(env, u.id, y - 1);
-      return json({ ...d, lastOut: last.out, summary: await getJ(env, `sum:${u.id}:${y}`, null) });
+      const [d, last, sum] = await Promise.all([yearData(env, u.id, y), yearData(env, u.id, y - 1), getJ(env, `sum:${u.id}:${y}`, null)]);
+      return json({ ...d, lastOut: last.out, summary: sum });
     }
     case "summary": {
       if (!aiOk("m" + u.id, 4000)) return json({ error: "太快了，等几秒再试" }, 429);
@@ -687,7 +686,7 @@ async function userApi(act, b, env, u, url) {
         await putJ(env, `sum:${u.id}:${b.ym}`, r);
         return json({ summary: r });
       }
-      const y = Number(b.y) || now.y, d = await yearData(env, u.id, y), l = await yearData(env, u.id, y - 1);
+      const y = Number(b.y) || now.y, [d, l] = await Promise.all([yearData(env, u.id, y), yearData(env, u.id, y - 1)]);
       if (!d.n) return json({ error: "这一年还没有账" }, 400);
       const text = await aiSummary(env, cfg, "年度", { 年份: y, 支出元: d.out / 100, 收入元: d.inc / 100, 笔数: d.n, 每月支出元: d.months.map(m => m.out / 100), 分类支出元: Object.fromEntries(Object.entries(d.cats).map(([k, v]) => [k, v / 100])), 去年支出元: l.out / 100, 最常买的: d.topNames.map(x => `${x.n} ${x.c}次 共${x.a / 100}元`) });
       const r = { text, at: Date.now() };
