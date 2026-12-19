@@ -92,7 +92,7 @@ function toast(msg, bad) {
   t.textContent = msg;
   t.className = "show" + (bad ? " bad" : "");
   clearTimeout(t._h);
-  t._h = setTimeout(() => (t.className = bad ? "bad" : ""), bad ? 4000 : 2600);
+  t._h = setTimeout(() => (t.className = bad ? "bad" : ""), Math.min(7000, Math.max(bad ? 4000 : 2600, String(msg).length * 110)));
 }
 async function api(path, data) {
   const opt = data === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
@@ -134,13 +134,22 @@ const catsOf = k => (S?.cats || []).filter(c => c.k === k).map(c => c.n);
 
 /* ======================= 用户页 ======================= */
 const UB = "/api/u/" + CODE;
+// 快捷指令刚回过的话（记好了 / 记过了 / 没认出 / 出错），打开记账本时在页面上弹一次，每条只弹一次
+function showLast(j) {
+  const L = j && j.last, k = "jzlast:" + CODE;
+  if (!L || !L.at || !L.msg) return false;
+  try { if (Number(localStorage.getItem(k) || 0) >= L.at) return false; localStorage.setItem(k, String(L.at)); } catch {}
+  toast("快捷指令：" + String(L.msg).replace(/\n这个月已花[\s\S]*$/, ""), !L.ok);
+  return true;
+}
 async function userLoad(quiet) {
   let j;
   try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
   if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
   S = j;
-  if (quiet && busy()) return;
+  if (quiet && busy()) { showLast(j); return; }
   render();
+  showLast(j);
 }
 function userLogin() {
   app.innerHTML = `<div class="login"><img class="ic" src="/icon180.png" alt=""><h1>记账本</h1><div class="s13">这是你的私人账本，输入密码打开</div>
@@ -1012,12 +1021,13 @@ async function pollOnce() {
   let j;
   try { j = await api(UB + "?poll=1"); } catch { return; }
   if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
+  const said = showLast(j);
   if (busy() || JSON.stringify(j.list) === JSON.stringify(S.list)) return;
   const old = new Set(S.list.map(e => e.id)), added = j.list.filter(e => !old.has(e.id));
   S = j;
   if (VIEW === "home") { window.__hl = added.map(e => e.id); render(); }
   else if (VIEW === "month" && V.data && V.data.ym === j.ym) { V.data = null; render(); }
-  if (added.length) toast(`✓ 新记了 ${added.length === 1 ? `${added[0].n} ¥${yuan(added[0].a)}` : added.length + " 笔"}`);
+  if (added.length && !said) toast(`✓ 新记了 ${added.length === 1 ? `${added[0].n} ¥${yuan(added[0].a)}` : added.length + " 笔"}`);
 }
 setInterval(pollOnce, 15000);
 let BURST = [];

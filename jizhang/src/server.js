@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.9";
+const VERSION = "3.0";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -80,7 +80,14 @@ async function route(req, env, ctx) {
   if (!path.startsWith("/api/")) return text("找不到这个页面", 404);
   {
     const sm = path.match(/^\/api\/s\/([A-Za-z0-9]{6,20})$/);
-    if (sm) return shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
+    if (sm) {
+      const r = await shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
+      // 记下快捷指令这次回了什么，打开记账本时在页面上再弹一次（快捷指令的通知可能没弹出来，或者被跳转盖住了）
+      if (r.status !== 401) {
+        try { const t = await r.clone().text(); await env.DB.put("last:" + sm[1], JSON.stringify({ msg: t.slice(0, 300), at: Date.now(), ok: r.status < 400 }), { expirationTtl: 600 }); } catch {}
+      }
+      return r;
+    }
   }
   if (method !== "GET" && method !== "POST") return json({ error: "不支持" }, 405);
   let body = {};
@@ -571,7 +578,8 @@ async function userApi(act, b, env, u, url) {
         const p = localParts(Date.now() - i * 864e5);
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
-      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      const last = await getJ(env, "last:" + u.code, null);
+      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
