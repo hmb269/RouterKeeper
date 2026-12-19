@@ -668,13 +668,19 @@ function editSheet(e0, after) {
     <div class="ecg" id="ec">${catsOf(e.k).map(c => `<button data-c="${esc(c)}" class="${c === e.c ? "on" : ""}">${icHtml(c, 32)}<span class="cn">${esc(c)}</span></button>`).join("")}</div>
     <div class="edft"><button class="btn del" id="dl">删除</button><button class="btn pri" id="sv">保存</button></div>`;
   sheet("改一笔", `<div id="eb"></div>`, (m, close) => {
-    m.querySelector(".sheet").classList.add("edsh");   // 一页放下：分类在中间自己滚，保存按钮一直在底部
+    const sh = m.querySelector(".sheet");
+    sh.classList.add("edsh");   // 一页放下：分类在中间自己滚，保存按钮一直在底部
     const eb = m.querySelector("#eb");
+    // 保险：万一浏览器没把分类区压小，量一下超出多少，直接给分类区定高度，保证底部的保存按钮在屏幕里
+    const fit = () => { const box = eb.querySelector("#ec"); if (!box) return; box.style.maxHeight = ""; const over = sh.scrollHeight - sh.clientHeight; if (over > 0) box.style.maxHeight = Math.max(96, box.clientHeight - over) + "px"; };
+    const onRs = () => { if (!document.body.contains(m)) { removeEventListener("resize", onRs); window.visualViewport && visualViewport.removeEventListener("resize", onRs); return; } fit(); };
+    addEventListener("resize", onRs); window.visualViewport && visualViewport.addEventListener("resize", onRs);
     const keep = () => { e.n = m.querySelector("#en").value; e.a = Math.round(parseFloat(m.querySelector("#ea").value) * 100) || 0; e.d = m.querySelector("#ed").value; e.t = m.querySelector("#et").value; e.m = m.querySelector("#em").value; };
     const draw = () => {
       eb.innerHTML = body();
       eb.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { keep(); e.k = b.dataset.k; if (!catsOf(e.k).includes(e.c)) e.c = catsOf(e.k).slice(-1)[0]; draw(); });
       eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { e.c = b.dataset.c; eb.querySelectorAll("#ec button").forEach(x => x.classList.toggle("on", x === b)); });
+      fit();
       const on = eb.querySelector("#ec button.on"), box = eb.querySelector("#ec");
       if (on && box) box.scrollTop = Math.max(0, on.offsetTop - box.offsetTop - box.clientHeight / 2 + on.offsetHeight / 2);
       eb.querySelector("#sv").onclick = async ev => {
