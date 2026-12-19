@@ -36,7 +36,7 @@ h2 small{font-size:13px;font-weight:400;color:var(--sub)}
 .it .am.in{color:var(--ok)}
 .it.q .ic{box-shadow:0 0 0 2px #F2B705}
 .it.hl{animation:hl 1.6s ease}
-@keyframes hl{0%{background:#FFF3C4}100%{background:transparent}}
+@keyframes hl{0%{background:#FFF3C4}100%{background:var(--card)}}
 @media (prefers-reduced-motion:reduce){.it.hl{animation:none}}
 .qtag{font-size:11px;background:#FFF3C4;color:#7A5A00;border-radius:6px;padding:1px 6px;margin-left:6px}
 .empty{text-align:center;color:var(--sub);padding:34px 10px;font-size:15px;line-height:1.7}
@@ -218,4 +218,6 @@ html[data-theme="b"] .rw:not(:last-child) .it{border-bottom:1px dashed #EADFD2}
 .rw.drag .it{transition:none}
 .rw.open .it{transform:translateX(-84px)}
 .rdel{position:absolute;right:0;top:0;bottom:0;width:84px;border:0;background:#EF4444;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+.rdel{opacity:0;transition:opacity .15s}
+.rw.open .rdel,.rw.drag .rdel{opacity:1}
 .rw.gone{opacity:.4;pointer-events:none}
