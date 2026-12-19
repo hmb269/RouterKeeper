@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.2";
+const VERSION = "2.3";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -194,14 +194,8 @@ function guessCat(name, kind, set) {
 
 /* ---------- 一句话记账：简单的自己认，复杂的交给 AI ---------- */
 const CN_D = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 俩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-// 「两百一」「一百二十五」「三块五」「十二块八毛」「1.5万」→ 元
-function cnAmount(s) {
-  s = String(s).replace(/[,，\s]/g, "").replace(/元|圆/g, "块");
-  let m = s.match(/^(\d+(?:\.\d+)?)(万|千)?(?:块(\d)?)?(?:毛|角)?$/);
-  if (m) return +m[1] * (m[2] === "万" ? 10000 : m[2] === "千" ? 1000 : 1) + (m[3] ? +m[3] / 10 : 0);
-  m = s.match(/^([零〇一二两俩三四五六七八九十百千万]+)(?:块([零一二两三四五六七八九])?(?:毛|角)?|毛|角)?([零一二两三四五六七八九])?(?:分)?$/);
-  if (!m) return NaN;
-  const intPart = m[1];
+// 中文整数：「两百零六」「一千二」「两百一」（= 210）
+function cnInt(intPart) {
   let v = 0, sec = 0, num = 0, lastUnit = 1;
   for (const ch of intPart) {
     if (ch in CN_D) { num = CN_D[ch]; continue; }
@@ -210,12 +204,26 @@ function cnAmount(s) {
     if (u === 10000) { sec = (sec + num) * 10000; v += sec; sec = 0; num = 0; lastUnit = 10000; continue; }
     sec += (num || (u === 10 ? 1 : 0)) * u; num = 0; lastUnit = u;
   }
-  // 「两百一」= 210、「三千五」= 3500：末尾单独的数字按上一位的十分之一
+  // 「两百一」= 210、「三千五」= 3500：末尾单独的数字按上一位的十分之一（「两百零六」的六不算）
   if (num && lastUnit >= 100 && !/零/.test(intPart.slice(-2))) sec += num * lastUnit / 10; else sec += num;
-  v += sec;
-  if (/毛|角/.test(s) && !m[2] && /^[零一二两三四五六七八九]+(毛|角)$/.test(s)) return CN_D[s[0]] / 10;
-  if (m[2]) v += CN_D[m[2]] / 10;
-  return v;
+  return v + sec;
+}
+// 「两百一」「两百零六点四五」「三块五」「十二块八毛五」「206.45」「206点45」「1.5万」→ 元
+function cnAmount(s) {
+  s = String(s).replace(/[,，\s]/g, "").replace(/元|圆/g, "块").replace(/块钱$/, "块").replace(/(\d)点(\d)/, "$1.$2");
+  let m = s.match(/^(\d+(?:\.\d+)?)(万|千)?(?:块(\d)?)?(?:毛|角)?$/);
+  if (m) return +m[1] * (m[2] === "万" ? 10000 : m[2] === "千" ? 1000 : 1) + (m[3] ? +m[3] / 10 : 0);
+  const D = "[零〇一二两三四五六七八九]";
+  // 带「点」的小数：两百零六点四五
+  m = s.match(new RegExp(`^([零〇一二两俩三四五六七八九十百千万]*)点(${D}+)块?$`));
+  if (m) { const i = m[1] ? cnInt(m[1]) : 0; return i + parseFloat("0." + [...m[2]].map(c => CN_D[c]).join("")); }
+  // 只有毛：五毛
+  m = s.match(new RegExp(`^(${D})(?:毛|角)(${D})?分?$`));
+  if (m) return CN_D[m[1]] / 10 + (m[2] ? CN_D[m[2]] / 100 : 0);
+  // 几块几毛几：十二块八毛五、三块五
+  m = s.match(new RegExp(`^([零〇一二两俩三四五六七八九十百千万]+)(?:块(${D})?(?:毛|角)?(${D})?分?)?$`));
+  if (!m) return NaN;
+  return cnInt(m[1]) + (m[2] ? CN_D[m[2]] / 10 : 0) + (m[3] ? CN_D[m[3]] / 100 : 0);
 }
 // 一笔：「午饭 25」「打车23块」「加油三百」「工资 8000」
 function quickParse(say, set) {
@@ -225,13 +233,15 @@ function quickParse(say, set) {
   const dm = s.match(/^(今天|昨天|前天)(早上|上午|中午|下午|晚上)?[的，, ]*/);
   if (dm) { day = { 今天: 0, 昨天: 1, 前天: 2 }[dm[1]]; when = dm[2] ? { 早上: "08:00", 上午: "10:00", 中午: "12:00", 下午: "15:00", 晚上: "19:00" }[dm[2]] : null; s = s.slice(dm[0].length); }
   if (!s || s.length > 30) return null;
-  const AM = "(\\d+(?:\\.\\d+)?(?:万|千)?(?:块\\d?(?:毛|角)?|元|块钱|毛)?|[零〇一二两俩三四五六七八九十百千万]+(?:块[零一二两三四五六七八九]?(?:毛|角)?|元|块钱|毛|角)?)";
+  const AM = "(\\d+(?:(?:\\.|点)\\d+)?(?:万|千)?(?:块\\d?(?:毛|角)?|元|块钱|毛)?|[零〇一二两俩三四五六七八九十百千万]+(?:点[零〇一二两三四五六七八九]+)?(?:块[零一二两三四五六七八九]?(?:毛|角)?[零一二两三四五六七八九]?|元|块钱|毛|角)?)";
   const m = s.match(new RegExp("^(.*?)[\\s:：，,]*" + AM + "$")) || s.match(new RegExp("^" + AM + "[\\s:：，,]*(.+)$"));
   if (!m) return null;
   const amtFirst = !s.match(new RegExp("^(.*?)[\\s:：，,]*" + AM + "$"));
   let name = (amtFirst ? m[2] : m[1]).trim(), amt = cnAmount((amtFirst ? m[1] : m[2]).replace(/块钱$/, "块"));
   if (!name || !(amt > 0) || /\d/.test(name) || /[，,、和跟还有又]/.test(name) || name.length > 14) return null;
-  name = name.replace(/^(花了|买了|付了)/, "").replace(/(花了|用了)$/, "").trim() || name;
+  // 名字末尾还剩中文数字：说明金额没切对（比如「…两百零六点四」+「五」），交给 AI
+  if (/[零〇一二两三四五六七八九十百千万]{2,}点?$|点$/.test(name)) return null;
+  name = name.replace(/^(花了|买了|付了)/, "").replace(/(花了|用了|共|一共|总共|总共花了|一共花了)$/, "").trim() || name;
   if (/今天|昨天|前天|号|月|周|星期/.test(name)) return null;
   const kind = /工资|薪水|奖金|收到|收入|报销|退款/.test(name) ? "in" : "out";
   const c = guessCat(name, kind, set);
@@ -250,7 +260,7 @@ function aiPrompt(set) {
 格式：{"items":[{"name":"花在什么上，简短，2~8 个字","amount":金额数字(元),"kind":"out 或 in","cat":"分类","date":"YYYY-MM-DD，没说就用今天","time":"HH:MM，没说就 null"}]}
 规则：
 - 一句话里有几笔就拆几笔；「早上包子八块，打车二十三」是两笔。
-- 中文数字要换成数字：两百一=210，三块五=3.5，一百二=120。
+- 中文数字要换成数字：两百一=210，三块五=3.5，一百二=120，两百零六点四五=206.45，十二块八毛五=12.85。
 - 「收到/工资/奖金/报销/别人转给我」是收入 kind=in，其它都是支出 kind=out。
 - 说了「早上/中午/晚上」但没说几点，time 用 08:00 / 12:00 / 19:00。
 - 拿不准分类就选「其它」。
