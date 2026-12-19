@@ -1116,18 +1116,25 @@ async function readBill(file) {
   renderImport();
 }
 // 支付宝的 CSV 是 GBK 编码，别的多半是 UTF-8
+// 鲨鱼记账导出的 CSV 是 UTF-16（开头两个字节 FF FE），用制表符分列
 function decodeText(buf) {
+  const b = new Uint8Array(buf.slice ? buf.slice(0, 4) : buf);
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder("utf-16le").decode(buf).replace(/^\uFEFF/, "");
+  if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder("utf-16be").decode(buf).replace(/^\uFEFF/, "");
+  if (b.length >= 4 && b[1] === 0 && b[3] === 0 && b[0] && b[2]) return new TextDecoder("utf-16le").decode(buf);
   const u = new TextDecoder("utf-8").decode(buf);
   if (!u.includes("\uFFFD")) return u.replace(/^\uFEFF/, "");
   try { return new TextDecoder("gbk").decode(buf); } catch { return u; }
 }
 function parseCSV(s) {
+  const first = (s.split(/\r?\n/).find(l => l.trim()) || "");
+  const sep = (first.match(/\t/g) || []).length > (first.match(/,/g) || []).length ? "\t" : ",";
   const rows = []; let row = [], f = "", q = false;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (q) { if (c === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; continue; }
     if (c === '"') q = true;
-    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === sep) { row.push(f); f = ""; }
     else if (c === "\n" || c === "\r") { if (c === "\r" && s[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
     else f += c;
   }
@@ -1179,7 +1186,7 @@ async function readXlsx(buf) {
 }
 function parseTime(s) {
   s = String(s || "").trim();
-  if (/^\d{5}(\.\d+)?$/.test(s)) { const t = new Date((parseFloat(s) - 25569) * DAY); const p = n => String(n).padStart(2, "0"); return { d: `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`, t: `${p(t.getUTCHours())}:${p(t.getUTCMinutes())}` }; }
+  if (/^\d{5}(\.\d+)?$/.test(s)) { const t = new Date((parseFloat(s) - 25569) * DAY); const p = n => String(n).padStart(2, "0"); return { d: `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`, t: /\.\d*[1-9]/.test(s) ? `${p(t.getUTCHours())}:${p(t.getUTCMinutes())}` : "" }; }
   const m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[ T]+(\d{1,2}):(\d{2}))?/);
   if (!m) return null;
   const p = n => String(n).padStart(2, "0");
@@ -1221,7 +1228,7 @@ function billRows(table) {
     a = Math.abs(a);
     const cat0 = g(C.cat);
     // 没有「商家/对方」这一列（鲨鱼记账等）：名字用备注，备注也没有就用它原来的类别
-    const row = { d: tt.d, t: tt.t || "12:00", a, k: k || "out", n: name && name !== "/" ? name : memo && memo !== "/" ? memo : cat0 || "未命名", m: memo && memo !== "/" && memo !== name && (name && name !== "/") ? memo : "", ty };
+    const row = { d: tt.d, t: tt.t || "12:00", nt: tt.t ? 0 : 1, a, k: k || "out", n: name && name !== "/" ? name : memo && memo !== "/" ? memo : cat0 || "未命名", m: memo && memo !== "/" && memo !== name && (name && name !== "/") ? memo : "", ty };
     if (C.cat >= 0) { row.c = g(C.cat); row.ac = g(C.cat); if (ownCat) row.nc = 1; }
     if (/关闭|失败|撤销/.test(st)) { row.bad = 1; rows.push({ ...row, a: NaN }); continue; }
     // 退款：先收着，等会儿从原来那笔里扣

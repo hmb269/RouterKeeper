@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "3.5";
+const VERSION = "3.6";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -860,7 +860,7 @@ async function importRows(env, cfg, u, set, rows, dry) {
     const g = keep ? null : guessCat(n + " " + (r.m || ""), k, set);
     if (g && Object.keys(set.rules).some(kw => n.includes(kw))) c = g;
     if (!c) c = g;
-    clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import" });
+    clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import", ...(r.nt ? { nt: 1 } : {}) });
   }
   // 去重：同一天、同一分钟、同金额、同收支，账本里已经有的跳过。按笔数对：账本里有 1 笔、文件里有 2 笔一样的，导入 1 笔
   // （鲨鱼记账导出的表没有时间，同一天两笔一样的午饭都算 12:00，不能当成重复）
@@ -868,9 +868,15 @@ async function importRows(env, cfg, u, set, rows, dry) {
   for (const e of clean) (byM[e.d.slice(0, 7)] = byM[e.d.slice(0, 7)] || []).push(e);
   const fresh = [];
   for (const [ym, list] of Object.entries(byM)) {
-    const have = new Map();
-    for (const x of await getMonth(env, u.id, ym)) { const key = `${x.d} ${x.t} ${x.a} ${x.k}`; have.set(key, (have.get(key) || 0) + 1); }
-    for (const e of list) { const key = `${e.d} ${e.t} ${e.a} ${e.k}`, n = have.get(key) || 0; if (n) { have.set(key, n - 1); skip.dup++; continue; } fresh.push(e); }
+    // 表里没写时间的（鲨鱼记账）：同一天、同金额、同收支就算已经有了，不管账本里那笔是几点记的
+    const have = new Map(), day = new Map(), bump = (m, k, n) => m.set(k, (m.get(k) || 0) + n);
+    for (const x of await getMonth(env, u.id, ym)) { bump(have, `${x.d} ${x.t} ${x.a} ${x.k}`, 1); bump(day, `${x.d} ${x.a} ${x.k}`, 1); }
+    for (const e of list) {
+      const key = `${e.d} ${e.t} ${e.a} ${e.k}`, dk = `${e.d} ${e.a} ${e.k}`, nt = e.nt;
+      delete e.nt;
+      if (nt ? day.get(dk) > 0 : have.get(key) > 0) { bump(day, dk, -1); if (have.get(key) > 0) bump(have, key, -1); skip.dup++; continue; }
+      fresh.push(e);
+    }
   }
   // 还没分类的，交给 AI 按商家名分（导入时才做，预览只数一下）
   const unknown = [...new Set(fresh.filter(e => !e.c && e.k === "out").map(e => e.n))];
