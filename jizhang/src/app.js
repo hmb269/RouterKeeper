@@ -663,18 +663,20 @@ function editSheet(e0, after) {
   const body = () => `
     <div class="seg" style="margin-bottom:4px"><button data-k="out" class="${e.k === "out" ? "on" : ""}">支出</button><button data-k="in" class="${e.k === "in" ? "on" : ""}">收入</button></div>
     <div class="row2"><div><div class="lbl">花在什么上</div><input class="field" id="en" value="${esc(e.n)}"></div><div style="flex:0 0 120px"><div class="lbl">金额（元）</div><input class="field" id="ea" inputmode="decimal" value="${yuan(e.a).replace(/,/g, "")}"></div></div>
+    <div class="row2 edrow"><div class="edd"><div class="lbl">日期</div><input class="field" id="ed" type="date" value="${e.d}"></div><div class="edt"><div class="lbl">时间</div><input class="field" id="et" type="time" value="${e.t}"></div><div><div class="lbl">备注</div><input class="field" id="em" value="${esc(e.m || "")}" placeholder="可不填"></div></div>
     <div class="lbl">分类${e0.q ? '（AI 拿不准，选一个，以后同样的就记住了）' : "（改了以后，同样的名字会自动记住）"}</div>
-    <div class="chips cchips" id="ec">${catsOf(e.k).map(c => `<button data-c="${esc(c)}" class="${c === e.c ? "on" : ""}">${icHtml(c, 24)}${esc(c)}</button>`).join("")}</div>
-    <div class="row2"><div><div class="lbl">日期</div><input class="field" id="ed" type="date" value="${e.d}"></div><div><div class="lbl">时间</div><input class="field" id="et" type="time" value="${e.t}"></div></div>
-    <div class="lbl">备注</div><input class="field" id="em" value="${esc(e.m || "")}" placeholder="可以不填">
-    <button class="btn pri" id="sv">保存</button><button class="btn del" id="dl">删除这笔</button>`;
+    <div class="ecg" id="ec">${catsOf(e.k).map(c => `<button data-c="${esc(c)}" class="${c === e.c ? "on" : ""}">${icHtml(c, 32)}<span class="cn">${esc(c)}</span></button>`).join("")}</div>
+    <div class="edft"><button class="btn del" id="dl">删除</button><button class="btn pri" id="sv">保存</button></div>`;
   sheet("改一笔", `<div id="eb"></div>`, (m, close) => {
+    m.querySelector(".sheet").classList.add("edsh");   // 一页放下：分类在中间自己滚，保存按钮一直在底部
     const eb = m.querySelector("#eb");
     const keep = () => { e.n = m.querySelector("#en").value; e.a = Math.round(parseFloat(m.querySelector("#ea").value) * 100) || 0; e.d = m.querySelector("#ed").value; e.t = m.querySelector("#et").value; e.m = m.querySelector("#em").value; };
     const draw = () => {
       eb.innerHTML = body();
       eb.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { keep(); e.k = b.dataset.k; if (!catsOf(e.k).includes(e.c)) e.c = catsOf(e.k).slice(-1)[0]; draw(); });
-      eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { keep(); e.c = b.dataset.c; draw(); });
+      eb.querySelectorAll("#ec button").forEach(b => b.onclick = () => { e.c = b.dataset.c; eb.querySelectorAll("#ec button").forEach(x => x.classList.toggle("on", x === b)); });
+      const on = eb.querySelector("#ec button.on"), box = eb.querySelector("#ec");
+      if (on && box) box.scrollTop = Math.max(0, on.offsetTop - box.offsetTop - box.clientHeight / 2 + on.offsetHeight / 2);
       eb.querySelector("#sv").onclick = async ev => {
         keep();
         if (!(e.a > 0)) return toast("金额不对", true);

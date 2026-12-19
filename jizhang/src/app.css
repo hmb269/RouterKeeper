@@ -337,3 +337,24 @@ html[data-theme="d"] .btn.acc{background:#F5C518;color:#1F1F1F}
 .pinb .list,.bodyC .pinb .list{margin:0;padding:0 14px;border-radius:20px;overflow:hidden;background:var(--card);box-shadow:none;animation:pinIn .45s ease both}
 .bodyC .pinb{margin:12px 0 10px}
 @keyframes pinIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+
+/* 改一笔：一页放下，分类区自己滚，保存按钮固定在底部 */
+.sheet.edsh{display:flex;flex-direction:column;overflow:hidden;max-height:92vh;max-height:92dvh;padding-bottom:0}
+.edsh h3{flex:0 0 auto;margin-bottom:8px}
+.edsh #eb{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.edsh #eb>*{flex:0 0 auto}
+.edsh .lbl{margin:7px 0 3px;font-size:12px}
+.edsh .field{padding:9px 11px}
+.edsh .seg button{padding:6px 14px}
+.edsh .ecg{flex:1 1 auto;min-height:120px;overflow:auto;-webkit-overflow-scrolling:touch;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px 2px;align-content:start;margin:0 -4px;padding:2px 4px 8px}
+.ecg button{border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 0 4px;border-radius:13px;cursor:pointer;color:var(--ink);font-size:11px;min-width:0}
+.ecg .cn{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ecg button.on{background:var(--acc2);box-shadow:inset 0 0 0 2px var(--acc)}
+.ecg button.on .cn{color:var(--acc);font-weight:600}
+.edft{display:flex;gap:10px;padding:10px 0 calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--bg)}
+.edft .btn{margin:0;height:48px}
+.edft #dl{flex:0 0 96px;background:var(--chip)}
+.edft #sv{flex:1}
+.edrow .edd{flex:0 0 40%}.edrow .edt{flex:0 0 24%}
+.edrow .field{padding-left:9px;padding-right:6px}
+.edsh .row2>*{min-width:0}
