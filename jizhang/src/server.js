@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.12";
+const VERSION = "4.13";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -344,6 +344,7 @@ function aiPrompt(set) {
 - 中文数字要换成数字：两百一=210，三块五=3.5，一百二=120，两百零六点四五=206.45，十二块八毛五=12.85。
 - 「收到/工资/奖金/报销/别人转给我」是收入 kind=in，其它都是支出 kind=out。
 - 说了「早上/中午/晚上」但没说几点，time 用 08:00 / 12:00 / 19:00。
+- 说了在哪家店、哪个商家（比如「在小象超市买东西」），name 就写店名「小象超市」，不要只写分类名。
 - 拿不准分类就选「其它」。
 例子：「早上包子八块，打车二十三，晚上跟老婆吃火锅两百一」→ {"items":[{"name":"早餐 包子","amount":8,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"08:00"},{"name":"打车","amount":23,"kind":"out","cat":"交通","date":"${t.ymd}","time":null},{"name":"火锅","amount":210,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"19:00"}]}`;
 }
@@ -658,6 +659,8 @@ async function aiSummary(env, cfg, what, facts) {
 }
 
 /* 刚截图识别的账：记下来（一天内有效），首页先排在最上面让人核对；页面下次重新打开再回到原来的日期里 */
+// 截图、语音、说一句（打字）记的账：刚记好时排最上面加红框，方便马上核对
+const PIN_SRC = ["shot", "voice", "say", "siri"];
 async function freshMark(env, uid, add = [], move = []) {
   const k = "fresh:" + uid;
   let f = null;
@@ -796,7 +799,7 @@ async function userApi(act, b, env, u, url) {
         await putMonth(env, u.id, b.from, old.filter(x => x.id !== items[0].id));
       }
       // 截图认出来、刚记上的：先排在首页最上面；改了日期的跟着挪
-      const fr = b.from ? await freshMark(env, u.id, [], items) : await freshMark(env, u.id, items.filter(e => e.s === "shot"));
+      const fr = b.from ? await freshMark(env, u.id, [], items) : await freshMark(env, u.id, items.filter(e => PIN_SRC.includes(e.s)));
       const list = await getMonth(env, u.id, now.ym);
       return json({ ok: true, items, dup, list, fresh: await freshList(env, u.id, fr, { [now.ym]: list }) });
     }
@@ -1051,6 +1054,7 @@ async function shortcutApi(req, env, code, url) {
   const { items } = await parseSay(env, cfg, say, set, "siri");
   const saved = items.map(e => cleanEntry(e, set));
   await saveEntries(env, u.id, saved);
+  await freshMark(env, u.id, saved);
   return text(`✓ 记好了：${saved.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}\n这个月已花 ¥${yuan(await monthOut())}`);
 }
 
