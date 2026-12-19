@@ -243,7 +243,7 @@ function listBody(list, max, byTime) {
   for (const e of list) { const o = e.k === "out" ? daySum : dayIn; o[e.d] = (o[e.d] || 0) + e.a; }
   const tot = d => [dayIn[d] ? "收入：" + yuan(dayIn[d]) : "", daySum[d] ? "支出：" + yuan(daySum[d]) : ""].filter(Boolean).join("　");
   for (const e of shown) {
-    if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${tot(e.d)}</span></div><div class="list">`; last = e.d; }
+    if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh" data-day="${e.d}"><span>${dayName(e.d)}</span><span>${tot(e.d)}</span></div><div class="list">`; last = e.d; }
     h += rowHtml(e, e.t);
   }
   return h + "</div>";
@@ -337,6 +337,15 @@ function bindList(list, after) {
     };
   });
 }
+// 跳到某一天那组账：滚到日期那行（留出顶部状态栏），那天的每笔闪一下；页面上没有这一天就返回 false
+function jumpDay(ymd) {
+  const h = [...app.querySelectorAll(".dayh[data-day]")].find(x => x.dataset.day === ymd && !x.closest(".cdet"));
+  if (!h) return false;
+  scrollTo({ top: Math.max(0, h.getBoundingClientRect().top + scrollY - 64), behavior: "smooth" });
+  const box = h.nextElementSibling;
+  if (box) box.querySelectorAll(".it").forEach(el => { el.classList.remove("hl"); void el.offsetWidth; el.classList.add("hl"); });
+  return true;
+}
 function flash(ids) {
   for (const id of ids) { const el = app.querySelector(`.it[data-id="${id}"]`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "nearest" }); } }
 }
@@ -386,15 +395,15 @@ function homeB(d) {
   for (let i = 0; i < 7; i++) {
     const p = localParts(mon + i * DAY);
     const a = p.ym === d.now.ym ? d.list.filter(e => e.d === p.ymd && e.k === "out").reduce((x, e) => x + e.a, 0) : ((S.week || []).find(w => w.d === p.ymd) || {}).out || 0;
-    wk.push({ n: "一二三四五六日"[i], a, today: p.ymd === d.now.ymd, future: p.ymd > d.now.ymd });
+    wk.push({ n: "一二三四五六日"[i], a, d: p.ymd, today: p.ymd === d.now.ymd, future: p.ymd > d.now.ymd });
   }
   const mx = Math.max(1, ...wk.map(w => w.a));
   const top = d.cats.filter(([c]) => c !== "其余").slice(0, 6);
   return `
     <div class="topB"><div><div class="kicker">${d.now.m} 月 · 已经花了</div><div class="bigB">¥${yuan(d.out)}${d.b ? `<span> / ${yuan(d.b)}</span>` : ""}</div></div><div class="lock">🔒 只有你能看</div></div>
     ${d.b || d.inc ? `<div class="s13" style="margin:-6px 2px 10px">${d.b ? budgetLine(d) : ""}${d.inc ? `${d.b ? " · " : ""}收入 ¥${yuan(d.inc)}` : ""}</div>` : ""}
-    <div class="card"><div class="row s13"><span>这周每天</span><span>今天 <b style="color:var(--ink)">¥${yuan(d.today)}</b></span></div>
-      <div class="wk">${wk.map(w => `<div><div class="wb"><i style="height:${w.a ? Math.max(4, Math.round(w.a / mx * 56)) : 3}px;${w.today ? "background:var(--acc);opacity:1" : w.a ? "" : "background:var(--line);opacity:1"}"></i></div><span class="${w.today ? "on" : ""}">${w.n}</span></div>`).join("")}</div></div>
+    <div class="card"><div class="row s13"><span>这周每天 · 点柱子看那天</span><span id="wkday">今天 <b style="color:var(--ink)">¥${yuan(d.today)}</b></span></div>
+      <div class="wk">${wk.map(w => `<button class="wd" data-day="${w.d}" data-a="${w.a}" data-n="${w.n}"><div class="wb"><i style="height:${w.a ? Math.max(4, Math.round(w.a / mx * 56)) : 3}px;${w.today ? "background:var(--acc);opacity:1" : w.a ? "" : "background:var(--line);opacity:1"}"></i></div><span class="${w.today ? "on" : ""}">${w.n}</span></button>`).join("")}</div></div>
     ${top.length ? `<div class="topcats">${top.map(([c, a]) => `<button data-c="${esc(c)}">${icHtml(c, 46)}<span>${esc(c)}</span><small>¥${yuan(a)}</small></button>`).join("")}</div>` : ""}
     <div class="navB">${NAV.map(([v, n, p]) => `<button data-v="${v}">${svgOf(p, "var(--acc)", 17, 2)}${n}</button>`).join("")}</div>
     ${listPart(d)}
@@ -432,6 +441,18 @@ function renderHome() {
   app.querySelectorAll("[data-v]").forEach(x => x.onclick = () => go(x.dataset.v, x.dataset.v === "month" ? { ym: d.now.ym } : x.dataset.v === "year" ? { y: d.now.y } : {}));
   app.querySelectorAll(".topcats [data-c]").forEach(x => x.onclick = () => go("month", { ym: d.now.ym, cat: x.dataset.c }));
   const more = $("#more"); if (more) more.onclick = () => go("month", { ym: d.now.ym });
+  // 这周每天：点哪天的柱子，就跳到那天的账（这页没显示到的、或者是上个月的，就去那个月的月报里找）
+  app.querySelectorAll(".wk .wd").forEach(x => x.onclick = () => {
+    const ymd = x.dataset.day, a = +x.dataset.a;
+    app.querySelectorAll(".wk .wd.pick").forEach(y => y.classList.remove("pick"));
+    x.classList.add("pick");
+    const lab = $("#wkday");
+    if (lab) lab.innerHTML = `${ymd === d.now.ymd ? "今天" : "周" + x.dataset.n} <b style="color:var(--ink)">¥${yuan(a)}</b>`;
+    if (jumpDay(ymd)) return;
+    if (ymd > d.now.ymd) return toast("那天还没到", true);
+    if (ymd.slice(0, 7) !== d.now.ym || d.list.some(e => e.d === ymd)) return go("month", { ym: ymd.slice(0, 7), day: ymd });
+    toast(`${dayName(ymd)}没记账`, true);
+  });
   bindList(d.list, () => userLoad(true));
   const say = $("#say");
   say.oninput = () => { store("jz_say", say.value); bigSync(); };
@@ -791,6 +812,8 @@ async function renderMonth() {
     if (nx) scrollBy(0, nx.getBoundingClientRect().top - keep);
   });
   bindList(list, () => { V.data = null; renderMonth(); });
+  // 从首页「这周每天」点过来的：跳到那一天
+  if (V.day) { const dd = V.day; V.day = ""; if (!jumpDay(dd)) toast(`${dayName(dd)}没记账`, true); }
   $("#ai").onclick = async ev => {
     if (!list.length) return toast("这个月还没账", true);
     ev.target.disabled = true; $("#ait").innerHTML = '<span class="s13">⏳ AI 正在看…</span>';

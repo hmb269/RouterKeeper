@@ -168,6 +168,9 @@ html[data-lay="b"] .dock .go,html[data-lay="b"] .btn.pri{background:var(--ink)}
 .wb{height:56px;width:100%;display:flex;align-items:flex-end;justify-content:center}
 .wb i{display:block;width:14px;border-radius:7px;background:var(--acc);opacity:.32}
 .wk span{font-size:11px;color:var(--faint)}.wk span.on{color:var(--ink);font-weight:700}
+.wk .wd{flex:1;display:flex;flex-direction:column;align-items:center;gap:5px;background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.wk .wd.pick .wb i{background:var(--acc)!important;opacity:1!important}
+.wk .wd.pick span{color:var(--acc);font-weight:700}
 .topcats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin:4px 0 12px}
 .topcats button{border:0;background:none;padding:0;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;color:var(--ink)}
 .topcats .ic{box-shadow:0 3px 10px rgba(120,80,40,.1);background:#fff!important}
