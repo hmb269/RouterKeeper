@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.11";
+const VERSION = "4.12";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -251,6 +251,13 @@ async function saveEntries(env, uid, items, touch = []) {
   }
   if (JSON.stringify(mi) !== mi0) await putJ(env, "mi:" + uid, mi);
 }
+// 一看商家就知道分类的：比 AI 的猜测优先（你自己改出来的规则还是排最前）
+const SURE = [["买菜", /小象超市/]];
+function sureCat(name, kind, set) {
+  if (kind === "in") return null;
+  for (const [c, re] of SURE) if (re.test(String(name || "")) && set.cats.some(x => x.n === c && x.k === "out")) return c;
+  return null;
+}
 // 按你的规则 / 常见字眼分类；分不出来返回 null
 function guessCat(name, kind, set) {
   const s = String(name || "");
@@ -263,7 +270,7 @@ function guessCat(name, kind, set) {
     const more = byWord(s.split(hit[0]).join(" "));
     return more && more !== hit[1] ? more : hit[1];
   }
-  return byWord(s);
+  return sureCat(s, kind, set) || byWord(s);
 }
 
 /* ---------- 一句话记账：简单的自己认，复杂的交给 AI ---------- */
@@ -350,6 +357,8 @@ function itemsFromAI(o, set, src) {
     const name = String(x.name || "").trim().slice(0, MAX_NAME);
     let c = set.cats.some(cc => cc.n === x.cat && cc.k === k) ? x.cat : null;
     const g = guessCat(name, k, set);
+    const sure = sureCat(name, k, set);
+    if (sure) c = sure;                                                      // 小象超市这种：不管 AI 怎么猜都归买菜
     if (g && Object.keys(set.rules).some(kw => name.includes(kw))) c = g;   // 你自己的规则优先
     if (!c) c = g;
     const e = { n: name, a: Math.round(amt * 100), k, c: c || otherCat(set, k), q: c && c !== "其它" ? 0 : 1, s: src };
@@ -917,6 +926,7 @@ async function importRows(env, cfg, u, set, rows, dry) {
     if (!c && /红包/.test(r.ty || "") && k === "out" && set.cats.some(x => x.n === "礼金" && x.k === "out")) c = "礼金";
     if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in" && set.cats.some(x => x.n === "礼金" && x.k === "in")) c = "礼金";
     const g = keep ? null : guessCat(n + " " + (r.m || ""), k, set);
+    if (!keep && sureCat(n, k, set)) c = sureCat(n, k, set);
     if (g && Object.keys(set.rules).some(kw => n.includes(kw))) c = g;
     if (!c) c = g;
     clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import", ...(r.nt ? { nt: 1 } : {}) });
