@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.6";
+const VERSION = "2.7";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -307,11 +307,54 @@ function aiText(r) {
   if (typeof c === "string") return c;
   return r.output_text || "";
 }
+// AI 回的 JSON 常常不规范：带说明文字、代码块、<|begin_of_box|>、单引号、中文引号、注释、没加引号的键、多余逗号……
+// 先按标准解析，不行就修一修再解析；一个都解析不出来才报错（报中文，不把 JSON.parse 的英文原样甩给用户）
+function cleanAIText(t) {
+  return String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/<\|[a-z_]+\|>/gi, "").replace(/```[a-zA-Z]*/g, "");
+}
+// 从 a 开始找到配对的括号（跳过字符串里的括号）；没配上（被截断）就补上缺的括号
+function jsonSpan(t, a) {
+  const st = []; let q = "", esc = false;
+  for (let i = a; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === q) q = ""; continue; }
+    if (c === '"') q = c;
+    else if (c === "{" || c === "[") st.push(c === "{" ? "}" : "]");
+    else if (c === "}" || c === "]") { if (st.pop() !== c) return null; if (!st.length) return t.slice(a, i + 1); }
+  }
+  return st.length && st.length < 6 ? t.slice(a).replace(/[,\s]+$/, "") + st.reverse().join("") : null;
+}
+function fixJSON(t) {
+  return t
+    .replace(/[\u201c\u201d\uff02]/g, '"').replace(/[\u2018\u2019]/g, "'")          // 中文引号
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'\\])\/\/[^\n]*/g, "$1")   // 注释
+    .replace(/'((?:[^'\\\n]|\\.)*)'/g, (m, x) => JSON.stringify(x.replace(/\\'/g, "'")))     // 单引号字符串
+    .replace(/([{,]\s*)([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5]*)\s*[:：]/g, '$1"$2":')     // 没加引号的键
+    .replace(/"\s*：\s*/g, '":').replace(/([}\]"\d]|true|false|null)\s*，\s*/g, "$1,")       // 全角冒号逗号
+    .replace(/:\s*(?:[¥￥]\s*)(-?\d)/g, ":$1")                                              // 金额前带 ¥
+    .replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\b(?:None|undefined|NaN)\b/g, "null")
+    .replace(/,\s*([}\]])/g, "$1")                                                         // 多余逗号
+    .replace(/^\{\s*\{([\s\S]*)\}\s*\}$/, "{$1}");                                           // {{ ... }}
+}
+function tryJSON(t) {
+  t = cleanAIText(t);
+  let n = 0;
+  for (let a = t.search(/[\[{]/); a >= 0 && n < 30; a = t.slice(a + 1).search(/[\[{]/) < 0 ? -1 : a + 1 + t.slice(a + 1).search(/[\[{]/), n++) {
+    for (const src of [t, fixJSON(t.slice(a))]) {
+      const seg = jsonSpan(src, src === t ? a : 0);
+      if (!seg) continue;
+      for (const v of [seg, fixJSON(seg)]) {
+        try { const o = JSON.parse(v); if (o && typeof o === "object") return o; } catch {}
+      }
+    }
+  }
+  return undefined;
+}
 function pickJSON(t, who) {
-  t = String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/```json|```/g, "");
-  const a = t.search(/[\[{]/), z = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
-  if (a < 0 || z <= a) throw new Error(who + " 没给出能看懂的结果");
-  return JSON.parse(t.slice(a, z + 1));
+  const o = tryJSON(t);
+  if (o !== undefined) return o;
+  console.log(who, "回的不是 JSON:", String(t || "").slice(0, 400));
+  throw new Error(who + " 回的格式不对，没看懂");
 }
 async function chatCall(url, key, model, sys, say, extra = {}) {
   const res = await fetch(url, {
@@ -358,6 +401,16 @@ async function aiJSON(env, cfg, sys, say) {
   }
   throw new Error("AI 没理解成功（" + errText(lastErr).slice(0, 60) + "）");
 }
+// AI 回的东西实在解析不了时，从文字里直接找金额、商家、日期、时间（只认得出一笔）
+function fieldsFromText(t) {
+  t = cleanAIText(t);
+  const g = re => (t.match(re) || [])[1];
+  const amt = g(/amount["'\u201c\u201d]?\s*[:：=]\s*["'\u201c]?\s*[-+]?[¥￥]?\s*(\d+(?:\.\d+)?)/i) || g(/(?:金额|实付|付款|支付|合计)[^\d\n]{0,8}(\d+(?:\.\d{1,2})?)/);
+  if (!amt) return undefined;
+  const str = k => (g(new RegExp(k + `["'\u201c\u201d]?\\s*[:：=]\\s*["'\u201c]?([^"'\u201d,，}\\n]{1,40})`, "i")) || "").trim().replace(/^null$/i, "");
+  const d = t.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/), tm = t.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\b/);
+  return { items: [{ name: str("name"), memo: str("memo"), amount: +amt, income: /income["']?\s*[:：]\s*true/i.test(t), date: d ? `${d[1]}-${d[2]}-${d[3]}` : null, time: tm ? `${tm[1]}:${tm[2]}` : null }] };
+}
 // 看图：付款截图、小票。用智谱的看图模型
 async function visionItems(env, cfg, b64, mime, set) {
   if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
@@ -372,25 +425,50 @@ memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个�
 {"items":[{"name":"品牌或商家","memo":"买的什么","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
   const t0 = Date.now();
-  let j, model, lastErr;
-  for (const m of [...new Set([cfg.visionModel, "glm-4.6v-flash", "glm-4v-flash"].filter(Boolean))]) {
-    model = m;
-    try {
-      const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-        method: "POST", signal: AbortSignal.timeout(45000),
-        headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
-        body: JSON.stringify({ model: m, temperature: 0.1, ...(m.includes("4.6v") || m.includes("4.5v") ? { thinking: { type: "disabled" } } : {}), messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text: prompt }] }] }),
-      });
-      j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
-      if (!aiText(j)) throw new Error("智谱看图没回内容");
-      break;
-    } catch (e) { lastErr = e; j = null; }
+  let model, tok = 0;
+  const ask = async (text) => {
+    let j, lastErr;
+    for (const m of [...new Set([cfg.visionModel, "glm-4.6v-flash", "glm-4v-flash"].filter(Boolean))]) {
+      model = m;
+      try {
+        const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+          method: "POST", signal: AbortSignal.timeout(45000),
+          headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
+          body: JSON.stringify({ model: m, temperature: 0.1, ...(m.includes("4.6v") || m.includes("4.5v") ? { thinking: { type: "disabled" } } : {}), messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text }] }] }),
+        });
+        j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
+        if (!aiText(j)) throw new Error("智谱看图没回内容");
+        break;
+      } catch (e) { lastErr = e; j = null; }
+    }
+    if (!j) throw lastErr;
+    tok += j.usage?.total_tokens || 0;
+    return aiText(j);
+  };
+  // 先按 JSON 解析（会自动修常见的格式毛病），还不行就从文字里直接抠金额、商家、时间
+  const read = raw => tryJSON(raw) ?? fieldsFromText(raw);
+  let raw = await ask(prompt), o = read(raw);
+  if (o === undefined) {
+    console.log("看图第一次回的不是 JSON:", String(raw).slice(0, 400));
+    raw = await ask(prompt + "\n\n注意：只输出一行合法的 JSON，键和字符串都用英文双引号，不要代码块、注释或任何解释文字。");
+    o = read(raw);
   }
-  if (!j) throw lastErr;
-  await useAdd(env, "vision", { tok: j.usage?.total_tokens || 0, model: "智谱 " + model, ms: Date.now() - t0 });
-  const o = pickJSON(aiText(j), "智谱看图");
-  const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
+  await useAdd(env, "vision", { tok, model: "智谱 " + model, ms: Date.now() - t0 });
+  if (o === undefined) {
+    console.log("看图第二次还不是 JSON:", String(raw).slice(0, 400));
+    throw new Error("截图没认出来：看图的 AI 这次回的内容格式乱了。再发一次试试，老是这样就换一张截图，或者直接打字记");
+  }
+  const arr = (Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : o && typeof o === "object" && "amount" in o ? [o] : []).filter(x => x && typeof x === "object");
+  for (const x of arr) {
+    // 金额：账单页常写成 -73.82、"¥73.82"、"73.82元"，都按 73.82 算
+    if (typeof x.amount === "string") { const n = parseFloat(x.amount.replace(/[¥￥,，\s元]/g, "")); if (!Number.isNaN(n)) x.amount = n; }
+    if (typeof x.amount === "number") x.amount = Math.abs(x.amount);
+    const d = String(x.date || "").match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+    x.date = d ? `${d[1]}-${d[2].padStart(2, "0")}-${d[3].padStart(2, "0")}` : null;
+    const tm = String(x.time || "").match(/(\d{1,2})[:：](\d{2})/);
+    x.time = tm ? `${tm[1].padStart(2, "0")}:${tm[2]}` : null;
+  }
   for (const x of arr) {
     const nm = String(x.name || "");
     for (const [re, b] of BRANDS) if (re.test(nm)) { x.name = b; const rest = nm.replace(re, "").replace(/品牌|旗舰店|官方|[·\s]+/g, ""); if (!x.memo && rest) x.memo = rest; break; }
