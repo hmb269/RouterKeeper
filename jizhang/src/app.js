@@ -149,6 +149,8 @@ async function api(path, data) {
   try { res = await fetch(path, opt); j = await res.json(); } catch { throw new Error("网络不通，稍后再试"); }
   if (res.status === 401 && j.error === "login") { const e = new Error("login"); e.login = true; throw e; }
   if (!res.ok || j.error) throw new Error(j.error || "出错了");
+  // 记了、改了、删了、导入了：「全部账单」存的上一份就不准了，扔掉
+  if (/\/(del|import|save|shot|settings)$/.test(path) && typeof ALLC === "object") for (const k in ALLC) delete ALLC[k];
   return j;
 }
 function fail(e) { if (e.login) return (MODE === "admin" ? adminLogin() : userLogin()); toast(e.message, true); }
@@ -550,6 +552,7 @@ function renderHome() {
   const all = d.list.slice(), after = async () => { await refreshOld(); userLoad(true); };
   bindList(all, after);
   setupOlder(d, all, after);
+  setTimeout(prefetchAll, 1200);
   const say = $("#say");
   say.oninput = () => { store("jz_say", say.value); bigSync(); };
   say.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addSay(); } };
@@ -1125,14 +1128,36 @@ async function renderBudget() {
 }
 
 /* ---------- 全部：搜索、筛选、导出 ---------- */
+/* 全部账单：上次看到的先显示出来（马上就有），后台再去拿最新的，有变化再换上。首页打开后也会悄悄先拿一份 */
+const ALLC = {};   // 筛选条件 → 上次拿到的结果
+const allKey = f => JSON.stringify([f.q || "", f.y || "", f.c || "", f.k || ""]);
+let ALLP = null;
+function prefetchAll() {
+  if (ALLP || ALLC[allKey({})]) return;
+  ALLP = api(UB + "/all", { q: "", y: "", c: "", k: "" }).then(j => { ALLC[allKey({})] = j; }).catch(() => {}).finally(() => { ALLP = null; });
+}
 async function renderAll() {
   V.f = V.f || { q: "", y: "", c: "", k: "" };
-  const f = V.f;
+  const f = V.f, key = allKey(f);
+  if (!V.data && ALLC[key]) { V.data = ALLC[key]; V.stale = true; }
   if (!V.data) {
-    app.innerHTML = `<button class="back" id="bk">‹ 返回</button><div class="boot">加载中…</div>`;
-    $("#bk").onclick = () => go("home");
-    try { V.data = await api(UB + "/all", f); } catch (e) { return fail(e); }
-    if (VIEW !== "all") return;
+    if (!app.querySelector(".search")) {
+      app.innerHTML = `<div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>全部账单</h1><span style="width:48px"></span></div><div class="boot">加载中…</div>`;
+      $("#bk").onclick = () => go("home");
+    } else { const st = app.querySelector(".stat"); if (st) st.innerHTML = '<span class="spin"></span> 正在找…'; }
+    try { V.data = ALLP && key === allKey({}) ? (await ALLP, ALLC[key]) || await api(UB + "/all", f) : await api(UB + "/all", f); } catch (e) { return fail(e); }
+    if (VIEW !== "all" || allKey(V.f) !== key) return;
+    ALLC[key] = V.data;
+  } else if (V.stale) {
+    // 先用上次的显示，后台拿最新的；笔数或金额变了才重画（保留滚动位置）
+    V.stale = false;
+    api(UB + "/all", f).then(j => {
+      ALLC[key] = j;
+      if (VIEW !== "all" || allKey(V.f) !== key || SEL) return;
+      const o = V.data;
+      if (o.total === j.total && o.out === j.out && o.inc === j.inc && JSON.stringify(o.list.slice(0, 50)) === JSON.stringify(j.list.slice(0, 50))) return;
+      const y = scrollY; V.data = j; renderAll().then(() => scrollTo(0, y));
+    }).catch(() => {});
   }
   const d = V.data, cats = [...new Set((S.cats || []).map(c => c.n))];
   app.innerHTML = `
@@ -1148,7 +1173,8 @@ async function renderAll() {
     <button class="btn acc" id="ex">导出成表格（Excel 能打开）</button>
     <div class="s12" style="text-align:center;margin-top:6px">按上面的筛选条件导出</div>`;
   $("#bk").onclick = () => go("home");
-  const refetch = () => { V.data = null; renderAll(); };
+  const refetch = () => { V.qFocus = document.activeElement?.id === "q"; V.data = null; renderAll(); };
+  if (V.qFocus) { V.qFocus = false; const qi = $("#q"); qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }
   let tm;
   $("#q").oninput = e => { f.q = e.target.value; clearTimeout(tm); tm = setTimeout(refetch, 500); };
   $("#q").onkeydown = e => { if (e.key === "Enter") { e.target.blur(); clearTimeout(tm); refetch(); } };
