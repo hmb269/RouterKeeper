@@ -956,14 +956,14 @@ async function renderShort() {
     try { V.key = (await api(UB + "/shortcut", { reset: false })).key; } catch (e) { return fail(e); }
     if (VIEW !== "short") return;
   }
-  const url = location.origin + "/api/s/" + CODE, back = `webapp://${location.origin}/u/${CODE}#refresh`;
+  const url = location.origin + "/api/s/" + CODE, back = `webapp://${location.host}/u/${CODE}#refresh`;   // webapp:// 后面直接接域名，不能再带 https://，不然 iPhone 认不出是哪个网页
   app.innerHTML = `
     <div class="hdr"><button class="back" id="bk">‹ 返回</button><h1>快捷指令</h1><span style="width:48px"></span></div>
     <div class="help" style="margin-bottom:10px">在 iPhone「快捷指令」App 里建好，就能对 Siri 说「<b>记一笔</b>」直接记账，轻点手机背面两下截图记账，问 Siri「这个月花了多少」。</div>
     <div class="lbl">地址</div><div class="code"><code>${esc(url)}</code><button id="cu">复制</button></div>
     <div class="lbl">密钥（相当于密码，别发给别人）</div><div class="code"><code>${esc(V.key)}</code><button id="ck">复制</button></div>
     <div class="lbl">打开链接（记完跳回记账本并刷新）</div><div class="code"><code>${esc(back)}</code><button id="cb">复制</button></div>
-    <div class="note">先在 Safari 里把记账本「添加到主屏幕」，打开链接才会跳到桌面上的记账本。</div>
+    <div class="note">先在 Safari 里把记账本「添加到主屏幕」，打开链接才会跳到桌面上的记账本。<br>自己手打的话注意：<b>webapp://</b> 后面直接接域名，<b>不要再写 https://</b>，不然会打开别的主屏幕网页。</div>
     <h2>① 记一笔（Siri 说一句）</h2>
     <ol class="steps">
       <li>「快捷指令」App → 右上角 <b>＋</b> → 名字改成「<b>记一笔</b>」</li>

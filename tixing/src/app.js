@@ -1189,10 +1189,12 @@ async function copy(s, what) {
 async function shortcutSheet(u, reset) {
   let j;
   try { j = await api("/api/admin/shortcut", { id: u.id, reset: !!reset }); } catch (e) { return fail(e); }
-  const url = location.origin + "/api/s/" + j.code;
+  const url = location.origin + "/api/s/" + j.code, back = `webapp://${location.host}/u/${j.code}#refresh`;   // webapp:// 后面直接接域名，不能带 https://
   sheet(`${esc(u.name)} 的快捷指令 / Siri`, `<div class="help" style="margin:-4px 0 10px">在 iPhone「快捷指令」App 里建一个，以后说「嘿 Siri，加提醒」，说一句话就加好；问「今天有什么提醒」也会念给你听。</div>
     <div class="lbl">地址</div><div class="lk"><code>${esc(url)}</code><button id="cpu">复制</button></div>
     <div class="lbl" style="margin-top:10px">密钥（相当于密码，别发到群里）</div><div class="lk"><code>${esc(j.key)}</code><button id="cpk">复制</button></div>
+    <div class="lbl" style="margin-top:10px">打开链接（加完跳回提醒页面并刷新）</div><div class="lk"><code>${esc(back)}</code><button id="cpb">复制</button></div>
+    <div class="help" style="margin-top:6px">要先在 Safari 里把这个人的提醒页面「添加到主屏幕」，打开链接才会跳到桌面上的那个图标。自己手打的话注意：<b>webapp://</b> 后面直接接域名，<b>不要再写 https://</b>，不然 iPhone 会打开别的主屏幕网页（比如记账本）。</div>
     <div class="scsteps">
       <b>在 iPhone 上这样建：</b>
       <ol>
@@ -1203,13 +1205,15 @@ async function shortcutSheet(u, reset) {
           <li>点「显示更多」：方法选 <b>POST</b>，请求体选 <b>JSON</b></li>
           <li>点「添加新字段」→「文本」，键填 <b>key</b>，值粘贴上面的<b>密钥</b></li>
           <li>再加一个「文本」字段，键填 <b>say</b>，值点一下，选上面的「<b>听写的文本</b>」</li></ul></li>
-        <li>最后搜「<b>显示结果</b>」加进来（想让 Siri 念出来就换成「<b>朗读文本</b>」）。</li>
+        <li>再搜「<b>显示结果</b>」加进来（想让 Siri 念出来就换成「<b>朗读文本</b>」）。</li>
+        <li>想加完自动打开提醒页面：最后搜「<b>打开 URL</b>」加进来，粘贴上面的<b>打开链接</b>（带 #refresh 的那个），新加的提醒会马上出现。不想跳过去就不加这步。</li>
       </ol>
       <b>想问今天有什么提醒：</b>再建一个叫「今天的提醒」的快捷指令，不要「听写文本」，say 字段直接填「今天有什么提醒」，其余一样。
     </div>
     <button class="btn out" id="scr">换一个新密钥（旧的快捷指令会失效）</button>`, (m, close) => {
     m.querySelector("#cpu").onclick = () => copy(url, "地址");
     m.querySelector("#cpk").onclick = () => copy(j.key, "密钥");
+    m.querySelector("#cpb").onclick = () => copy(back, "打开链接");
     m.querySelector("#scr").onclick = () => confirm("换了以后，之前建的快捷指令要把密钥改成新的才能用。确定？") && (close(), shortcutSheet(u, true));
   });
 }
