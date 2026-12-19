@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.7";
+const VERSION = "2.8";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 const DEF_CATS = [
   ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
@@ -462,7 +462,7 @@ income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通�
   const arr = (Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : o && typeof o === "object" && "amount" in o ? [o] : []).filter(x => x && typeof x === "object");
   for (const x of arr) {
     // 金额：账单页常写成 -73.82、"¥73.82"、"73.82元"，都按 73.82 算
-    if (typeof x.amount === "string") { const n = parseFloat(x.amount.replace(/[¥￥,，\s元]/g, "")); if (!Number.isNaN(n)) x.amount = n; }
+    if (typeof x.amount === "string") { const n = parseFloat(x.amount.replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[¥￥,，\s元]/g, "")); if (!Number.isNaN(n)) x.amount = n; }
     if (typeof x.amount === "number") x.amount = Math.abs(x.amount);
     const d = String(x.date || "").match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
     x.date = d ? `${d[1]}-${d[2].padStart(2, "0")}-${d[3].padStart(2, "0")}` : null;
@@ -805,9 +805,21 @@ async function shortcutApi(req, env, code, url) {
     const items = await visionItems(env, cfg, img, mime, set);
     if (!items.length) return text("图里没认出金额，换一张清楚点的");
     const saved = items.map(e => cleanEntry({ ...e, s: "shot" }, set));
-    await saveEntries(env, u.id, saved);
-    await env.DB.put(`shot:${u.id}:${hash}`, "1", { expirationTtl: 60 * 864e5 });
-    return text(`✓ 记好了：${saved.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}\n这个月已花 ¥${yuan(await monthOut())}`);
+    // 同一笔（金额、日期、时间、收支都一样）已经在账上，就不再记一遍（截图换了一张、裁了一下也认得出来）
+    const have = {};
+    const fresh = [], dup = [];
+    for (const e of saved) {
+      const ym = e.d.slice(0, 7);
+      if (!have[ym]) have[ym] = await getMonth(env, u.id, ym);
+      if (have[ym].some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k) || fresh.some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k)) dup.push(e); else fresh.push(e);
+    }
+    if (fresh.length) await saveEntries(env, u.id, fresh);
+    // 记住这张图，60 天内再发同一张就直接说记过了（KV 的过期时间单位是秒）
+    try { await env.DB.put(`shot:${u.id}:${hash}`, "1", { expirationTtl: 60 * 86400 }); } catch (err) { console.log("shot mark", err && err.message); }
+    if (!fresh.length) return text(`这笔已经记过了：${dup.map(e => `${e.n} ¥${yuan(e.a)}`).join("；")}`);
+    let msg = `✓ 记好了：${fresh.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}`;
+    if (dup.length) msg += `\n（${dup.map(e => `${e.n} ¥${yuan(e.a)}`).join("；")} 之前记过，没再记）`;
+    return text(`${msg}\n这个月已花 ¥${yuan(await monthOut())}`);
   }
   if (!say) return text("没听到内容。说一句，比如：午饭 25");
   // 问账
@@ -998,7 +1010,7 @@ async function runDaily(env, sched) {
   if (now.d !== 1) return;
   const key = "rep:" + now.ym;
   if (await env.DB.get(key)) return;
-  await env.DB.put(key, "1", { expirationTtl: 40 * 864e5 });
+  await env.DB.put(key, "1", { expirationTtl: 40 * 86400 });
   const cfg = await getCfg(env), users = await getUsers(env), log = [];
   for (const u of users) {
     if (!u.push || u.report === false) continue;
