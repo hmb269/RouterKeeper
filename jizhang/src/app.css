@@ -208,3 +208,14 @@ html[data-theme="c"]{--bg:#F3F4FA;--acc:#6B4BD8;--acc2:#EEE9FF}
 input[type=date].field,input[type=time].field,.pitem input[type=date]{min-width:0;width:100%;max-width:100%;-webkit-appearance:none;appearance:none;box-sizing:border-box;display:block;height:46px;text-align:left;background:#fff}
 input[type=date]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and-time-value{text-align:left}
 .row2>div{min-width:0}
+
+/* 向左滑删除 */
+.rw{position:relative;overflow:hidden;margin:0 -14px}
+.rw .it{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;position:relative;z-index:1;background:var(--card);padding:11px 14px;transition:transform .2s;touch-action:pan-y}
+.rw:not(:last-child) .it{border-bottom:1px solid var(--line)}
+html[data-theme="b"] .rw:not(:last-child) .it{border-bottom:1px dashed #EADFD2}
+.rw:last-child .it{border-bottom:0}
+.rw.drag .it{transition:none}
+.rw.open .it{transform:translateX(-84px)}
+.rdel{position:absolute;right:0;top:0;bottom:0;width:84px;border:0;background:#EF4444;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+.rw.gone{opacity:.4;pointer-events:none}

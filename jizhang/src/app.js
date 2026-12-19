@@ -164,12 +164,16 @@ function render() {
 // 两种排法（设置里选）：按记账先后（新记的在最上面）／按账上的日期时间（按天分组）
 const shortDay = d => { const t = localParts(Date.now()), y = localParts(Date.now() - DAY), [yy, m, dd] = d.split("-").map(Number); return d === t.ymd ? "今天" : d === y.ymd ? "昨天" : (yy === t.y ? "" : yy + "年") + `${m}月${dd}日`; };
 const srcTag = e => e.s === "shot" ? " · 截图" : e.s === "import" ? " · 导入" : e.s === "siri" ? " · Siri" : "";
+// 一行账：向左滑露出「删除」，点开可以改
+function rowHtml(e, when) {
+  return `<div class="rw"><button class="rdel" data-del="${e.id}">删除</button><div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${when}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div></div>`;
+}
 function listHtml(list, max, byTime) {
   if (!list.length) return "";
   if (!byTime && (S?.sort || "at") === "at") {
     const arr = list.slice().sort((a, b) => (b.at || 0) - (a.at || 0) || (b.d + b.t).localeCompare(a.d + a.t));
     const shown = max ? arr.slice(0, max) : arr;
-    return `<div class="dayh"><span>新记的在最上面</span><span></span></div><div class="list">` + shown.map(e => `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${shortDay(e.d)} ${e.t}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`).join("") + "</div>";
+    return `<div class="dayh"><span>新记的在最上面</span><span>向左滑可以删除</span></div><div class="list">` + shown.map(e => rowHtml(e, `${shortDay(e.d)} ${e.t}`)).join("") + "</div>";
   }
   let h = "", last = "";
   const shown = max ? list.slice(0, max) : list;
@@ -177,14 +181,53 @@ function listHtml(list, max, byTime) {
   for (const e of list) if (e.k === "out") daySum[e.d] = (daySum[e.d] || 0) + e.a;
   for (const e of shown) {
     if (e.d !== last) { if (last) h += "</div>"; h += `<div class="dayh"><span>${dayName(e.d)}</span><span>${daySum[e.d] ? "支出 ¥" + yuan(daySum[e.d]) : ""}</span></div><div class="list">`; last = e.d; }
-    h += `<div class="it${e.q ? " q" : ""}" data-id="${e.id}" data-ym="${e.d.slice(0, 7)}">${icHtml(e.c)}<div class="tx"><div class="nm">${esc(e.n)}${e.q ? '<span class="qtag">分类待确认</span>' : ""}</div><div class="sb">${esc(e.c)} · ${e.t}${e.m ? " · " + esc(e.m) : ""}${srcTag(e)}</div></div><div class="am${e.k === "in" ? " in" : ""}">${e.k === "in" ? "+" : "-"}${yuan(e.a)}</div></div>`;
+    h += rowHtml(e, e.t);
   }
   return h + "</div>";
 }
 function bindList(list, after) {
-  app.querySelectorAll(".it[data-id]").forEach(el => el.onclick = () => {
-    const e = list.find(x => x.id === el.dataset.id);
-    if (e) editSheet(e, after);
+  const closeAll = except => app.querySelectorAll(".rw.open").forEach(o => o !== except && o.classList.remove("open"));
+  app.querySelectorAll(".rw").forEach(rw => {
+    const el = rw.querySelector(".it[data-id]");
+    if (!el) return;
+    let sx = null, sy = 0, base = 0, dx = 0, moved = false, skip = false;
+    el.addEventListener("pointerdown", e => { sx = e.clientX; sy = e.clientY; dx = 0; moved = false; base = rw.classList.contains("open") ? -84 : 0; });
+    el.addEventListener("pointermove", e => {
+      if (sx === null) return;
+      dx = e.clientX - sx;
+      if (!moved && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(e.clientY - sy)) {
+        moved = true; rw.classList.add("drag");
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        closeAll(rw);
+      }
+      if (moved) el.style.transform = `translateX(${Math.max(-110, Math.min(0, base + dx))}px)`;
+    });
+    const up = () => {
+      if (sx === null) return;
+      sx = null;
+      if (moved) { skip = true; rw.classList.remove("drag"); el.style.transform = ""; rw.classList.toggle("open", base + dx < -40); }
+    };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("click", () => {
+      if (skip) { skip = false; return; }
+      if (rw.classList.contains("open")) return rw.classList.remove("open");
+      if (app.querySelector(".rw.open")) return closeAll();
+      const e = list.find(x => x.id === el.dataset.id);
+      if (e) editSheet(e, after);
+    });
+    rw.querySelector("[data-del]").onclick = async ev => {
+      ev.stopPropagation();
+      const e = list.find(x => x.id === el.dataset.id);
+      if (!e) return;
+      rw.classList.add("gone");
+      try {
+        const j = await api(UB + "/del", { id: e.id, ym: e.d.slice(0, 7) });
+        S.list = j.list;
+        toast(`已删除：${e.n} ¥${yuan(e.a)}`);
+        after ? after() : render();
+      } catch (er) { rw.classList.remove("gone"); fail(er); }
+    };
   });
 }
 function flash(ids) {
