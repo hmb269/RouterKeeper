@@ -1281,7 +1281,7 @@ function renderSet() {
       ${rules.length ? `<div class="kv">${rules.map(([k, c]) => `<div class="row"><span>「${esc(k)}」→ ${esc(c)}</span><button class="link" data-rk="${esc(k)}">删掉</button></div>`).join("")}</div>` : '<div class="s13">还没有。在账单上点一笔改分类，就会记到这里</div>'}</div>
     <div class="card" style="padding:4px 18px">
       <div class="it" id="gimp"><div class="ic" style="background:#FFF1E6;color:#C25E14">⇩</div><div class="tx"><div class="nm">导入账单</div><div class="sb">支付宝、微信导出的账单，或别的记账软件的表格</div></div><span class="s13">›</span></div>
-      <div class="it" id="gsc"><div class="ic" style="background:#ECECFB;color:#5B5BD6">⌘</div><div class="tx"><div class="nm">快捷指令 / Siri / 截图记账</div><div class="sb">说一句就记上；轻点手机背面截图记账</div></div><span class="s13">›</span></div>
+      <div class="it" id="gsc"><div class="ic" style="background:#ECECFB;color:#5B5BD6">⌘</div><div class="tx"><div class="nm">快捷指令 / Siri / 截图记账 / 备份</div><div class="sb">说一句就记上；轻点背面截图记账；每周自动备份到手机</div></div><span class="s13">›</span></div>
       <div class="it" id="gpw"><div class="ic" style="background:#EEF0F4;color:#5B6080">🔑</div><div class="tx"><div class="nm">改密码</div></div><span class="s13">›</span></div>
       <div class="it" id="glo"><div class="ic" style="background:#FDECEC;color:#C0392B">⎋</div><div class="tx"><div class="nm">退出登录</div><div class="sb">这台手机上要重新输密码才能看</div></div></div>
     </div>
