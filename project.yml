@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "15.41"
+    MARKETING_VERSION: "15.42"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -46,7 +46,8 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: 在家里 Wi-Fi 下直接连路由器，用来新建和修改脚本
         NSBonjourServices: [_http._tcp]
-        NSMicrophoneUsageDescription: 按住说话时录音，发到家里的小爱音箱播放
+        NSMicrophoneUsageDescription: 按住说话时录音，发到家里的小爱音箱播放；在提醒页说一句话加提醒
+        NSSpeechRecognitionUsageDescription: 在提醒页说一句话，转成文字加提醒
         NSPhotoLibraryUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件
         NSPhotoLibraryAddUsageDescription: 建一个空相簿，把加密后的连接设置传给电饭锅小组件
         NSAppTransportSecurity:

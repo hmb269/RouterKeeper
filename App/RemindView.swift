@@ -1,5 +1,7 @@
 import SwiftUI
 import WebKit
+import Speech
+import AVFoundation
 
 // MARK: - 「提醒」页：路由器上跑的定时提醒（和线上 tixing 同一套网页），App 里直接管理
 // 网页请求都经路由管家（在家走内网，在外走 MQTT）转给路由器上的提醒程序，所以在外面也能用。
@@ -35,9 +37,15 @@ enum BundledTixing {
 final class RemindWebState: ObservableObject {
     @Published var canGoBack = false
     @Published var loading = false
+    /// 现在打开的是哪一页（/admin、/u/码）
+    @Published var path = ""
+    /// 自己的提醒页（管理页里勾了「这是我自己的页面」的那个用户）；nil = 还没标记
+    @Published var homePath: String?
     weak var web: WKWebView?
     func back() { web?.goBack() }
     func reload() { web?.reload() }
+    func open(_ p: String) { web?.load(URLRequest(url: URL(string: "rkt://app" + p)!)) }
+    var onAdmin: Bool { path.hasPrefix("/admin") }
 }
 
 struct RemindView: View {
@@ -70,6 +78,14 @@ struct RemindView: View {
                 HStack(spacing: 10) {
                     if ready && web.canGoBack {
                         HeaderButton(symbol: "chevron.backward") { web.back() }
+                    }
+                    if ready {
+                        // 自己的提醒 ⇄ 管理页
+                        if web.onAdmin {
+                            if let h = web.homePath { HeaderButton(symbol: "bell") { web.open(h) } }
+                        } else if !web.path.isEmpty {
+                            HeaderButton(symbol: "gearshape") { web.open("/admin") }
+                        }
                     }
                     menu
                 }
@@ -251,7 +267,7 @@ struct TixingWebView: UIViewRepresentable {
         w.uiDelegate = context.coordinator
         state.web = w
         context.coordinator.observe(w)
-        w.load(URLRequest(url: URL(string: "rkt://app/admin")!))
+        context.coordinator.loadHome(w)
         return w
     }
 
@@ -333,6 +349,7 @@ struct TixingWebView: UIViewRepresentable {
     html.rk #toast.bad{background:#D9443C!important}
     html.rk #ptr{background:rgba(44,38,70,.92);color:var(--ink)}
     html.rk .sytag{color:var(--acc);background:var(--acc2)}
+    html.rk .admlink{display:none!important}
     html.rk .acclink,html.rk .note,html.rk .link,html.rk a{color:var(--acc)}
     """#
 
@@ -354,6 +371,42 @@ struct TixingWebView: UIViewRepresentable {
       };
       const cb = { writeText: s => ask({ t: "copy", text: String(s) }).then(() => {}), readText: () => ask({ t: "paste" }) };
       try { Object.defineProperty(navigator, "clipboard", { value: cb, configurable: true }); } catch (e) {}
+
+      // 语音识别：换成 App 的（iPhone 自带语音识别），网页原来的「说一句」按钮直接能用
+      let cur = null;
+      class RKSR {
+        constructor() { this.lang = "zh-CN"; this.interimResults = true; this.continuous = true; this._ended = false; }
+        _fire(n, e) { const f = this["on" + n]; if (f) { try { f.call(this, e); } catch (x) {} } }
+        _end() { if (this._ended) return; this._ended = true; if (cur === this) cur = null; this._fire("end", {}); }
+        start() {
+          if (cur && cur !== this) cur._end();
+          cur = this;
+          this._ended = false;
+          // 先告诉网页「开始了」：第一次要等你点「允许」，网页 3 秒没动静会改走录音
+          setTimeout(() => { if (cur === this) { this._fire("start", {}); this._fire("audiostart", {}); } }, 0);
+          ask({ t: "sr", op: "start", lang: this.lang || "zh-CN" }).then(r => {
+            if (r && r.error) { this._fire("error", { error: r.error }); this._end(); }
+          }).catch(() => { this._fire("error", { error: "not-allowed" }); this._end(); });
+        }
+        stop() { ask({ t: "sr", op: "stop" }).catch(() => {}); }
+        abort() { ask({ t: "sr", op: "abort" }).catch(() => {}); this._end(); }
+      }
+      window.__rkSR = ev => {
+        const r = cur; if (!r) return;
+        if (ev.t === "start") { r._fire("start", {}); r._fire("audiostart", {}); }
+        else if (ev.t === "result") { const res = [{ 0: { transcript: ev.text }, isFinal: !!ev.final, length: 1 }]; r._fire("result", { resultIndex: 0, results: res }); }
+        else if (ev.t === "error") r._fire("error", { error: ev.error });
+        else if (ev.t === "end") r._end();
+      };
+      try { window.SpeechRecognition = RKSR; window.webkitSpeechRecognition = RKSR; } catch (e) {}
+      // 页面设了「智谱听写」时会改走网页录音，App 里录不了：一律用 App 的语音识别
+      document.addEventListener("DOMContentLoaded", () => {
+        try {
+          if (typeof startSR === "function") {
+            window.startRec = function () { try { NOSR = false; } catch (e) {} return startSR(RKSR); };
+          }
+        } catch (e) {}
+      });
     })();
     """#
 
@@ -373,7 +426,65 @@ struct TixingWebView: UIViewRepresentable {
                 w.observe(\.isLoading, options: [.new]) { [weak self] w, _ in
                     DispatchQueue.main.async { self?.state.loading = w.isLoading }
                 },
+                w.observe(\.url, options: [.initial, .new]) { [weak self] w, _ in
+                    let p = w.url?.path ?? ""
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        let was = self.state.path
+                        self.state.path = p
+                        if p.hasPrefix("/admin") && !was.isEmpty && !was.hasPrefix("/admin") { self.refreshHome() }
+                    }
+                },
             ]
+        }
+
+        /// 打开「提醒」页先进自己的提醒（管理页里勾了「这是我自己的页面」的用户）；没标记就进管理页
+        @MainActor
+        func loadHome(_ w: WKWebView) {
+            Task { @MainActor in
+                let home = await findHome()
+                state.homePath = home
+                w.load(URLRequest(url: URL(string: "rkt://app" + (home ?? "/admin"))!))
+            }
+        }
+
+        /// 回到管理页时再看一眼（刚在管理页里标了「这是我自己的页面」，右上角马上出现切换按钮）
+        @MainActor
+        func refreshHome() {
+            Task { @MainActor in
+                if let h = await findHome() { state.homePath = h }
+            }
+        }
+
+        @MainActor
+        private func findHome() async -> String? {
+            let (s, _, data) = await forward(method: "POST", path: "/api/admin/state",
+                                             headers: ["content-type": "application/json"], body: "{}")
+            guard s == 200, let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let users = o["users"] as? [[String: Any]],
+                  let me = users.first(where: { ($0["sync"] as? Bool) == true }),
+                  let code = me["code"] as? String, !code.isEmpty else { return nil }
+            return "/u/" + code
+        }
+
+        // MARK: 语音：网页里的「说一句」用 iPhone 自带的语音识别（App 里的网页不能直接录音）
+        private let speech = NativeSpeech()
+
+        func speechCommand(_ op: String, lang: String, reply: @escaping (Any?, String?) -> Void) {
+            let send: ([String: Any]) -> Void = { [weak self] ev in
+                guard let d = try? JSONSerialization.data(withJSONObject: ev), let j = String(data: d, encoding: .utf8) else { return }
+                DispatchQueue.main.async { self?.state.web?.evaluateJavaScript("window.__rkSR && window.__rkSR(\(j))") }
+            }
+            switch op {
+            case "start":
+                speech.start(lang: lang, send: send) { err in
+                    if let err { reply(["error": err] as [String: Any], nil) } else { reply(["ok": true] as [String: Any], nil) }
+                }
+            case "stop":
+                speech.stop(); reply(true, nil)
+            default:
+                speech.abort(); reply(true, nil)
+            }
         }
 
         /// 问路由器：回 (状态码, content-type, 内容)
@@ -441,6 +552,8 @@ struct TixingWebView: UIViewRepresentable {
                 replyHandler(true, nil)
             case "paste":
                 replyHandler(UIPasteboard.general.string ?? "", nil)
+            case "sr":
+                speechCommand(m["op"] as? String ?? "", lang: m["lang"] as? String ?? "zh-CN", reply: replyHandler)
             case "fetch":
                 let method = (m["method"] as? String ?? "GET").uppercased()
                 let path = m["path"] as? String ?? "/"
@@ -517,5 +630,96 @@ final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply {
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard let target else { replyHandler(nil, "页面已关闭"); return }
         target.userContentController(ucc, didReceive: message, replyHandler: replyHandler)
+    }
+}
+
+
+// MARK: - App 自带的语音识别（给提醒页的「说一句」用）
+
+final class NativeSpeech {
+    private let engine = AVAudioEngine()
+    private var req: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var send: (([String: Any]) -> Void)?
+    private var running = false
+
+    func start(lang: String, send: @escaping ([String: Any]) -> Void, done: @escaping (String?) -> Void) {
+        abort()
+        SFSpeechRecognizer.requestAuthorization { st in
+            guard st == .authorized else { DispatchQueue.main.async { done("not-allowed") }; return }
+            AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                DispatchQueue.main.async {
+                    guard ok else { done("not-allowed"); return }
+                    do { try self.begin(lang: lang, send: send); done(nil) }
+                    catch { done("aborted") }
+                }
+            }
+        }
+    }
+
+    private func begin(lang: String, send: @escaping ([String: Any]) -> Void) throws {
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: lang.isEmpty ? "zh-CN" : lang)), rec.isAvailable else {
+            throw NSError(domain: "sr", code: 1)
+        }
+        let s = AVAudioSession.sharedInstance()
+        try s.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
+        try s.setActive(true, options: .notifyOthersOnDeactivation)
+        let r = SFSpeechAudioBufferRecognitionRequest()
+        r.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition { r.requiresOnDeviceRecognition = false }
+        let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak r] buf, _ in r?.append(buf) }
+        engine.prepare()
+        try engine.start()
+        req = r
+        self.send = send
+        running = true
+        send(["t": "start"])
+        task = rec.recognitionTask(with: r) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let fin = result?.isFinal ?? false
+            let failed = result == nil && error != nil
+            DispatchQueue.main.async {
+                guard let self, self.running else { return }
+                if let text {
+                    self.send?(["t": "result", "text": text, "final": fin])
+                    if fin { self.finish() }
+                } else if failed {
+                    self.send?(["t": "error", "error": "no-speech"])
+                    self.finish()
+                }
+            }
+        }
+    }
+
+    /// 说完了：停止收音，等最后的结果
+    func stop() {
+        guard running else { return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        req?.endAudio()
+        // 有时不回最后结果：2 秒后自己收尾
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.finish() }
+    }
+
+    func abort() {
+        task?.cancel()
+        finish()
+    }
+
+    private func finish() {
+        guard running else { return }
+        running = false
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        req?.endAudio()
+        req = nil
+        task = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let s = send
+        send = nil
+        DispatchQueue.main.async { s?(["t": "end"]) }
     }
 }
