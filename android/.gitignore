@@ -5,3 +5,4 @@ local.properties
 app/src/main/assets/app_api.py
 *.jks
 app/src/main/assets/abo-presence.*
+app/src/main/assets/tixing/

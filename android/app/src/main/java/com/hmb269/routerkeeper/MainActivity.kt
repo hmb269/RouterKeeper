@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -83,6 +84,10 @@ sealed class Page {
     object Air : Page()
     object CamHealth : Page()
     object Backup : Page()
+    object Channels : Page()
+    object RemindAdmin : Page()
+    object RemindXfer : Page()
+    data class RemindEdit(val raw: org.json.JSONObject?, val bday: Boolean, val draft: Boolean = false) : Page()
 }
 
 class Nav(private val stack: MutableList<Page>) {
@@ -126,7 +131,7 @@ fun App() {
                         0 -> TasksScreen()
                         1 -> RulesScreen()
                         2 -> ScriptsScreen()
-                        3 -> ChannelsScreen()
+                        3 -> RemindScreen()
                         else -> SettingsScreen()
                     }
                     is Page.TaskDetail -> TaskDetailScreen(p.task)
@@ -154,6 +159,10 @@ fun App() {
                     Page.Air -> AirScreen()
                     Page.CamHealth -> CamHealthScreen()
                     Page.Backup -> BackupScreen()
+                    Page.Channels -> ChannelsScreen()
+                    Page.RemindAdmin -> RemindAdminScreen()
+                    Page.RemindXfer -> RemindXferScreen()
+                    is Page.RemindEdit -> RemindEditor(p)
                 }
             }
         }
@@ -164,7 +173,7 @@ private val tabs: List<Pair<String, ImageVector>> = listOf(
     "任务" to Icons.Default.PlayCircle,
     "自动化" to Icons.Default.Alarm,
     "脚本" to Icons.Default.Code,
-    "推送" to Icons.AutoMirrored.Filled.Send,
+    "提醒" to Icons.Default.Notifications,
     "设置" to Icons.Default.Settings,
 )
 

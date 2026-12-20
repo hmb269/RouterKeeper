@@ -68,7 +68,10 @@ fun ChannelsScreen() {
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageHeader("推送", if (status == ConnStatus.Connected) "${wecom.size} 个企业微信应用 · ${hooks.size} 个 Webhook" else "未连接") }
+            item {
+                BackBar("推送渠道")
+                Text(if (status == ConnStatus.Connected) "${wecom.size} 个企业微信应用 · ${hooks.size} 个 Webhook" else "未连接", color = RK.dim, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, bottom = 6.dp))
+            }
             if (status != ConnStatus.Connected) {
                 item { GateCard() }
             } else {
