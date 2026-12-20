@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.4";
+const VERSION = "7.5";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -402,6 +402,168 @@ async function shortcutApi(req, env, code, url) {
   return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}${more}`);
 }
 
+/* ---------- App 原生提醒页用的数据：每条提醒算好下次时间和要显示的字（和网页上一模一样的算法） ---------- */
+const TXVIEW = (() => {
+  const WK = "一二三四五六日";
+  const DAY = 864e5;
+  const LM = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
+  const LD = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+  const everyName = n => n === 2 ? "隔一天" : `每 ${n} 天`;
+  const ICONS = [
+    [/眼药|喝水|补水/, "💧", "blue"], [/药|降压|血糖|胰岛素/, "💊", "orange"], [/费|缴|还款|房租|账单/, "⚡", "yellow"],
+    [/生日|寿/, "🎂", "pink"], [/电话|视频|打给/, "📞", "green"], [/医院|复查|体检|看病|医生|挂号/, "🏥", "purple"],
+    [/饭|做菜|煮/, "🍚", "orange"], [/睡|午休/, "🌙", "purple"], [/走路|运动|锻炼|散步|跑步/, "🚶", "green"],
+    [/接|送|孩子|学校|放学/, "🎒", "blue"], [/祭|拜|烧香|上坟|清明/, "🕯️", "yellow"], [/节|过年|春节|中秋|端午/, "🏮", "pink"],
+  ];
+  function midnight(ms) { return ms - ((ms + 8 * 3600e3) % DAY); }
+  function nextRun(r, from) {
+    from = from || Date.now();
+    if (!r.times || !r.times.length) return null;
+    const base = midnight(from);
+    const times = [...r.times].sort();
+    for (let i = 0; i < 800; i++) {
+      const dm = base + i * DAY, p = localParts(dm);
+      if (!leadOf(r, p)) continue;
+      for (const t of times) {
+        const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
+        if (ms > from) return ms;
+      }
+    }
+    return null;
+  }
+  function nextRun(r, from) {
+    from = from || Date.now();
+    if (!r.times || !r.times.length) return null;
+    const base = midnight(from);
+    const times = [...r.times].sort();
+    for (let i = 0; i < 800; i++) {
+      const dm = base + i * DAY, p = localParts(dm);
+      if (!leadOf(r, p)) continue;
+      for (const t of times) {
+        const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
+        if (ms > from) return ms;
+      }
+    }
+    return null;
+  }
+  function relDay(ms) {
+    const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);
+    if (d === 0) return "今天";
+    if (d === 1) return "明天";
+    if (d === 2) return "后天";
+    return `${p.m}月${p.d}日 周${WK[p.dow - 1]}`;
+  }
+  function leftText(ms) {
+    const m = Math.round((ms - Date.now()) / 60e3);
+    if (m < 60) return `还有 ${Math.max(1, m)} 分钟`;
+    if (m < 48 * 60) return `还有 ${Math.round(m / 60)} 小时`;
+    return `还有 ${Math.round(m / 1440)} 天`;
+  }
+  function datesText(dates) {
+    const now = localParts(Date.now());
+    const out = [];
+    let lastYM = "";
+    for (const s of [...dates].sort()) {
+      const [y, m, d] = s.split("-").map(Number), ym = y + "-" + m;
+      out.push(ym === lastYM ? `${d}日` : `${y !== now.y ? y + "年" : ""}${m}月${d}日`);
+      lastYM = ym;
+    }
+    return out.join("、");
+  }
+  function modeText(r) {
+    const pre = ["monthly", "yearly", "dates"].includes(r.mode) && r.pre > 0 ? ` · 提前${r.pre}天` : "";
+    return modeText0(r) + pre;
+  }
+  function modeText0(r) {
+    switch (r.mode) {
+      case "daily": return "每天";
+      case "workday": return "工作日（周一到周五）";
+      case "weekly": return r.days.length === 7 ? "每天" : "每周" + r.days.map(d => WK[d - 1]).join("、");
+      case "monthly": return "每月 " + r.mdays.join("、") + " 号";
+      case "every": return everyName(r.every | 0);
+      case "dates": return r.dcal === "lunar" ? lunarDatesText(r.dates) : datesText(r.dates);
+      case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
+      case "plan": {
+        const a = planVal(r.plan, localParts(Date.now()).ymd), b = planVal(r.plan, localParts(Date.now() + DAY).ymd);
+        if (a || b) return `✨ 规律 · 今天 ${a || "不提醒"} · 明天 ${b || "不提醒"}`;
+        for (let d = 2; d < 400; d++) { const p = localParts(Date.now() + d * DAY), v = planVal(r.plan, p.ymd); if (v) return `✨ 规律 · 下次 ${p.m}月${p.d}日 ${v}`; }
+        return "✨ 规律 · 已经没有要提醒的了";
+      }
+    }
+    return "";
+  }
+  function lunarDatesText(dates) {
+    const out = [];
+    let lastM = "";
+    for (const s of [...dates].sort()) {
+      const [y, m, d] = s.split("-").map(Number), L = lunarOf(y, m, d);
+      if (!L) continue;
+      const n = lunarName(L), key = L.y + n.m;
+      out.push(key === lastM ? n.d : n.m + n.d);
+      lastM = key;
+    }
+    return out.length ? "农历" + out.join("、") : "";
+  }
+  function relNext(ms) {
+    const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);
+    if (d === 0) return `今天 · ${leftText(ms).replace("还有 ", "")}后`;
+    if (d === 1) return `明天 ${p.hm}`;
+    if (d === 2) return `后天 ${p.hm}`;
+    return d < 60 ? `${p.m}月${p.d}日 · ${d} 天后` : `${p.y !== localParts(Date.now()).y ? p.y + "年" : ""}${p.m}月${p.d}日`;
+  }
+  function nextDay(r, from) {
+    const base = midnight(from || Date.now());
+    for (let i = 0; i < 800; i++) { const p = localParts(base + i * DAY); if (dayMatch(r, p)) return { i, p }; }
+    return null;
+  }
+  function ageAt(r, p) {
+    if (!r.byear) return 0;
+    const L = r.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null;
+    return (L ? L.y : p.y) - r.byear;
+  }
+  function bdayDate(r) { return r.ycal === "lunar" ? `农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `${r.ym}月${r.yd}日`; }
+
+  const KEYS = ["blue", "orange", "yellow", "pink", "green", "purple"];
+  function look(r, i) {
+    const t = (r.name || "") + " " + (r.text || "");
+    for (const [re, e, c] of ICONS) if (re.test(t)) return { e, c };
+    return { e: "🔔", c: KEYS[i % KEYS.length] };
+  }
+  return function view(rs, now) {
+    const tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
+    const all = rs.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
+    const nxt = all.filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
+    let next = "";
+    if (nxt) {
+      const r = nxt.r, p = localParts(nxt.nx), ld = leadOf(r, p);
+      const what = r.kind === "bday" ? (r.who || "") + "生日" : r.name || (r.text || "").slice(0, 12);
+      if (ld && ld.k > 0) {
+        const q = ld.q, day = `${q.y !== tp.y ? q.y + "年" : ""}${q.m}月${q.d}日`, when = p.m === q.m && p.y === q.y ? `${p.d}日` : `${p.m}月${p.d}日`;
+        next = `${what} ${day} · ${when} ${p.hm} ${ld.k === (r.pre | 0) ? "开始提醒" : "提醒"}`;
+      } else next = `${relDay(nxt.nx)} ${p.hm} ${what} · ${leftText(nxt.nx).replace("还有 ", "")}后`;
+    }
+    const items = all.map(({ r, nx }, i) => {
+      const off = r.on === false;
+      if (r.kind === "bday") {
+        const nd = nextDay(r, now), age = nd ? ageAt(r, nd.p) : 0;
+        return { id: r.id, bday: true, off, past: false, nx: nx || 0, emoji: "🎂", color: "pink",
+          title: (r.who || r.name) + (r.who ? "的生日" : ""),
+          when: [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : ""].filter(Boolean).join(" · ") + (off ? " · 已暂停" : ""),
+          big: !nd ? "" : nd.i === 0 ? "就是今天 🎉" : nd.i === 1 ? "明天" : nd.i === 2 ? "后天" : `还有 ${nd.i} 天`,
+          small: nd ? `${nd.p.y !== tp.y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日` : "", soon: !!nd && nd.i < 3, order: nd ? nd.i : 9e9 };
+      }
+      const past = !off && !nx, lk = look(r, i);
+      const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
+      const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
+      const when = modeText(r) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly", "every"].includes(r.mode) || dd === 0 ? " · " + rel : "");
+      const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
+      return { id: r.id, bday: false, off, past, nx: nx || 0, emoji: lk.e, color: lk.c, title: r.name || (r.text || "").slice(0, 40), when,
+        big: t0, small: others.length ? (others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间") : "", soon: false, order: nx || 9e15 };
+    });
+    return { today: `${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}`, next, nextId: nxt ? nxt.r.id : "", items };
+  };
+})();
+
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, admin) {
   const key = "r:" + u.id;
@@ -414,6 +576,11 @@ async function userApi(act, b, env, u, admin) {
     const canSync = admin && (u.sync || !all.some(x => x.sync));
     const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
     return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: planOK(u), asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
+  }
+  // App 原生提醒页：原始数据 + 算好的显示（下次时间、说明文字、图标）
+  if (act === "view") {
+    const rs = await getJ(env, key, []);
+    return json({ name: u.name, admin, channels: u.ch.map(c => ({ id: c.id, name: c.name })), reminders: rs, air: !!u.air, plan: planOK(u), lastTo: u.lastTo || [], v: VERSION, ...TXVIEW(rs, Date.now()) });
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);

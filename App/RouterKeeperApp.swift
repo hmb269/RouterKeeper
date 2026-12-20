@@ -32,9 +32,6 @@ struct RootView: View {
     @State private var autoTried: String?
     @State private var fwTried: String?
     @ObservedObject private var talk = TalkRequest.shared
-    @ObservedObject private var remindLook = RemindLook.shared
-    /// 提醒页打开的是浅色的提醒网页：状态栏、标签栏跟着变浅色
-    private var lightNow: Bool { tab == 3 && remindLook.light }
     @Namespace private var tabSpace
 
     private var themeKey: String {
@@ -62,7 +59,7 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .bottom) { tabBar }
         .tint(theme.palette.accent.color)
-        .preferredColorScheme(lightNow ? .light : .dark)
+        .preferredColorScheme(.dark)
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
             if !api.isConfigured { tab = 4 }
@@ -151,12 +148,12 @@ struct RootView: View {
                         Image(systemName: t.1).font(.system(size: 18, weight: .semibold))
                         Text(t.0).font(.system(size: 10, weight: .semibold))
                     }
-                    .foregroundStyle(tab == i ? theme.palette.accent.color : (lightNow ? Color.black.opacity(0.62) : Color.white.opacity(0.85)))
+                    .foregroundStyle(tab == i ? theme.palette.accent.color : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background {
                         if tab == i {
-                            Capsule().fill(lightNow ? Color.black.opacity(0.07) : Color.white.opacity(0.12))
+                            Capsule().fill(Color.white.opacity(0.12))
                                 .matchedGeometryEffect(id: "tab", in: tabSpace)
                         }
                     }
