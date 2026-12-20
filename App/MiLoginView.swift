@@ -388,7 +388,7 @@ struct MiLoginView: View {
         Section {
             let all = s.allChannels ?? []
             if all.isEmpty {
-                Text("还没有推送渠道，先到「推送」页添加").foregroundStyle(.secondary)
+                Text("还没有推送渠道，先到「提醒」页右上角的「推送渠道」添加").foregroundStyle(.secondary)
             }
             ForEach(all) { c in
                 Button {

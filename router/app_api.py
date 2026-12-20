@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.8"
+VERSION = "12.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2778,7 +2778,7 @@ LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", 
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart",
-            "mi.pw_start", "mi.pw_finish"}
+            "mi.pw_start", "mi.pw_finish", "tixing.install"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -10323,6 +10323,230 @@ def mi_local_test(data):
     r["msg"] = "音箱在家里直接念了，没经过小米云端" if ok else f"本地念不了：{_mi_local_cfg().get('err') or '音箱没回应'}"
     return r
 
+# ============================================================
+# 定时提醒(路由器版):线上 tixing 原样跑在路由器的 node 上
+# 文件在 BASE_DIR/tixing/(host.mjs 外壳 + tixing.mjs 程序 + config.json + kv/ 数据)
+# App 的「提醒」页通过 tixing.http 把网页请求转进来,在家在外都能用
+# ============================================================
+
+TIXING_DIR = os.path.join(BASE_DIR, "tixing")
+TIXING_CFG = os.path.join(TIXING_DIR, "config.json")
+TIXING_PORT = 8095
+TIXING_INIT = "/etc/init.d/tixing"
+_tixing_job = {"running": False, "pct": 0, "log": [], "err": "", "done_at": 0}
+_tixing_lock = threading.Lock()
+
+TIXING_INIT_SRC = """#!/bin/sh /etc/rc.common
+# 定时提醒(路由器版),由路由管家自动生成
+START=99
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/bin/node __DIR__/host.mjs
+    procd_set_param env TIXING_CONFIG=__DIR__/config.json TZ=CST-8
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+"""
+
+
+def _tixing_cfg(save=True):
+    try:
+        with open(TIXING_CFG, encoding="utf-8") as f:
+            c = json.load(f)
+    except Exception:
+        c = {}
+    old = dict(c)
+    c.setdefault("port", TIXING_PORT)
+    if not c.get("adminPassword"):
+        c["adminPassword"] = "".join(str(uuid.uuid4().int)[i] for i in range(8))
+    if not c.get("trust"):
+        c["trust"] = uuid.uuid4().hex + uuid.uuid4().hex
+    c["rkToken"] = str(_g.get("HTTP_TOKEN") or "")
+    c["rkPort"] = LAN_PORT
+    c.setdefault("pub", "")
+    if save and c != old and os.path.isdir(TIXING_DIR):
+        tmp = TIXING_CFG + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(c, f, ensure_ascii=False, indent=1)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, TIXING_CFG)
+    return c
+
+
+def _tixing_version():
+    m = re.search(r"从线上 worker\.js ([\d.]+) 生成", _read(os.path.join(TIXING_DIR, "tixing.mjs"))[:400])
+    return m.group(1) if m else ""
+
+
+def _tixing_log(msg):
+    _tixing_job["log"] = (_tixing_job["log"] + [f"{datetime.now():%H:%M:%S} {msg}"])[-30:]
+    log(f"[提醒] {msg}")
+
+
+def tixing_status(data=None):
+    node = shutil.which("node") or (os.path.exists("/usr/bin/node") and "/usr/bin/node")
+    c = _tixing_cfg(save=False) if os.path.isdir(TIXING_DIR) else {}
+    port = int(c.get("port") or TIXING_PORT)
+    try:
+        alive = time.time() * 1000 - float(_read(os.path.join(TIXING_DIR, "alive")).strip() or 0) < 90000
+    except ValueError:
+        alive = False
+    running = alive and _port_open(port)
+    nodev = ""
+    if node:
+        ok, out = _sh([node, "--version"], 10)
+        nodev = out[-1] if ok and out else ""
+    return {
+        "node": bool(node), "node_version": nodev,
+        "installed": os.path.exists(os.path.join(TIXING_DIR, "tixing.mjs")) and os.path.exists(TIXING_INIT),
+        "version": _tixing_version(), "running": running, "port": port,
+        "admin_password": c.get("adminPassword", ""), "pub": c.get("pub", ""),
+        "job": {k: _tixing_job[k] for k in ("running", "pct", "log", "err")},
+    }
+
+
+def tixing_install(data):
+    """App 把内置的提醒程序发过来:放文件 → 没有 node 就装 → 装好服务并启动。只能走内网。"""
+    host = str(data.get("host") or "")
+    app = str(data.get("app") or "")
+    if "export default" not in app or "定时提醒" not in app or "async function runMinute" not in app:
+        raise ApiError("这不是定时提醒的程序文件")
+    if len(app.encode("utf-8")) > 2 * 1024 * 1024:
+        raise ApiError("文件太大")
+    if "定时提醒 · 路由器版的外壳" not in host:
+        raise ApiError("外壳文件不对")
+    with _tixing_lock:
+        if _tixing_job["running"]:
+            raise ApiError("正在安装,等一下")
+        _tixing_job.update(running=True, pct=1, log=[], err="")
+    threading.Thread(target=_tixing_install_job, args=(host, app), daemon=True).start()
+    return {"msg": "开始安装"}
+
+
+def _tixing_install_job(host, app):
+    try:
+        os.makedirs(os.path.join(TIXING_DIR, "kv"), exist_ok=True)
+        old = _tixing_version()
+        for name, txt in (("host.mjs", host), ("tixing.mjs", app)):
+            p = os.path.join(TIXING_DIR, name)
+            if os.path.exists(p):
+                shutil.copy2(p, p + ".bak")
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                f.write(txt)
+            os.replace(p + ".tmp", p)
+        _tixing_cfg()
+        _tixing_log(f"程序文件放好了(定时提醒 {_tixing_version()}" + (f",原来是 {old}" if old else "") + ")")
+        _tixing_job["pct"] = 10
+        if not (shutil.which("node") or os.path.exists("/usr/bin/node")):
+            _tixing_log("路由器上还没有 node,更新软件源…")
+            ok, out = _sh("opkg update", 300)
+            if not ok:
+                _tixing_log("软件源更新有报错:" + " ".join(out[-2:]))
+            _tixing_job["pct"] = 30
+            _tixing_log("安装 node(二三十兆,要一两分钟)…")
+            ok, out = _sh(["opkg", "install", "node"], 1200)
+            if not ok or not (shutil.which("node") or os.path.exists("/usr/bin/node")):
+                raise RuntimeError("node 没装上:" + " ".join(out[-2:]))
+            _tixing_log("node 装好了")
+        _tixing_job["pct"] = 80
+        with open(TIXING_INIT, "w") as f:
+            f.write(TIXING_INIT_SRC.replace("__DIR__", TIXING_DIR))
+        os.chmod(TIXING_INIT, 0o755)
+        _sh([TIXING_INIT, "enable"], 30)
+        ok, out = _sh([TIXING_INIT, "restart"], 60)
+        if not ok:
+            raise RuntimeError("服务没启动:" + " ".join(out[-2:]))
+        _tixing_job["pct"] = 90
+        for _ in range(30):
+            time.sleep(1)
+            if _port_open(int(_tixing_cfg(save=False).get("port") or TIXING_PORT)):
+                break
+        else:
+            raise RuntimeError("服务启动了但网页端口没开,看一下 logread | grep node")
+        _tixing_job["pct"] = 100
+        _tixing_log("定时提醒已经在路由器上跑起来了")
+    except Exception as e:
+        _tixing_job["err"] = str(e)
+        _tixing_log("安装失败:" + str(e))
+    finally:
+        _tixing_job["running"] = False
+
+
+def tixing_restart(data):
+    if not os.path.exists(TIXING_INIT):
+        raise ApiError("还没装定时提醒")
+    ok, out = _sh([TIXING_INIT, "restart"], 60)
+    if not ok:
+        raise ApiError("重启失败:" + " ".join(out[-2:]))
+    return {"msg": "已重启"}
+
+
+def tixing_settings(data):
+    """改浏览器登录管理页的密码、别人用的链接地址(pub)。"""
+    c = _tixing_cfg()
+    if "admin_password" in data:
+        p = str(data.get("admin_password") or "").strip()
+        if len(p) < 6:
+            raise ApiError("管理密码至少 6 位")
+        c["adminPassword"] = p
+    if "pub" in data:
+        p = str(data.get("pub") or "").strip().rstrip("/")
+        if p and not re.match(r"^https?://[\w.\-:\[\]]+$", p):
+            raise ApiError("地址格式不对,比如 http://192.168.31.2:8095")
+        c["pub"] = p
+    with open(TIXING_CFG + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.chmod(TIXING_CFG + ".tmp", 0o600)
+    os.replace(TIXING_CFG + ".tmp", TIXING_CFG)
+    return tixing_status()
+
+
+TIXING_FWD_HEADERS = ("content-type", "x-tx-sim", "x-tx-dev", "user-agent", "cookie", "accept")
+
+
+def tixing_http(data):
+    """App 的提醒页发来的网页请求:转给本机的定时提醒,当管理员。回来的内容压缩(raw deflate)后 base64。"""
+    import zlib
+    c = _tixing_cfg(save=False)
+    port = int(c.get("port") or TIXING_PORT)
+    path = str(data.get("path") or "/")
+    if not path.startswith("/") or "\n" in path or "\r" in path:
+        raise ApiError("地址不对")
+    method = str(data.get("method") or "GET").upper()
+    if method not in ("GET", "POST", "HEAD"):
+        raise ApiError("不支持")
+    body = None
+    if data.get("body_b64"):
+        body = base64.b64decode(str(data["body_b64"]))
+    elif data.get("body") is not None:
+        body = str(data["body"]).encode("utf-8")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body if method == "POST" else None, method=method)
+    for k, v in (data.get("headers") or {}).items():
+        if str(k).lower() in TIXING_FWD_HEADERS:
+            req.add_header(str(k), str(v))
+    req.add_header("x-rk-admin", c.get("trust", ""))
+    req.add_header("x-rk-ip", "rk-app")
+    host = str(data.get("host") or "").strip()
+    if re.match(r"^[\w.\-\[\]:]+$", host):
+        req.add_header("x-rk-pub", f"{host}:{port}")
+    try:
+        r = urllib.request.urlopen(req, timeout=float(data.get("timeout") or 40))
+        status, hdrs, raw = r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        status, hdrs, raw = e.code, e.headers, e.read()
+    except Exception as e:
+        if not os.path.exists(TIXING_INIT):
+            raise ApiError("路由器上还没装定时提醒")
+        raise ApiError(f"定时提醒没回应({e}),可以在提醒页右上角菜单里重启")
+    z = zlib.compressobj(6, zlib.DEFLATED, -15)
+    return {"s": status, "ct": hdrs.get("Content-Type", ""),
+            "d": base64.b64encode(z.compress(raw) + z.flush()).decode("ascii")}
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -10451,6 +10675,11 @@ ACTIONS = {
     "camhealth.restart": camhealth_restart,
     "camhealth.mi_login": camhealth_mi_login,
     "camhealth.test": camhealth_test,
+    "tixing.status": tixing_status,
+    "tixing.install": tixing_install,
+    "tixing.restart": tixing_restart,
+    "tixing.settings": tixing_settings,
+    "tixing.http": tixing_http,
 }
 
 

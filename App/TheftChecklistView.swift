@@ -29,7 +29,7 @@ private let theftGroups: [TheftGroup] = [
                   how: "打 10086 说要改宽带密码，或者在「中国移动」App 里改。新路由器填新密码。"),
         TheftItem(id: "wecom", title: "企业微信应用 Secret 和 Webhook",
                   why: "能冒充「小管家」给你和家人发消息，比如假的提醒、假链接。",
-                  how: "企业微信管理后台 → 应用管理 → 点「我的」「周妞」这些应用 → Secret 点「重置」。群机器人的 Webhook 删掉重新建。新的填到 App 的「推送」页。",
+                  how: "企业微信管理后台 → 应用管理 → 点「我的」「周妞」这些应用 → Secret 点「重置」。群机器人的 Webhook 删掉重新建。新的填到 App「提醒」页右上角的「推送渠道」。",
                   link: "https://work.weixin.qq.com/wework_admin/frame", linkTitle: "打开企业微信后台"),
         TheftItem(id: "emqx", title: "EMQX 的 MQTT 账号密码",
                   why: "拿到就能在外网给你家路由器发指令：跑任务、开关音箱、查电饭锅、查谁在家。",

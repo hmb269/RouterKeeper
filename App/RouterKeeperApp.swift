@@ -41,7 +41,7 @@ struct RootView: View {
 
     private let tabs: [(String, String)] = [
         ("任务", "play.circle.fill"), ("自动化", "alarm.fill"), ("脚本", "chevron.left.forwardslash.chevron.right"),
-        ("推送", "paperplane.fill"), ("设置", "gearshape.fill"),
+        ("提醒", "bell.fill"), ("设置", "gearshape.fill"),
     ]
 
     var body: some View {
@@ -51,7 +51,7 @@ struct RootView: View {
             TasksView().id(themeKey).tag(0)
             RulesView().id(themeKey).tag(1)
             ScriptsView().id(themeKey).tag(2)
-            ChannelsView().id(themeKey).tag(3)
+            RemindView().id(themeKey).tag(3)
             SettingsView().tag(4)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
