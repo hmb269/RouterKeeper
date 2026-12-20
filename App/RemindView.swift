@@ -80,8 +80,6 @@ struct RemindView: View {
             if ready {
                 if bundledNewer { updateBanner.padding(.horizontal, 16).padding(.bottom, 6) }
                 TixingWebView(api: api, state: web)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .padding(.horizontal, 8)
                     .id(st?.version ?? "")
             } else {
                 ScrollView { setup.padding(.horizontal, 16).padding(.bottom, 110) }
@@ -242,8 +240,10 @@ struct TixingWebView: UIViewRepresentable {
         let ucc = WKUserContentController()
         ucc.addScriptMessageHandler(WeakReplyHandler(context.coordinator), contentWorld: .page, name: "rk")
         ucc.addUserScript(WKUserScript(source: Self.bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        ucc.addUserScript(WKUserScript(source: Self.skinJS(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.userContentController = ucc
         let w = WKWebView(frame: .zero, configuration: cfg)
+        w.overrideUserInterfaceStyle = .dark
         w.isOpaque = false
         w.backgroundColor = .clear
         w.scrollView.backgroundColor = .clear
@@ -260,6 +260,81 @@ struct TixingWebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeAllScriptMessageHandlers()
     }
+
+    /// App 里的网页换成和 App 一样的深色玻璃风格：背景透明（透出 App 的光晕底色），卡片半透明，
+    /// 底部给 App 的标签栏让位（弹窗、按钮不被挡住）。只在 App 里生效，浏览器打开还是原来的样子。
+    static func skinJS() -> String {
+        let a = ThemeStore.shared.palette.accent
+        let hex = String(format: "#%02X%02X%02X", Int(a.r * 255), Int(a.g * 255), Int(a.b * 255))
+        let lum = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+        let ink = lum > 0.55 ? "#141222" : "#FFFFFF"
+        let win = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let bottom = Int((win?.safeAreaInsets.bottom ?? 34) + 72)
+        let css = skinCSS.replacingOccurrences(of: "__ACC__", with: hex)
+            .replacingOccurrences(of: "__ACCINK__", with: ink)
+            .replacingOccurrences(of: "__RKB__", with: "\(bottom)px")
+        let lit = (try? JSONSerialization.data(withJSONObject: [css], options: []))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        return """
+        (function () {
+          const de = document.documentElement;
+          de.classList.add("rk");
+          const st = document.createElement("style");
+          st.id = "rk-skin";
+          st.textContent = \(lit)[0];
+          de.appendChild(st);
+          // 网页自己的样式加载完后，把这份挪到最后，保证盖得住
+          document.addEventListener("DOMContentLoaded", () => { (document.head || de).appendChild(st); });
+        })();
+        """
+    }
+
+    static let skinCSS = #"""
+    html.rk{color-scheme:dark;--rkb:__RKB__;--bg:#1B1730;--card:rgba(255,255,255,.07);--ink:#F2F2F7;--sub:rgba(235,235,245,.62);--faint:rgba(235,235,245,.38);--line:rgba(255,255,255,.10);--acc:__ACC__;--acc2:color-mix(in srgb,__ACC__ 20%,transparent);--chip:rgba(255,255,255,.09);--ok:#4CD98A;--bad:#FF6B6B;--ai:__ACCINK__}
+    html.rk,html.rk body{background:transparent!important;color:var(--ink)}
+    html.rk body::before,html.rk body::after{display:none!important}
+    html.rk #app{padding-top:4px!important;padding-bottom:calc(var(--rkb) + 110px)!important}
+    html.rk.admin #app{padding-bottom:calc(var(--rkb) + 24px)!important}
+    html.rk.admin #app>h1{display:none}
+    html.rk.admin #app>.kicker{margin:2px 4px 12px}
+    html.rk .card,html.rk .stat,html.rk .rem,html.rk .adm,html.rk .ucard,html.rk .aircard,html.rk .nextcard,html.rk .aibox,html.rk .nextpill,html.rk .stat:nth-child(n){background:rgba(255,255,255,.07)!important;border:1px solid rgba(255,255,255,.10)!important;box-shadow:none!important}
+    html.rk .stat:nth-child(1) .v{color:#8FB0FF}html.rk .stat:nth-child(2) .v{color:#FFB07A}html.rk .stat .v.g{color:var(--ok)}
+    html.rk .uhd span{color:var(--sub)!important}
+    html.rk .lk,html.rk .ucard .lk{background:rgba(0,0,0,.22)!important}
+    html.rk .lk button,html.rk .ucard .lk button{background:rgba(255,255,255,.12)!important;color:var(--ink)}
+    html.rk .acts button,html.rk .ucard .acts button{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.10)!important;color:var(--ink)}
+    html.rk .chl,html.rk .ucard .chl{border-top:1px solid var(--line)!important}
+    html.rk .field{background:rgba(255,255,255,.08)!important;border-color:rgba(255,255,255,.12)!important;color:var(--ink)}
+    html.rk .field:focus{border-color:var(--acc)!important}
+    html.rk .seg,html.rk .tabs{background:rgba(255,255,255,.07)!important;border-color:rgba(255,255,255,.10)!important}
+    html.rk .seg button.on,html.rk .tabs button.on{background:rgba(255,255,255,.16)!important;color:var(--ink)!important;box-shadow:none!important}
+    html.rk .chips button.on,html.rk .mdays button.on,html.rk .cal .d button.on,html.rk .pill,html.rk .hero,html.rk .ck.on{color:var(--ai)!important}
+    html.rk .cal .d button.on small{color:var(--ai)!important}
+    html.rk .fab,html.rk .btn.pri,html.rk .dock #aigo.plus{background:var(--acc)!important;color:var(--ai)!important;box-shadow:none!important}
+    html.rk .btn.out{background:transparent!important}
+    html.rk .fab,html.rk .selbar,html.rk .dock{bottom:calc(var(--rkb) + 10px)!important}
+    html.rk .dock{background:rgba(38,32,62,.82)!important;border:1px solid rgba(255,255,255,.12)!important;box-shadow:0 10px 28px rgba(0,0,0,.35)!important}
+    html.rk .dock textarea{color:var(--ink)}
+    html.rk .selbar button{background:rgba(60,52,90,.92);color:var(--ink)}
+    html.rk .mask{padding-bottom:calc(var(--rkb) - 6px);background:rgba(0,0,0,.5)!important}
+    html.rk .sheet{background:rgba(30,26,50,.97)!important;width:calc(100% - 16px)!important;border-radius:24px!important;border:1px solid rgba(255,255,255,.10);padding-bottom:18px!important;max-height:calc(100vh - var(--rkb) - 30px)!important}
+    html.rk .tip{background:rgba(255,196,60,.14)!important;color:#FFD27A!important}
+    html.rk .tip button{color:#FFD27A!important}
+    html.rk [style*="#FFF3E0"]{background:rgba(255,160,60,.14)!important;color:#FFC27A!important}
+    html.rk .prev,html.rk .simtog,html.rk .ckbox,html.rk .accrow,html.rk .scsteps,html.rk .pldays>div{background:rgba(255,255,255,.07)!important}
+    html.rk .ckbox.ok{background:rgba(76,217,138,.14)!important}html.rk .ckbox.bad{background:rgba(255,107,107,.14)!important}
+    html.rk .prev .v.pl,html.rk .syrow,html.rk .acci,html.rk .usetb tr+tr{border-color:var(--line)!important}
+    html.rk .pldays>div span,html.rk .usetb td span,html.rk .ckl.ckg,html.rk .accw,html.rk .plrow .pln{color:var(--sub)!important}
+    html.rk .accd{color:var(--ink)}
+    html.rk .ck{border-color:rgba(255,255,255,.3)}
+    html.rk .rem.nx{box-shadow:0 0 0 2px var(--acc)!important}
+    html.rk .plrow .x{background:rgba(255,255,255,.1);color:var(--ink)}
+    html.rk #toast{background:rgba(44,38,70,.96)!important;color:#fff!important}
+    html.rk #toast.bad{background:#D9443C!important}
+    html.rk #ptr{background:rgba(44,38,70,.92);color:var(--ink)}
+    html.rk .sytag{color:var(--acc);background:var(--acc2)}
+    html.rk .acclink,html.rk .note,html.rk .link,html.rk a{color:var(--acc)}
+    """#
 
     // 网页里的 fetch 和剪贴板改走 App：请求体完整、在外面也能用、复制链接能用
     static let bridgeJS = #"""
