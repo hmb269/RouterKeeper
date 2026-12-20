@@ -857,16 +857,24 @@ struct TxEditor: View {
         }
     }
 
-    private var prePicker: some View {
-        Picker("提前提醒", selection: Binding(get: { pre }, set: { v in
+    private var tokenList: [(String, String)] { isBday ? Self.bdayTokens : (mode == "plan" ? Self.planTokens : Self.tokens) }
+
+    private var preBinding: Binding<Int> {
+        Binding(get: { pre }, set: { (v: Int) in
             pre = v
             // 选了提前几天：内容里写死的「明天」等换成 {倒数}，不然每天发的都一样
             if v > 0, !text.isEmpty, !text.contains("{倒数}"), !text.contains("{还有几天}") {
                 text = Self.leadText(text)
                 toast = "内容里加了「还有几天」，每天发的会自动变成 3天后/后天/明天/今天"
             }
-        })) {
-            ForEach(Self.preOpts, id: \.self) { n in Text(n == 0 ? "不提前，当天发" : "提前 \(n) 天开始，每天都发").tag(n) }
+        })
+    }
+
+    private static func preName(_ n: Int) -> String { n == 0 ? "不提前，当天发" : "提前 \(n) 天开始，每天都发" }
+
+    private var prePicker: some View {
+        Picker("提前提醒", selection: preBinding) {
+            ForEach(Self.preOpts, id: \.self) { n in Text(Self.preName(n)).tag(n) }
         }
     }
 
@@ -894,6 +902,11 @@ struct TxEditor: View {
             if let f = modeFooter { Text(f) }
         }
         if mode == "plan" { planSections }
+    }
+
+    private static func everyChoices(_ cur: Int) -> [Int] {
+        let o = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 20, 21, 28, 30, 45, 60, 90]
+        return o.contains(cur) ? o : (o + [cur]).sorted()
     }
 
     private var modeFooter: String? {
@@ -944,7 +957,7 @@ struct TxEditor: View {
             WeekdayChips(days: $days)
         case "every":
             Picker("多久一次", selection: $every) {
-                ForEach(Array(Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 20, 21, 28, 30, 45, 60, 90, every])).sorted(), id: \.self) { n in
+                ForEach(Self.everyChoices(every), id: \.self) { n in
                     Text("每 \(n) 天一次（中间隔\(n - 1)天）").tag(n)
                 }
             }
@@ -1024,9 +1037,9 @@ struct TxEditor: View {
             }
             DatePicker("第一天", selection: $plan.from, displayedComponents: .date)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
-            Toggle("到某天为止", isOn: Binding(get: { plan.until != nil }, set: { plan.until = $0 ? (plan.until ?? Calendar.current.date(byAdding: .month, value: 1, to: plan.from)) : nil }))
+            Toggle("到某天为止", isOn: untilOn)
             if plan.until != nil {
-                DatePicker("到哪天", selection: Binding(get: { plan.until ?? Date() }, set: { plan.until = $0 }), in: plan.from..., displayedComponents: .date)
+                DatePicker("到哪天", selection: untilDate, in: plan.from..., displayedComponents: .date)
                     .environment(\.locale, Locale(identifier: "zh_CN"))
             }
         } header: { Text("规律") } footer: {
@@ -1038,13 +1051,7 @@ struct TxEditor: View {
                     Text("⚠️ 按现在的规律，一次都不会提醒，检查一下上面的设置").font(.footnote).foregroundStyle(Theme.down)
                 }
                 ForEach(Array(ds.enumerated()), id: \.offset) { _, d in
-                    HStack {
-                        Text(d.0).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(d.1.isEmpty ? "不提醒" : d.1).fontWeight(d.1.isEmpty ? .regular : .semibold)
-                            .foregroundStyle(d.1.isEmpty ? Color.secondary : Color.primary)
-                    }
-                    .font(.subheadline)
+                    planDayRow(d.0, d.1)
                 }
             } header: { Text("接下来会这样提醒") } footer: {
                 Text("内容里的「当天的量」会换成这一天的内容。路由器每天照着规律算，不会每次都问 AI。")
@@ -1052,28 +1059,61 @@ struct TxEditor: View {
         }
     }
 
+    private static let stepOpts: [Int] = [1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 21, 28, 30, 60, 90]
+    private static func stepChoices(_ cur: Int) -> [Int] { stepOpts.contains(cur) ? stepOpts : (stepOpts + [cur]).sorted() }
+
+    private func stepN(_ i: Int) -> Binding<Int> {
+        Binding(get: { i < plan.steps.count ? plan.steps[i].n : 1 },
+                set: { (v: Int) in if i < plan.steps.count { plan.steps[i].n = v } })
+    }
+    private func stepV(_ i: Int) -> Binding<String> {
+        Binding(get: { i < plan.steps.count ? plan.steps[i].v : "" },
+                set: { (v: String) in if i < plan.steps.count { plan.steps[i].v = v } })
+    }
+    private func wkV(_ i: Int) -> Binding<String> {
+        Binding(get: { (plan.wk ?? [])[safe: i] ?? "" },
+                set: { (v: String) in
+                    var w: [String] = plan.wk ?? Array(repeating: "", count: 7)
+                    while w.count < 7 { w.append("") }
+                    w[i] = v
+                    plan.wk = w
+                })
+    }
+
+    @ViewBuilder private func stepRow(_ i: Int) -> some View {
+        let cur: Int = i < plan.steps.count ? plan.steps[i].n : 1
+        HStack(spacing: 8) {
+            Picker("", selection: stepN(i)) {
+                ForEach(Self.stepChoices(cur), id: \.self) { n in Text("\(n) 天").tag(n) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            TextField("这几天提醒什么，空着=不提醒", text: stepV(i))
+            if plan.steps.count > 1 {
+                Button { withAnimation { if i < plan.steps.count { plan.steps.remove(at: i) } } } label: {
+                    Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func planDayRow(_ label: String, _ v: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(v.isEmpty ? "不提醒" : v)
+                .fontWeight(v.isEmpty ? .regular : .semibold)
+                .foregroundStyle(v.isEmpty ? Color.secondary : Color.primary)
+        }
+        .font(.subheadline)
+    }
+
     private var planSeqRows: some View {
         Group {
-            ForEach(plan.steps.indices, id: \.self) { i in
-                HStack(spacing: 8) {
-                    Picker("", selection: Binding(get: { i < plan.steps.count ? plan.steps[i].n : 1 }, set: { if i < plan.steps.count { plan.steps[i].n = $0 } })) {
-                        ForEach(Array(Set([1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 21, 28, 30, 60, 90, i < plan.steps.count ? plan.steps[i].n : 1])).sorted(), id: \.self) { n in
-                            Text("\(n) 天").tag(n)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    TextField("这几天提醒什么，空着=不提醒", text: Binding(get: { i < plan.steps.count ? plan.steps[i].v : "" }, set: { if i < plan.steps.count { plan.steps[i].v = $0 } }))
-                    if plan.steps.count > 1 {
-                        Button { withAnimation { if i < plan.steps.count { plan.steps.remove(at: i) } } } label: {
-                            Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
+            ForEach(plan.steps.indices, id: \.self) { i in stepRow(i) }
             if plan.steps.count < 20 {
-                Button { withAnimation { plan.steps.append(.init(n: 1, v: "")) } } label: { Label("加一段", systemImage: "plus.circle.fill") }
+                Button { withAnimation { plan.steps.append(TxPlan.Step(n: 1, v: "")) } } label: { Label("加一段", systemImage: "plus.circle.fill") }
             }
             Picker("这几段都过完以后", selection: $plan.after) {
                 Text("再从第一段开始，一直轮着").tag("loop")
@@ -1086,13 +1126,8 @@ struct TxEditor: View {
     private var planWkRows: some View {
         ForEach(0..<7, id: \.self) { i in
             HStack {
-                Text("周" + String(Array("一二三四五六日")[i])).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
-                TextField("不提醒就空着", text: Binding(get: { (plan.wk ?? [])[safe: i] ?? "" }, set: { v in
-                    var w = plan.wk ?? Array(repeating: "", count: 7)
-                    while w.count < 7 { w.append("") }
-                    w[i] = v
-                    plan.wk = w
-                }))
+                Text(Self.dowName(i + 1)).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
+                TextField("不提醒就空着", text: wkV(i))
             }
         }
     }
@@ -1100,37 +1135,7 @@ struct TxEditor: View {
     private var planMonRows: some View {
         Group {
             ForEach((plan.mon ?? []).indices, id: \.self) { i in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Picker("", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.byDay ?? true }, set: { v in updMon(i) { $0.byDay = v } })) {
-                            Text("几号").tag(true)
-                            Text("第几个周几").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        if (plan.mon ?? []).count > 1 {
-                            Button { withAnimation { plan.mon?.remove(at: i) } } label: {
-                                Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    if (plan.mon ?? [])[safe: i]?.byDay ?? true {
-                        TextField("几号，比如：1,15,最后", text: Binding(get: { (plan.mon ?? [])[safe: i]?.daysText ?? "" }, set: { v in updMon(i) { $0.daysText = v } }))
-                    } else {
-                        HStack {
-                            Picker("第几个", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.nth ?? 1 }, set: { v in updMon(i) { $0.nth = v } })) {
-                                ForEach([(1, "第1个"), (2, "第2个"), (3, "第3个"), (4, "第4个"), (-1, "最后")], id: \.0) { Text($0.1).tag($0.0) }
-                            }
-                            .labelsHidden()
-                            Picker("周几", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.dow ?? 1 }, set: { v in updMon(i) { $0.dow = v } })) {
-                                ForEach(1...7, id: \.self) { n in Text("周" + String(Array("一二三四五六日")[n - 1])).tag(n) }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-                    TextField("提醒什么", text: Binding(get: { (plan.mon ?? [])[safe: i]?.v ?? "" }, set: { v in updMon(i) { $0.v = v } }))
-                }
-                .padding(.vertical, 4)
+                monRow(i)
             }
             if (plan.mon ?? []).count < 20 {
                 Button { withAnimation { plan.mon = (plan.mon ?? []) + [TxPlan.Mon()] } } label: { Label("再加一条", systemImage: "plus.circle.fill") }
@@ -1138,10 +1143,67 @@ struct TxEditor: View {
         }
     }
 
-    private func updMon(_ i: Int, _ f: (inout TxPlan.Mon) -> Void) {
-        guard var m = plan.mon, i < m.count else { return }
-        f(&m[i])
-        plan.mon = m
+    private static let nthOpts: [Int] = [1, 2, 3, 4, -1]
+    private static func nthName(_ n: Int) -> String { n == -1 ? "最后" : "第\(n)个" }
+    private static func dowName(_ n: Int) -> String { "周" + String(Array("一二三四五六日")[max(0, min(6, n - 1))]) }
+
+    private func monBinding<T>(_ i: Int, _ kp: WritableKeyPath<TxPlan.Mon, T>, _ def: T) -> Binding<T> {
+        Binding(
+            get: {
+                guard let m = plan.mon, i < m.count else { return def }
+                return m[i][keyPath: kp]
+            },
+            set: { (v: T) in
+                guard var m = plan.mon, i < m.count else { return }
+                m[i][keyPath: kp] = v
+                plan.mon = m
+            })
+    }
+
+    @ViewBuilder private func monRow(_ i: Int) -> some View {
+        let byDay: Bool = (plan.mon ?? [])[safe: i]?.byDay ?? true
+        let canDel: Bool = (plan.mon ?? []).count > 1
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("", selection: monBinding(i, \.byDay, true)) {
+                    Text("几号").tag(true)
+                    Text("第几个周几").tag(false)
+                }
+                .pickerStyle(.segmented)
+                if canDel {
+                    Button { withAnimation { plan.mon?.remove(at: i) } } label: {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            if byDay {
+                TextField("几号，比如：1,15,最后", text: monBinding(i, \.daysText, ""))
+            } else {
+                HStack {
+                    Picker("第几个", selection: monBinding(i, \.nth, 1)) {
+                        ForEach(Self.nthOpts, id: \.self) { n in Text(Self.nthName(n)).tag(n) }
+                    }
+                    .labelsHidden()
+                    Picker("周几", selection: monBinding(i, \.dow, 1)) {
+                        ForEach(1...7, id: \.self) { n in Text(Self.dowName(n)).tag(n) }
+                    }
+                    .labelsHidden()
+                }
+            }
+            TextField("提醒什么", text: monBinding(i, \.v, ""))
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var untilOn: Binding<Bool> {
+        Binding(get: { plan.until != nil },
+                set: { (v: Bool) in
+                    if v { plan.until = plan.until ?? Calendar.current.date(byAdding: .month, value: 1, to: plan.from) } else { plan.until = nil }
+                })
+    }
+    private var untilDate: Binding<Date> {
+        Binding(get: { plan.until ?? Date() }, set: { (v: Date) in plan.until = v })
     }
 
     private func setPlanKind(_ k: TxPlan.Kind) {
@@ -1189,7 +1251,7 @@ struct TxEditor: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("插入：").font(.caption).foregroundStyle(.secondary)
                 TxFlow(spacing: 8) {
-                    ForEach(isBday ? Self.bdayTokens : mode == "plan" ? Self.planTokens : Self.tokens, id: \.1) { t in
+                    ForEach(tokenList, id: \.1) { t in
                         Button { insert(t.1) } label: {
                             Text(t.0).font(.subheadline)
                                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1223,11 +1285,7 @@ struct TxEditor: View {
                     .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
                 }
                 ForEach(Array(pv.lines.enumerated()), id: \.offset) { _, l in
-                    if pv.lines.count > 1 {
-                        (Text(l.0).fontWeight(.semibold) + Text("　" + l.1)).font(.subheadline)
-                    } else {
-                        Text(l.0.isEmpty ? l.1 : l.0 + "\n" + l.1).font(.body)
-                    }
+                    previewLine(l.0, l.1, many: pv.lines.count > 1)
                 }
             } else {
                 Text("收到的是").font(.caption).foregroundStyle(.secondary)
@@ -1239,6 +1297,19 @@ struct TxEditor: View {
         .padding(12)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func previewLine(_ head: String, _ body: String, many: Bool) -> some View {
+        if many {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(head).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(body).font(.subheadline)
+            }
+        } else if head.isEmpty {
+            Text(body).font(.body)
+        } else {
+            Text(head + "\n" + body).font(.body)
+        }
     }
 
     private func insert(_ t: String) {
