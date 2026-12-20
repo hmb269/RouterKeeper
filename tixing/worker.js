@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.5";
+const VERSION = "7.6";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -529,7 +529,57 @@ const TXVIEW = (() => {
     for (const [re, e, c] of ICONS) if (re.test(t)) return { e, c };
     return { e: "🔔", c: KEYS[i % KEYS.length] };
   }
-  return function view(rs, now) {
+  // 编辑时的预览：照网页版的「收到的是」算好给 App 显示；规律提醒再给接下来几天的内容
+  function preview(E, now) {
+    const rr = { ...E, pre: E.pre | 0, times: Array.isArray(E.times) ? E.times : [] };
+    const thisY = localParts(now).y;
+    const md = p => `${p.y !== thisY ? p.y + "年" : ""}${p.m}月${p.d}日`;
+    const head = p => `${p.ymd} ${p.hm}:00 星期${WK[p.dow - 1]}`;
+    const txt = E.text || E.name || "";
+    const res = { title: "", lines: [], same: false, lead: "", at: 0 };
+    const out = [];
+    let from = now, ev = null;
+    const cap = Math.min(31, (rr.pre | 0) + 1) * Math.max(1, rr.times.length);
+    for (let n = 0; n < cap; n++) {
+      const nx = nextRun(rr, from);
+      if (!nx) break;
+      const p = localParts(nx), L = leadOf(rr, p) || { k: 0, q: p };
+      if (ev && L.q.ymd !== ev) break;
+      ev = L.q.ymd;
+      out.push({ nx, p, L, body: renderText(txt, L.q, p.hm, L.k, rr) });
+      if (!(rr.pre > 0)) break;
+      from = nx;
+    }
+    if (out.length) res.at = out[0].nx;
+    if (!out.length) {
+      const p = localParts(now);
+      res.title = "收到的是";
+      res.lines = [{ head: "", body: renderText(txt, p, p.hm, 0, rr) || "（还没写内容）" }];
+    } else if (out.length === 1 && !(rr.pre > 0)) {
+      const x = out[0];
+      res.title = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== thisY ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
+      res.lines = [{ head: x.body ? head(x.p) : "", body: x.body || "（还没写内容）" }];
+    } else {
+      const q = out[0].L.q, Lq = lunarOf(q.y, q.m, q.d), ln = Lq ? lunarName(Lq) : null;
+      const skipped = out[0].L.k < (rr.pre | 0) ? "（今天已经在提前的日子里了，前面几天的不会补发）" : "";
+      res.title = `下一次正日子：${md(q)}${ln ? "（农历" + ln.m + ln.d + "）" : ""}，会收到 ${out.length} 条${skipped}`;
+      res.lines = out.map(x => ({ head: `${md(x.p)} ${x.p.hm}`, body: x.body || "（还没写内容）" }));
+      res.same = out.length > 1 && out.every(x => x.body === out[0].body);
+      if (res.same) res.lead = leadText(txt);
+    }
+    if (E.mode === "plan" && E.plan) {
+      const pl = E.plan, p0 = localParts(now), days = [];
+      const byMon = Array.isArray(pl.mon) && pl.mon.length && !(Array.isArray(pl.wk) && pl.wk.length === 7);
+      if (byMon) { for (let d = 0; d < 400 && days.length < 8; d++) { const p = localParts(now + d * DAY), v = planVal(pl, p.ymd); if (v) days.push({ p, v }); } }
+      else for (let d = 0; d < 14; d++) { const p = localParts(now + d * DAY); days.push({ p, v: planVal(pl, p.ymd) }); }
+      const lab = p => p.ymd === p0.ymd ? "今天" : `${p.y !== p0.y ? p.y + "/" : ""}${p.m}/${p.d} 周${WK[p.dow - 1]}`;
+      res.planDesc = planDesc(pl);
+      res.planDays = days.map(x => ({ label: lab(x.p), v: x.v || "" }));
+      res.planEmpty = !days.some(x => x.v);
+    }
+    return res;
+  }
+  function view(rs, now) {
     const tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
     const all = rs.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
     const nxt = all.filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
@@ -561,7 +611,9 @@ const TXVIEW = (() => {
         big: t0, small: others.length ? (others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间") : "", soon: false, order: nx || 9e15 };
     });
     return { today: `${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}`, next, nextId: nxt ? nxt.r.id : "", items };
-  };
+  }
+  view.preview = preview;
+  return view;
 })();
 
 /* ---------- 用户接口 ---------- */
@@ -580,7 +632,13 @@ async function userApi(act, b, env, u, admin) {
   // App 原生提醒页：原始数据 + 算好的显示（下次时间、说明文字、图标）
   if (act === "view") {
     const rs = await getJ(env, key, []);
-    return json({ name: u.name, admin, channels: u.ch.map(c => ({ id: c.id, name: c.name })), reminders: rs, air: !!u.air, plan: planOK(u), lastTo: u.lastTo || [], v: VERSION, ...TXVIEW(rs, Date.now()) });
+    return json({ name: u.name, admin, channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: planOK(u), lastTo: u.lastTo || [], v: VERSION, ...TXVIEW(rs, Date.now()) });
+  }
+  // App 编辑页的预览（不保存）
+  if (act === "preview") {
+    const E = b.r && typeof b.r === "object" ? b.r : {};
+    try { return json({ ok: true, ...TXVIEW.preview(E, Date.now()) }); }
+    catch (e) { return json({ ok: true, title: "收到的是", lines: [{ head: "", body: String(E.text || E.name || "（还没写内容）") }] }); }
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);

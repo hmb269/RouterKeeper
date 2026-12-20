@@ -71,6 +71,7 @@ struct TxItem: Identifiable, Equatable {
 struct TxChannel: Identifiable, Equatable {
     let id: String
     let name: String
+    var hint: String = ""
 }
 
 enum TxLook {
@@ -158,7 +159,7 @@ final class TxStore: ObservableObject {
         lastTo = o["lastTo"] as? [String] ?? []
         channels = (o["channels"] as? [[String: Any]] ?? []).compactMap { c in
             guard let id = c["id"] as? String else { return nil }
-            return TxChannel(id: id, name: c["name"] as? String ?? id)
+            return TxChannel(id: id, name: c["name"] as? String ?? id, hint: c["hint"] as? String ?? "")
         }
         var m: [String: [String: Any]] = [:]
         for r in o["reminders"] as? [[String: Any]] ?? [] { if let id = r["id"] as? String { m[id] = r } }
@@ -180,6 +181,27 @@ final class TxStore: ObservableObject {
     func delete(_ api: RouterAPI, _ id: String) async throws {
         withAnimation { items.removeAll { $0.id == id } }
         try await act(api, "del", ["id": id])
+    }
+
+    /// 批量删除：一次发给路由器
+    func deleteMany(_ api: RouterAPI, _ ids: [String]) async throws {
+        let set = Set(ids)
+        withAnimation { items.removeAll { set.contains($0.id) } }
+        try await act(api, "delmany", ["ids": ids])
+    }
+
+    /// 批量打开 / 关闭：只改状态不一样的那些，改完再取一遍；回改了几条
+    @discardableResult
+    func setMany(_ api: RouterAPI, _ ids: [String], on: Bool) async throws -> Int {
+        let todo = items.filter { ids.contains($0.id) && $0.off == on }.map(\.id)
+        for id in todo { if let i = items.firstIndex(where: { $0.id == id }) { items[i].off = !on } }
+        var fail: Error?
+        for id in todo {
+            do { _ = try await TxNet.call(api, base + "/toggle", ["id": id, "on": on]) } catch { fail = error; break }
+        }
+        await load(api)
+        if let fail { throw fail }
+        return todo.count
     }
 
     /// 保存一条（新加或修改），回新加那条的 id
@@ -227,6 +249,10 @@ struct RemindNativeView: View {
     @State private var editing: TxEditTarget?
     @State private var deleting: TxItem?
     @State private var toast: String?
+    @State private var selecting = false
+    @State private var picked: Set<String> = []
+    @State private var askBatchDelete = false
+    @State private var batchBusy = false
     @StateObject private var rec = TxSpeech()
     @FocusState private var sayFocus: Bool
 
@@ -279,7 +305,85 @@ struct RemindNativeView: View {
                 deleting = nil
             }
         } message: { Text("删了找不回来") }
+        .confirmationDialog("删除选中的 \(pickedShown.count) 条？", isPresented: $askBatchDelete, titleVisibility: .visible) {
+            Button("删除 \(pickedShown.count) 条", role: .destructive) {
+                let ids = pickedShown
+                Task {
+                    batchBusy = true
+                    do { try await store.deleteMany(api, ids); toast = "已删除 \(ids.count) 条"; picked = []; selecting = false }
+                    catch { toast = error.localizedDescription; await store.load(api) }
+                    batchBusy = false
+                }
+            }
+        } message: { Text("删了找不回来") }
+        .safeAreaInset(edge: .bottom) {
+            if selecting { batchBar }
+        }
+        .animation(.snappy, value: selecting)
         .toast($toast)
+    }
+
+    // MARK: 多选
+
+    /// 选中的、而且在当前这一栏里的
+    private var pickedShown: [String] { shown.map(\.id).filter { picked.contains($0) } }
+
+    private var selectHeader: some View {
+        HStack {
+            if selecting {
+                Text("已选 \(pickedShown.count) 条").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(pickedShown.count == shown.count ? "全不选" : "全选") {
+                    if pickedShown.count == shown.count { picked.subtract(shown.map(\.id)) } else { picked.formUnion(shown.map(\.id)) }
+                }
+                Button("完成") { selecting = false; picked = [] }.fontWeight(.semibold).padding(.leading, 12)
+            } else {
+                Spacer()
+                Button { selecting = true; picked = [] } label: {
+                    Label("多选", systemImage: "checkmark.circle")
+                }
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 6)
+    }
+
+    private var batchBar: some View {
+        let n = pickedShown.count
+        return HStack(spacing: 10) {
+            batchButton("打开", "bell.fill", Theme.up, n) { await runSet(on: true) }
+            batchButton("关闭", "bell.slash.fill", .secondary, n) { await runSet(on: false) }
+            batchButton("删除", "trash.fill", Theme.down, n) { askBatchDelete = true }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func batchButton(_ title: String, _ icon: String, _ color: Color, _ n: Int, _ run: @escaping () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            VStack(spacing: 3) {
+                if batchBusy { ProgressView().frame(height: 20) } else { Image(systemName: icon).font(.body.weight(.semibold)).frame(height: 20) }
+                Text(n > 0 ? "\(title) \(n)" : title).font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(n == 0 ? Color.secondary : color)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .glassCard(18)
+        }
+        .buttonStyle(.plain)
+        .disabled(n == 0 || batchBusy)
+    }
+
+    private func runSet(on: Bool) async {
+        let ids = pickedShown
+        batchBusy = true
+        do {
+            let n = try await store.setMany(api, ids, on: on)
+            toast = n == 0 ? (on ? "选中的本来就都开着" : "选中的本来就都关着") : (on ? "已打开 \(n) 条" : "已关闭 \(n) 条")
+            picked = []; selecting = false
+        } catch { toast = error.localizedDescription }
+        batchBusy = false
     }
 
     @ViewBuilder private var content: some View {
@@ -318,6 +422,7 @@ struct RemindNativeView: View {
                 Text("🎂 生日 \(nBday)").tag(1)
             }
             .pickerStyle(.segmented)
+            .onChange(of: tab) { _, _ in picked = [] }
             if shown.isEmpty {
                 VStack(spacing: 8) {
                     Text(tab == 1 ? "🎂" : "🔔").font(.system(size: 40))
@@ -328,14 +433,23 @@ struct RemindNativeView: View {
                 .padding(.vertical, 30)
                 .glassCard(22)
             } else {
+                selectHeader
                 ForEach(shown) { it in
-                    SwipeDeleteRow(onDelete: { deleting = it }) {
-                        row(it)
+                    Group {
+                        if selecting {
+                            row(it)
+                        } else {
+                            SwipeDeleteRow(onDelete: { deleting = it }) {
+                                row(it)
+                            }
+                        }
                     }
                     .id(it.id)
                 }
-                Text("向左滑可以删除，点开可以修改，下拉刷新")
-                    .font(.caption).foregroundStyle(.secondary)
+                if !selecting {
+                    Text("向左滑可以删除，点开可以修改，下拉刷新")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -550,23 +664,34 @@ struct RemindNativeView: View {
                     .lineLimit(1)
                 if !it.small.isEmpty { Text(it.small).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
             }
-            Toggle("", isOn: Binding(get: { on }, set: { v in
-                Task { do { try await store.toggle(api, it.id, v) } catch { toast = error.localizedDescription; await store.load(api) } }
-            }))
-            .labelsHidden()
+            if selecting {
+                Image(systemName: picked.contains(it.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(picked.contains(it.id) ? Theme.accent : Color.secondary)
+            } else {
+                Toggle("", isOn: Binding(get: { on }, set: { v in
+                    Task { do { try await store.toggle(api, it.id, v) } catch { toast = error.localizedDescription; await store.load(api) } }
+                }))
+                .labelsHidden()
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .opacity(it.off || it.past ? 0.55 : 1)
         .glassCard(22)
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .stroke(Theme.accent, lineWidth: store.highlight == it.id ? 2.5 : 0))
+            .stroke(Theme.accent, lineWidth: store.highlight == it.id || (selecting && picked.contains(it.id)) ? 2.5 : 0))
         .contentShape(Rectangle())
         .onTapGesture {
+            if selecting {
+                if picked.contains(it.id) { picked.remove(it.id) } else { picked.insert(it.id) }
+                return
+            }
             guard let raw = store.rems[it.id] else { return }
             editing = TxEditTarget(raw: raw, bday: it.bday)
         }
         .contextMenu {
             Button { if let raw = store.rems[it.id] { editing = TxEditTarget(raw: raw, bday: it.bday) } } label: { Label("修改", systemImage: "pencil") }
+            Button { selecting = true; picked = [it.id] } label: { Label("多选", systemImage: "checkmark.circle") }
             Button(role: .destructive) { deleting = it } label: { Label("删除", systemImage: "trash") }
         }
     }
@@ -590,6 +715,7 @@ struct TxEditor: View {
 
     @State private var name = ""
     @State private var text = ""
+    @State private var textSel = 0
     @State private var who = ""
     @State private var times: [Date] = []
     @State private var mode = "daily"
@@ -606,33 +732,73 @@ struct TxEditor: View {
     @State private var byear = ""
     @State private var to: Set<String> = []
     @State private var on = true
+    @State private var plan = TxPlan()
+    @State private var planSay = ""
+    @State private var planBusy = false
     @State private var saving = false
+    @State private var testing = false
     @State private var error: String?
+    @State private var toast: String?
     @State private var inited = false
+    @State private var pv: TxPreview?
 
     private var isNew: Bool { (target.raw?["id"] as? String).map { store.rems[$0] == nil } ?? true }
     private var isBday: Bool { target.bday }
 
     private static let modes: [(String, String)] = [("daily", "每天"), ("workday", "工作日"), ("weekly", "每周几"), ("every", "每隔几天"),
-                                                   ("monthly", "每月几号"), ("yearly", "每年"), ("dates", "指定日期")]
+                                                   ("monthly", "每月"), ("yearly", "每年"), ("dates", "指定日期")]
+    private static let tokens: [(String, String)] = [("几号", "{几号}"), ("几月几日", "{月日}"), ("星期几", "{星期}"), ("几点", "{时间}"),
+                                                    ("农历日期", "{农历}"), ("还有几天", "{倒数}"), ("几岁", "{几岁}")]
+    private static let bdayTokens: [(String, String)] = [("还有几天", "{倒数}"), ("谁", "{谁}"), ("几岁", "{几岁}"), ("农历日期", "{农历}"), ("几月几日", "{月日}")]
+    private static let planTokens: [(String, String)] = [("当天的量", "{量}"), ("明天的量", "{明天量}"), ("第几天", "{第几天}"),
+                                                        ("几号", "{几号}"), ("几月几日", "{月日}"), ("星期几", "{星期}"), ("几点", "{时间}")]
+    private static let preOpts = [0, 1, 2, 3, 4, 5, 6, 7, 10, 15, 30]
 
     var body: some View {
         NavigationStack {
             Form {
                 Group {
                     if isBday { bdaySections } else { remSections }
+                    textSection
                     Section {
                         if store.channels.isEmpty {
                             Text("还没有推送对象，到管理页里加").foregroundStyle(.secondary)
                         }
                         ForEach(store.channels) { c in
-                            Toggle(c.name, isOn: Binding(get: { to.contains(c.id) }, set: { v in if v { to.insert(c.id) } else { to.remove(c.id) } }))
+                            Button {
+                                if to.contains(c.id) { to.remove(c.id) } else { to.insert(c.id) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: to.contains(c.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title2)
+                                        .foregroundStyle(to.contains(c.id) ? Theme.accent : Color.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(c.name).foregroundStyle(.primary)
+                                        if !c.hint.isEmpty { Text(c.hint).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     } header: { Text("推给谁") }
                     Section {
                         Toggle("开着", isOn: $on)
                     } footer: {
                         Text("关掉就先不提醒，数据留着。")
+                    }
+                    Section {
+                        Button {
+                            Task { await test() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if testing { ProgressView() } else { Text("先发一条试试").fontWeight(.semibold) }
+                                Spacer()
+                            }
+                        }
+                        .disabled(testing)
                     }
                     if let error {
                         Section { Text(error).foregroundStyle(Theme.down) }
@@ -650,6 +816,13 @@ struct TxEditor: View {
                 }
             }
             .onAppear { if !inited { fill(); inited = true } }
+            .task(id: previewKey) {
+                guard inited else { return }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { return }
+                await loadPreview()
+            }
+            .toast($toast)
         }
         .preferredColorScheme(.dark)
     }
@@ -658,25 +831,20 @@ struct TxEditor: View {
 
     @ViewBuilder private var bdaySections: some View {
         Section {
-            TextField("谁的生日，比如：妈妈", text: $who)
+            TextField("比如：妈妈", text: $who)
+        } header: { Text("谁的生日") }
+        Section { timeRows } header: { Text("几点发") }
+        Section {
             Picker("日历", selection: $ycal) {
                 Text("农历").tag("lunar")
                 Text("公历").tag("solar")
             }
             .pickerStyle(.segmented)
             monthDayPickers
-            TextField("哪年出生（可不填，填了会说几岁）", text: $byear).keyboardType(.numberPad)
-        } header: { Text("生日") }
-        Section {
-            Stepper(pre == 0 ? "当天才提醒" : "提前 \(pre) 天开始，每天提醒", value: $pre, in: 0...30)
-            timeRows
-        } header: { Text("什么时候提醒") } footer: {
-            Text("提前几天开始，每天到点推一条，一直到生日当天。")
-        }
-        Section {
-            TextField("推送的内容", text: $text, axis: .vertical).lineLimit(2...6)
-        } header: { Text("内容") } footer: {
-            Text("{倒数} 会换成「还有 3 天」「今天」，{谁} 换成名字，{几岁} 换成岁数。")
+            prePicker
+            TextField("出生年份（算「几岁」用，可不填）", text: $byear).keyboardType(.numberPad)
+        } header: { Text("生日是哪天") } footer: {
+            Text((ycal == "lunar" ? "农历生日填农历的出生年。" : "") + "内容里插入「几岁」「还有几天」，会自动变成「60岁」「3天后 / 后天 / 明天 / 今天」")
         }
     }
 
@@ -689,29 +857,85 @@ struct TxEditor: View {
         }
     }
 
+    private var prePicker: some View {
+        Picker("提前提醒", selection: Binding(get: { pre }, set: { v in
+            pre = v
+            // 选了提前几天：内容里写死的「明天」等换成 {倒数}，不然每天发的都一样
+            if v > 0, !text.isEmpty, !text.contains("{倒数}"), !text.contains("{还有几天}") {
+                text = Self.leadText(text)
+                toast = "内容里加了「还有几天」，每天发的会自动变成 3天后/后天/明天/今天"
+            }
+        })) {
+            ForEach(Self.preOpts, id: \.self) { n in Text(n == 0 ? "不提前，当天发" : "提前 \(n) 天开始，每天都发").tag(n) }
+        }
+    }
+
     // MARK: 普通提醒
 
     @ViewBuilder private var remSections: some View {
         Section {
-            TextField("名字，比如：吃药", text: $name)
-            TextField("推送的内容（可不填，不填就推名字）", text: $text, axis: .vertical).lineLimit(2...6)
-        } header: { Text("提醒什么") }
+            TextField("比如：早上吃药", text: $name)
+        } header: { Text("名字") }
         Section {
             timeRows
-            if mode == "plan" {
-                Text("✨ AI 规律提醒：按写好的规律每天提醒不同的内容，规律在管理页里能改。").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Picker("重复", selection: $mode) {
-                    ForEach(Self.modes, id: \.0) { m in Text(m.1).tag(m.0) }
-                }
-                modeDetail
-                if ["monthly", "yearly", "dates"].contains(mode) {
-                    Stepper(pre == 0 ? "当天提醒" : "提前 \(pre) 天开始，每天提醒", value: $pre, in: 0...30)
-                }
-            }
-        } header: { Text("什么时候") } footer: {
+        } header: { Text("几点发") } footer: {
             if times.count > 1 { Text("每个时间点都会推一次。") }
         }
+        Section {
+            modeGrid
+            modeDetail
+            if ["monthly", "yearly", "dates"].contains(mode) {
+                prePicker
+                if mode == "yearly" {
+                    TextField("出生年份（算「几岁」用，可不填）", text: $byear).keyboardType(.numberPad)
+                }
+            }
+        } header: { Text("哪几天") } footer: {
+            if let f = modeFooter { Text(f) }
+        }
+        if mode == "plan" { planSections }
+    }
+
+    private var modeFooter: String? {
+        switch mode {
+        case "workday": return "周一到周五发，节假日调休不会自动跳过"
+        case "monthly": return "选 29、30、31 号时，没有这一天的月份会在月底最后一天发" + (pre > 0 ? "。内容里插入「还有几天」，会自动变成「3天后 / 后天 / 明天 / 今天」" : "")
+        case "yearly": return ycal == "lunar" ? "比如生日、忌日、节日。闰月不会重复发；碰上小月没有三十，就在廿九发" : "公历 2 月 29 日这种，平年会在 2 月 28 日发"
+        default: return nil
+        }
+    }
+
+    private var modeList: [(String, String)] {
+        store.plan || mode == "plan" ? Self.modes + [("plan", "✨ AI 规律")] : Self.modes
+    }
+
+    private var modeGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+            ForEach(modeList, id: \.0) { m in
+                let sel = mode == m.0
+                Button {
+                    pickMode(m.0)
+                } label: {
+                    Text(m.1)
+                        .font(.subheadline.weight(sel ? .bold : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(sel ? Theme.accent.opacity(0.9) : Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .foregroundStyle(sel ? Color.black.opacity(0.85) : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func pickMode(_ m: String) {
+        withAnimation(.snappy) { mode = m }
+        if m == "plan" {
+            if plan.steps.isEmpty && plan.wk == nil && plan.mon == nil { plan = TxPlan() }
+            if !text.contains("{量}") { text = (text.isEmpty ? "今天 " : text + "：") + "{量}" }
+        }
+        if m == "weekly" && days.isEmpty { days = [Calendar.current.component(.weekday, from: Date())].map { $0 == 1 ? 7 : $0 - 1 } }
     }
 
     @ViewBuilder private var modeDetail: some View {
@@ -719,7 +943,11 @@ struct TxEditor: View {
         case "weekly":
             WeekdayChips(days: $days)
         case "every":
-            Stepper(every == 2 ? "隔一天一次" : "每 \(every) 天一次", value: $every, in: 2...365)
+            Picker("多久一次", selection: $every) {
+                ForEach(Array(Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 20, 21, 28, 30, 45, 60, 90, every])).sorted(), id: \.self) { n in
+                    Text("每 \(n) 天一次（中间隔\(n - 1)天）").tag(n)
+                }
+            }
             DatePicker("从哪天开始", selection: $from, displayedComponents: .date)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
         case "monthly":
@@ -761,6 +989,304 @@ struct TxEditor: View {
         }
     }
 
+    // MARK: AI 规律
+
+    @ViewBuilder private var planSections: some View {
+        Section {
+            HStack(spacing: 8) {
+                TextField("比如：今天 1.5 颗明天 1 颗，一直轮着来", text: $planSay, axis: .vertical)
+                    .lineLimit(1...3)
+                    .submitLabel(.done)
+                Button {
+                    Task { await writePlan() }
+                } label: {
+                    if planBusy { ProgressView() } else { Text("✨ 写").fontWeight(.semibold) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(planBusy)
+            }
+            if let d = pv?.planDesc, !d.isEmpty {
+                Text("现在是：" + d).font(.footnote).foregroundStyle(.secondary)
+            }
+        } header: { Text("说一句，让 AI 写规律") }
+        Section {
+            Picker("", selection: Binding(get: { plan.kind }, set: { setPlanKind($0) })) {
+                Text("按天数").tag(TxPlan.Kind.seq)
+                Text("按星期几").tag(TxPlan.Kind.wk)
+                Text("按每月").tag(TxPlan.Kind.mon)
+            }
+            .pickerStyle(.segmented)
+            switch plan.kind {
+            case .seq: planSeqRows
+            case .wk: planWkRows
+            case .mon: planMonRows
+            }
+            DatePicker("第一天", selection: $plan.from, displayedComponents: .date)
+                .environment(\.locale, Locale(identifier: "zh_CN"))
+            Toggle("到某天为止", isOn: Binding(get: { plan.until != nil }, set: { plan.until = $0 ? (plan.until ?? Calendar.current.date(byAdding: .month, value: 1, to: plan.from)) : nil }))
+            if plan.until != nil {
+                DatePicker("到哪天", selection: Binding(get: { plan.until ?? Date() }, set: { plan.until = $0 }), in: plan.from..., displayedComponents: .date)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+            }
+        } header: { Text("规律") } footer: {
+            if plan.kind == .mon { Text("几号可以填几个，用逗号隔开；「最后」= 每月最后一天，「倒2」= 倒数第二天") }
+        }
+        if let ds = pv?.planDays {
+            Section {
+                if pv?.planEmpty == true {
+                    Text("⚠️ 按现在的规律，一次都不会提醒，检查一下上面的设置").font(.footnote).foregroundStyle(Theme.down)
+                }
+                ForEach(Array(ds.enumerated()), id: \.offset) { _, d in
+                    HStack {
+                        Text(d.0).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(d.1.isEmpty ? "不提醒" : d.1).fontWeight(d.1.isEmpty ? .regular : .semibold)
+                            .foregroundStyle(d.1.isEmpty ? Color.secondary : Color.primary)
+                    }
+                    .font(.subheadline)
+                }
+            } header: { Text("接下来会这样提醒") } footer: {
+                Text("内容里的「当天的量」会换成这一天的内容。路由器每天照着规律算，不会每次都问 AI。")
+            }
+        }
+    }
+
+    private var planSeqRows: some View {
+        Group {
+            ForEach(plan.steps.indices, id: \.self) { i in
+                HStack(spacing: 8) {
+                    Picker("", selection: Binding(get: { i < plan.steps.count ? plan.steps[i].n : 1 }, set: { if i < plan.steps.count { plan.steps[i].n = $0 } })) {
+                        ForEach(Array(Set([1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 21, 28, 30, 60, 90, i < plan.steps.count ? plan.steps[i].n : 1])).sorted(), id: \.self) { n in
+                            Text("\(n) 天").tag(n)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    TextField("这几天提醒什么，空着=不提醒", text: Binding(get: { i < plan.steps.count ? plan.steps[i].v : "" }, set: { if i < plan.steps.count { plan.steps[i].v = $0 } }))
+                    if plan.steps.count > 1 {
+                        Button { withAnimation { if i < plan.steps.count { plan.steps.remove(at: i) } } } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            if plan.steps.count < 20 {
+                Button { withAnimation { plan.steps.append(.init(n: 1, v: "")) } } label: { Label("加一段", systemImage: "plus.circle.fill") }
+            }
+            Picker("这几段都过完以后", selection: $plan.after) {
+                Text("再从第一段开始，一直轮着").tag("loop")
+                Text("一直按最后一段").tag("last")
+                Text("就不提醒了").tag("stop")
+            }
+        }
+    }
+
+    private var planWkRows: some View {
+        ForEach(0..<7, id: \.self) { i in
+            HStack {
+                Text("周" + String(Array("一二三四五六日")[i])).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
+                TextField("不提醒就空着", text: Binding(get: { (plan.wk ?? [])[safe: i] ?? "" }, set: { v in
+                    var w = plan.wk ?? Array(repeating: "", count: 7)
+                    while w.count < 7 { w.append("") }
+                    w[i] = v
+                    plan.wk = w
+                }))
+            }
+        }
+    }
+
+    private var planMonRows: some View {
+        Group {
+            ForEach((plan.mon ?? []).indices, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Picker("", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.byDay ?? true }, set: { v in updMon(i) { $0.byDay = v } })) {
+                            Text("几号").tag(true)
+                            Text("第几个周几").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        if (plan.mon ?? []).count > 1 {
+                            Button { withAnimation { plan.mon?.remove(at: i) } } label: {
+                                Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    if (plan.mon ?? [])[safe: i]?.byDay ?? true {
+                        TextField("几号，比如：1,15,最后", text: Binding(get: { (plan.mon ?? [])[safe: i]?.daysText ?? "" }, set: { v in updMon(i) { $0.daysText = v } }))
+                    } else {
+                        HStack {
+                            Picker("第几个", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.nth ?? 1 }, set: { v in updMon(i) { $0.nth = v } })) {
+                                ForEach([(1, "第1个"), (2, "第2个"), (3, "第3个"), (4, "第4个"), (-1, "最后")], id: \.0) { Text($0.1).tag($0.0) }
+                            }
+                            .labelsHidden()
+                            Picker("周几", selection: Binding(get: { (plan.mon ?? [])[safe: i]?.dow ?? 1 }, set: { v in updMon(i) { $0.dow = v } })) {
+                                ForEach(1...7, id: \.self) { n in Text("周" + String(Array("一二三四五六日")[n - 1])).tag(n) }
+                            }
+                            .labelsHidden()
+                        }
+                    }
+                    TextField("提醒什么", text: Binding(get: { (plan.mon ?? [])[safe: i]?.v ?? "" }, set: { v in updMon(i) { $0.v = v } }))
+                }
+                .padding(.vertical, 4)
+            }
+            if (plan.mon ?? []).count < 20 {
+                Button { withAnimation { plan.mon = (plan.mon ?? []) + [TxPlan.Mon()] } } label: { Label("再加一条", systemImage: "plus.circle.fill") }
+            }
+        }
+    }
+
+    private func updMon(_ i: Int, _ f: (inout TxPlan.Mon) -> Void) {
+        guard var m = plan.mon, i < m.count else { return }
+        f(&m[i])
+        plan.mon = m
+    }
+
+    private func setPlanKind(_ k: TxPlan.Kind) {
+        let first = plan.steps.first { !$0.v.isEmpty }?.v ?? ""
+        switch k {
+        case .wk: if plan.wk == nil { plan.wk = Array(repeating: first, count: 7) }; plan.mon = nil
+        case .mon: plan.wk = nil; if (plan.mon ?? []).isEmpty { plan.mon = [TxPlan.Mon(daysText: "最后", v: first)] }
+        case .seq: plan.wk = nil; plan.mon = nil
+        }
+        if plan.steps.isEmpty { plan.steps = [.init(n: 1, v: "")] }
+    }
+
+    private func writePlan() async {
+        let v = planSay.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { toast = "先说一下规律，比如：今天 1.5 颗明天 1 颗，一直轮着来"; return }
+        planBusy = true
+        defer { planBusy = false }
+        do {
+            let j = try await TxNet.call(api, store.base + "/ai", ["say": v, "plan": 1])
+            guard let d = j["draft"] as? [String: Any] else { return }
+            if let p = d["plan"] as? [String: Any] { plan = TxPlan(p) }
+            if let ts = d["times"] as? [String], !ts.isEmpty { times = ts.map(Self.hm) }
+            if name.isEmpty, let n = d["name"] as? String { name = n }
+            if !text.contains("{量}"), let t = d["text"] as? String { text = t }
+            toast = "✨ 写好了，看下面的预览"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    // MARK: 发什么 + 预览
+
+    private var textSection: some View {
+        Section {
+            ZStack(alignment: .topLeading) {
+                TxTextView(text: $text, cursor: $textSel)
+                    .frame(minHeight: 90)
+                if text.isEmpty {
+                    Text(isBday ? "比如：{倒数}是{谁}{几岁}生日啵 🎂" : "比如：记得吃降压药，饭后吃")
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 8).padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("插入：").font(.caption).foregroundStyle(.secondary)
+                TxFlow(spacing: 8) {
+                    ForEach(isBday ? Self.bdayTokens : mode == "plan" ? Self.planTokens : Self.tokens, id: \.1) { t in
+                        Button { insert(t.1) } label: {
+                            Text(t.0).font(.subheadline)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .foregroundStyle(Theme.accent)
+                                .background(Theme.accent.opacity(0.15), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            previewBox
+        } header: { Text("发什么") } footer: {
+            if !isBday && text.isEmpty { Text("不填就推名字。") }
+        }
+    }
+
+    @ViewBuilder private var previewBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let pv {
+                Text(pv.title).font(.caption).foregroundStyle(.secondary)
+                if pv.same {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("⚠️ 这几天发的内容一模一样。").font(.caption)
+                        Button("帮我改成自动变「3天后/后天/明天/今天」") { if !pv.lead.isEmpty { text = pv.lead } }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderless)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                }
+                ForEach(Array(pv.lines.enumerated()), id: \.offset) { _, l in
+                    if pv.lines.count > 1 {
+                        (Text(l.0).fontWeight(.semibold) + Text("　" + l.1)).font(.subheadline)
+                    } else {
+                        Text(l.0.isEmpty ? l.1 : l.0 + "\n" + l.1).font(.body)
+                    }
+                }
+            } else {
+                Text("收到的是").font(.caption).foregroundStyle(.secondary)
+                Text(text.isEmpty ? (name.isEmpty ? "（还没写内容）" : name) : text).font(.body).foregroundStyle(.secondary)
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.vertical, 4)
+    }
+
+    private func insert(_ t: String) {
+        let at = min(max(0, textSel), (text as NSString).length)
+        let ns = text as NSString
+        text = ns.replacingCharacters(in: NSRange(location: at, length: 0), with: t)
+        textSel = at + (t as NSString).length
+    }
+
+    static func leadText(_ t: String) -> String {
+        if t.contains("{倒数}") || t.contains("{还有几天}") { return t }
+        if let r = t.range(of: "大后天|后天|明天|今天|[0-9一二两三四五六七八九十]+天(?:以)?后", options: .regularExpression) {
+            return t.replacingCharacters(in: r, with: "{倒数}")
+        }
+        return t.isEmpty ? "{倒数}" : "{倒数}：" + t
+    }
+
+    private var previewKey: String {
+        guard let d = build(strict: false), let b = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) else { return "" }
+        return String(data: b, encoding: .utf8) ?? ""
+    }
+
+    private func loadPreview() async {
+        guard let r = build(strict: false) else { return }
+        do {
+            let j = try await TxNet.call(api, store.base + "/preview", ["r": r])
+            pv = TxPreview(j)
+        } catch {
+            // 路由器上的提醒程序还是旧版（没有预览），就只显示原文
+            pv = nil
+        }
+    }
+
+    private func test() async {
+        error = nil
+        guard let r = build(strict: true) else { return }
+        if (r["to"] as? [String] ?? []).isEmpty { error = "先勾选推给谁"; return }
+        testing = true
+        defer { testing = false }
+        do {
+            let j = try await TxNet.call(api, store.base + "/test", ["name": r["name"] ?? "", "text": r["text"] ?? "", "to": r["to"] ?? [], "at": pv?.at ?? 0, "r": r])
+            let bad = (j["results"] as? [[String: Any]] ?? []).filter { ($0["ok"] as? Bool) != true }
+            toast = bad.isEmpty ? "发出去了，看看手机收到没有" : bad.map { "\($0["ch"] ?? "")：\($0["err"] ?? "")" }.joined(separator: "\n")
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
     @ViewBuilder private var timeRows: some View {
         ForEach(times.indices, id: \.self) { i in
             HStack {
@@ -786,7 +1312,7 @@ struct TxEditor: View {
 
     // MARK: 读写
 
-    private static func hm(_ s: String) -> Date {
+    static func hm(_ s: String) -> Date {
         let p = s.split(separator: ":").compactMap { Int($0) }
         var c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
         c.hour = p.first ?? 8
@@ -799,9 +1325,16 @@ struct TxEditor: View {
         return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
-    private static func ymd(_ d: Date) -> String {
+    static func ymd(_ d: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
         return String(format: "%04d-%02d-%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1)
+    }
+
+    static func date(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let p = s.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2]))
     }
 
     private static func ints(_ v: Any?) -> [Int] {
@@ -821,15 +1354,11 @@ struct TxEditor: View {
         lunarDates = (r["dcal"] as? String) == "lunar"
         let cal = Calendar.current
         dateSel = Set(((r["dates"] as? [String]) ?? []).compactMap { s -> DateComponents? in
-            let p = s.split(separator: "-").compactMap { Int($0) }
-            guard p.count == 3, let d = cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) else { return nil }
+            guard let d = Self.date(s) else { return nil }
             return cal.dateComponents([.calendar, .era, .year, .month, .day], from: d)
         })
         every = max(2, (r["every"] as? NSNumber)?.intValue ?? 2)
-        if let f = r["from"] as? String {
-            let p = f.split(separator: "-").compactMap { Int($0) }
-            if p.count == 3, let d = cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) { from = d }
-        }
+        if let d = Self.date(r["from"] as? String) { from = d }
         ycal = (r["ycal"] as? String) ?? (isBday ? "lunar" : "solar")
         let today = cal.dateComponents([.month, .day], from: Date())
         ym = (r["ym"] as? NSNumber)?.intValue ?? today.month ?? 1
@@ -839,11 +1368,13 @@ struct TxEditor: View {
         let t0 = (r["to"] as? [String]) ?? []
         to = Set(t0.isEmpty ? store.defaultTo() : t0)
         on = (r["on"] as? Bool) ?? true
+        if let p = r["plan"] as? [String: Any] { plan = TxPlan(p) }
         if isBday && text.isEmpty { text = "{倒数}是{谁}{几岁}生日啵 🎂" }
+        textSel = (text as NSString).length
     }
 
-    private func save() async {
-        error = nil
+    /// 拼出要保存的提醒；strict 时检查必填项（预览时不检查）
+    private func build(strict: Bool) -> [String: Any]? {
         var r = target.raw ?? [:]
         let ts = Array(Set(times.map(Self.hmText))).sorted()
         r["times"] = ts
@@ -854,7 +1385,7 @@ struct TxEditor: View {
         if let by, by >= 1900, by <= 2100 { r["byear"] = by } else { r.removeValue(forKey: "byear") }
         if isBday {
             let w = who.trimmingCharacters(in: .whitespaces)
-            if w.isEmpty { error = "写一下是谁的生日"; return }
+            if strict && w.isEmpty { error = "写一下是谁的生日"; return nil }
             r["kind"] = "bday"
             r["who"] = w
             r["name"] = w + "生日"
@@ -866,7 +1397,7 @@ struct TxEditor: View {
         } else {
             let n = name.trimmingCharacters(in: .whitespaces)
             let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if n.isEmpty && t.isEmpty { error = "写一下名字或者内容"; return }
+            if strict && n.isEmpty && t.isEmpty { error = "写一下名字或者内容"; return nil }
             r["name"] = n
             r["text"] = t.isEmpty ? n : text
             r["mode"] = mode
@@ -875,6 +1406,7 @@ struct TxEditor: View {
             case "monthly": r["mdays"] = mdays.sorted()
             case "every": r["every"] = every; r["from"] = Self.ymd(from)
             case "yearly": r["ycal"] = ycal; r["ym"] = ym; r["yd"] = min(yd, ycal == "lunar" ? 30 : 31)
+            case "plan": r["plan"] = plan.dict
             case "dates":
                 if !lunarDates {
                     r["dates"] = dateSel.compactMap { c -> String? in
@@ -886,6 +1418,12 @@ struct TxEditor: View {
             default: break
             }
         }
+        return r
+    }
+
+    private func save() async {
+        error = nil
+        guard let r = build(strict: true) else { return }
         saving = true
         defer { saving = false }
         do {
@@ -894,6 +1432,187 @@ struct TxEditor: View {
             dismiss()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// 编辑页「收到的是」的预览（路由器算好的）
+struct TxPreview {
+    var title: String
+    var lines: [(String, String)]
+    var same: Bool
+    var lead: String
+    var at: Double
+    var planDesc: String?
+    var planDays: [(String, String)]?
+    var planEmpty: Bool
+
+    init(_ j: [String: Any]) {
+        title = j["title"] as? String ?? "收到的是"
+        lines = (j["lines"] as? [[String: Any]] ?? []).map { ($0["head"] as? String ?? "", $0["body"] as? String ?? "") }
+        same = j["same"] as? Bool ?? false
+        lead = j["lead"] as? String ?? ""
+        at = (j["at"] as? NSNumber)?.doubleValue ?? 0
+        planDesc = j["planDesc"] as? String
+        planDays = (j["planDays"] as? [[String: Any]])?.map { ($0["label"] as? String ?? "", $0["v"] as? String ?? "") }
+        planEmpty = j["planEmpty"] as? Bool ?? false
+    }
+}
+
+/// AI 规律提醒的规律（和网页版同样的三种：按天数轮着、按星期几、按每月）
+struct TxPlan {
+    enum Kind: Hashable { case seq, wk, mon }
+    struct Step { var n: Int; var v: String }
+    struct Mon {
+        var byDay = true
+        var daysText = "1"
+        var nth = 1
+        var dow = 1
+        var v = ""
+    }
+    var from = Calendar.current.startOfDay(for: Date())
+    var until: Date?
+    var steps: [Step] = [Step(n: 1, v: ""), Step(n: 1, v: "")]
+    var after = "loop"
+    var wk: [String]?
+    var mon: [Mon]?
+
+    var kind: Kind { wk != nil ? .wk : (mon?.isEmpty == false ? .mon : .seq) }
+
+    init() {}
+
+    init(_ p: [String: Any]) {
+        from = TxEditor.date(p["from"] as? String) ?? Calendar.current.startOfDay(for: Date())
+        until = TxEditor.date(p["until"] as? String)
+        steps = (p["steps"] as? [[String: Any]] ?? []).map { Step(n: max(1, ($0["n"] as? NSNumber)?.intValue ?? 1), v: "\($0["v"] ?? "")") }
+        if steps.isEmpty { steps = [Step(n: 1, v: "")] }
+        after = p["after"] as? String ?? "loop"
+        if let w = p["wk"] as? [Any], w.count == 7 { wk = w.map { "\($0)" } }
+        if let m = p["mon"] as? [[String: Any]], !m.isEmpty, wk == nil {
+            mon = m.map { x in
+                var r = Mon(v: "\(x["v"] ?? "")")
+                if let ds = x["days"] as? [Any] {
+                    r.byDay = true
+                    r.daysText = ds.compactMap { ($0 as? NSNumber)?.intValue }.map { $0 == -1 ? "最后" : $0 < -1 ? "倒\(-$0)" : "\($0)" }.joined(separator: ",")
+                } else {
+                    r.byDay = false
+                    r.nth = (x["nth"] as? NSNumber)?.intValue ?? 1
+                    r.dow = (x["dow"] as? NSNumber)?.intValue ?? 1
+                }
+                return r
+            }
+        }
+    }
+
+    static func parseDays(_ t: String) -> [Int] {
+        var out: [Int] = []
+        for x in t.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init) {
+            var n: Int?
+            if x.contains("最后") || x.contains("月底") { n = -1 }
+            else if x.contains("倒") { n = -max(1, min(3, Int(x.filter(\.isNumber)) ?? 1)) }
+            else { n = Int(x) }
+            if let n, (1...31).contains(n) || (-3 ... -1).contains(n), !out.contains(n) { out.append(n) }
+        }
+        return out
+    }
+
+    var dict: [String: Any] {
+        var d: [String: Any] = ["from": TxEditor.ymd(from), "steps": steps.map { ["n": $0.n, "v": $0.v.trimmingCharacters(in: .whitespaces)] }, "after": after]
+        if let until { d["until"] = TxEditor.ymd(until) }
+        if let wk, wk.count == 7 { d["wk"] = wk.map { $0.trimmingCharacters(in: .whitespaces) } }
+        else if let mon, !mon.isEmpty {
+            d["mon"] = mon.map { m -> [String: Any] in
+                let v = m.v.trimmingCharacters(in: .whitespaces)
+                if m.byDay { let ds = Self.parseDays(m.daysText); return ["days": ds.isEmpty ? [1] : ds, "v": v] }
+                return ["nth": m.nth, "dow": m.dow, "v": v]
+            }
+        }
+        return d
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+/// 能知道光标在哪的多行输入框（插入「几号」这些按钮要插在光标处）
+struct TxTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var cursor: Int
+
+    func makeUIView(context: Context) -> UITextView {
+        let v = UITextView()
+        v.backgroundColor = .clear
+        v.font = .preferredFont(forTextStyle: .body)
+        v.adjustsFontForContentSizeCategory = true
+        v.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        v.isScrollEnabled = false
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.delegate = context.coordinator
+        v.text = text
+        return v
+    }
+
+    func updateUIView(_ v: UITextView, context: Context) {
+        context.coordinator.p = self
+        guard v.markedTextRange == nil, v.text != text else { return }
+        v.text = text
+        let n = (text as NSString).length
+        let c = min(max(0, cursor), n)
+        if let p = v.position(from: v.beginningOfDocument, offset: c) { v.selectedTextRange = v.textRange(from: p, to: p) }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let w = proposal.width ?? 300
+        let s = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+        return CGSize(width: w, height: max(90, s.height))
+    }
+
+    func makeCoordinator() -> Coord { Coord(self) }
+
+    final class Coord: NSObject, UITextViewDelegate {
+        var p: TxTextView
+        init(_ p: TxTextView) { self.p = p }
+        func textViewDidChange(_ v: UITextView) {
+            guard v.markedTextRange == nil else { return }
+            p.text = v.text
+            p.cursor = v.selectedRange.location
+        }
+        func textViewDidChangeSelection(_ v: UITextView) {
+            guard v.markedTextRange == nil else { return }
+            let c = v.selectedRange.location
+            DispatchQueue.main.async { if self.p.cursor != c { self.p.cursor = c } }
+        }
+        func textViewDidEndEditing(_ v: UITextView) {
+            p.text = v.text
+        }
+    }
+}
+
+/// 自动换行排列（插入按钮）
+struct TxFlow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 320
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for s in subviews {
+            let z = s.sizeThatFits(.unspecified)
+            if x > 0 && x + z.width > w { x = 0; y += row + spacing; row = 0 }
+            x += z.width + spacing
+            row = max(row, z.height)
+        }
+        return CGSize(width: w, height: y + row)
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = b.minX, y = b.minY, row: CGFloat = 0
+        for s in subviews {
+            let z = s.sizeThatFits(.unspecified)
+            if x > b.minX && x + z.width > b.maxX { x = b.minX; y += row + spacing; row = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(z))
+            x += z.width + spacing
+            row = max(row, z.height)
         }
     }
 }
