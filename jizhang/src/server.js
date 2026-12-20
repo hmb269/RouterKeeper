@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.19";
+const VERSION = "4.20";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -136,10 +136,10 @@ async function route(req, env, ctx) {
   /* ----- 管理员 ----- */
   if (path === "/api/admin/login") {
     if (!env.ADMIN_PASSWORD) return json({ error: "还没设置管理密码：到 Worker 的「设置 → 变量和机密」添加机密 ADMIN_PASSWORD" }, 400);
-    const lock = await checkLock(env, ip);
+    const lock = await checkLock(env, "a", ip);
     if (lock) return json({ error: lock }, 429);
-    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, ip) }, 401);
-    await clearFail(env, ip);
+    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, "a", ip) }, 401);
+    await clearFail(env, "a", ip);
     const tok = await sign(env, { k: "a", exp: Date.now() + 30 * 864e5 });
     return json({ ok: true }, 200, [cookie("jz_a", tok, 30 * 86400)]);
   }
@@ -156,13 +156,15 @@ async function route(req, env, ctx) {
     if (!u) return json({ error: "链接无效，可能已经换了新链接，问问帮你设置的人" }, 404);
     const act = m[2] || "";
     if (act === "login") {
-      const lock = await checkLock(env, ip);
-      if (lock) return json({ error: lock }, 429);
+      // 每个账本分开锁；这个浏览器登着管理页的（就是你自己）不锁，反正管理员本来就能给他重设密码
+      const adm = await isAdmin(env, req);
+      const lock = adm ? null : await checkLock(env, u.id, ip);
+      if (lock) return json({ error: lock + "。忘了密码可以找管理员在管理页解锁或重设" }, 429);
       if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) {
         await track(env, u, req, ip, "fail").catch(() => {});
-        return json({ error: await addFail(env, ip) }, 401);
+        return json({ error: await addFail(env, u.id, ip, adm) }, 401);
       }
-      await clearFail(env, ip);
+      await clearFail(env, u.id, ip);
       await track(env, u, req, ip, "login").catch(() => {});
       const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
       return json({ ok: true }, 200, [cookie("jz_u", tok, 400 * 86400)]);
@@ -1219,15 +1221,15 @@ async function adminApi(act, b, env) {
   switch (act) {
     case "state": {
       const counts = {};
-      const lastAcc = {};
+      const lastAcc = {}, locks = {};
       for (const u of users) {
-        const [mi, A] = await Promise.all([getJ(env, "mi:" + u.id, {}), getJ(env, "acc:" + u.id, null)]);
+        const [mi, A, lk] = await Promise.all([getJ(env, "mi:" + u.id, {}), getJ(env, "acc:" + u.id, null), lockOf(env, u.id)]);
         counts[u.id] = Object.values(mi).reduce((a, n) => a + n, 0);
-        lastAcc[u.id] = accLast(A);
+        lastAcc[u.id] = accLast(A); locks[u.id] = lk;
       }
       return json({
         version: VERSION,
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false, last: lastAcc[u.id] || null })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false, last: lastAcc[u.id] || null, lock: locks[u.id] || null })),
         alert: pubPush(cfg.alert),
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret ? "已填写" : "" })),
         bots: cfg.bots.map(x => ({ id: x.id, name: x.name, key: botKey(x.url), used: users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === x.id).map(u => u.name) })),
@@ -1256,14 +1258,16 @@ async function adminApi(act, b, env) {
       if (pw.length < 4) return json({ error: "密码至少 4 位" }, 400);
       u.salt = rid(16); u.ph = await hashPass(u.salt, pw); u.ver = (u.ver || 0) + 1;
       await saveUsers();
+      await delK(env, "lk:" + u.id);   // 重设了密码就顺便解锁
       return json({ ok: true });
     }
+    case "unlock": { const u = findU(); await delK(env, "lk:" + u.id); return json({ ok: true }); }
     case "relink": { const u = findU(); u.code = rid(10, true); u.ver = (u.ver || 0) + 1; delete u.sk; await saveUsers(); return json({ ok: true }); }
     case "deluser": {
       const u = findU();
       const mi = await getJ(env, "mi:" + u.id, {});
       for (const ym of Object.keys(mi)) await delK(env, `e:${u.id}:${ym}`);
-      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id); await delK(env, "acc:" + u.id);
+      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id); await delK(env, "acc:" + u.id); await delK(env, "lk:" + u.id);
       users.splice(users.indexOf(u), 1);
       await saveUsers();
       return json({ ok: true });
@@ -1577,19 +1581,44 @@ function safeEq(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) r |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return r === 0;
 }
-async function checkLock(env, ip) {
-  const f = await getJ(env, "fail:" + ip, null);
-  if (f && f.until > Date.now()) return `密码错太多次了，${Math.ceil((f.until - Date.now()) / 60000)} 分钟后再试`;
+/* 密码输错：管理页（"a"）和每个人的账本分开记，按网络地址分开，一个锁了不影响别的。
+   错 5 次锁一会儿：第一次 1 分钟，第二次 5 分钟，之后 15 分钟；1 小时没再输错就从头算 */
+const LOCK_MIN = [1, 5, 15];
+function minLeft(ms) { return Math.max(1, Math.ceil(ms / 60000)); }
+async function getLocks(env, scope) {
+  const L = await getJ(env, "lk:" + scope, null) || {}, now = Date.now();
+  for (const [ip, f] of Object.entries(L)) if (!(f.until > now) && now - (f.t || 0) > 3600e3) delete L[ip];
+  return L;
+}
+async function checkLock(env, scope, ip) {
+  const f = (await getLocks(env, scope))[ip];
+  if (f && f.until > Date.now()) return `密码错太多次了，${minLeft(f.until - Date.now())} 分钟后再试`;
   return null;
 }
-async function addFail(env, ip) {
-  const f = (await getJ(env, "fail:" + ip, null)) || { n: 0 };
-  f.n++;
-  if (f.n >= 5) { f.until = Date.now() + 15 * 60e3; f.n = 0; }
-  await putJ(env, "fail:" + ip, f, { expirationTtl: 3600 });
-  return f.until ? "密码错了 5 次，锁定 15 分钟" : `密码不对（还能试 ${5 - f.n} 次）`;
+async function addFail(env, scope, ip, noLock) {
+  const L = await getLocks(env, scope), now = Date.now();
+  const f = L[ip] = L[ip] || { n: 0, lv: 0 };
+  f.n++; f.t = now;
+  let msg = noLock ? "密码不对" : `密码不对（还能试 ${5 - f.n} 次）`;
+  if (f.n >= 5) {
+    if (noLock) { f.n = 0; msg = "密码不对"; }
+    else { const m = LOCK_MIN[Math.min(f.lv, LOCK_MIN.length - 1)]; f.until = now + m * 60e3; f.lv++; f.n = 0; msg = `密码错了 5 次，先等 ${m} 分钟再试`; }
+  }
+  await putJ(env, "lk:" + scope, L, { expirationTtl: 86400 });
+  return msg;
 }
-async function clearFail(env, ip) { if (await env.DB.get("fail:" + ip)) await delK(env, "fail:" + ip); }
+async function clearFail(env, scope, ip) {
+  const L = await getJ(env, "lk:" + scope, null);
+  if (!L || !L[ip]) return;
+  delete L[ip];
+  if (Object.keys(L).length) await putJ(env, "lk:" + scope, L, { expirationTtl: 86400 }); else await delK(env, "lk:" + scope);
+}
+// 管理页用：这个人的账本现在锁着没有（最晚解锁的那个）
+async function lockOf(env, uid) {
+  const L = await getLocks(env, uid), now = Date.now();
+  const until = Math.max(0, ...Object.values(L).map(f => f.until || 0));
+  return until > now ? { until, min: minLeft(until - now) } : null;
+}
 function getCookie(req, name) {
   const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
   return m ? m[1] : "";

@@ -370,3 +370,5 @@ html[data-theme="d"] .btn.acc{background:#F5C518;color:#1F1F1F}
 .acct{font-weight:600}.accd{color:var(--ink)}.accw{color:var(--faint);font-size:13px;word-break:break-all}
 .acci .link{font-size:14px;padding:4px 0 0}
 .acctag{font-size:12px;font-weight:500;color:var(--bad);background:rgba(214,69,61,.1);padding:2px 8px;border-radius:10px}
+
+.lockrow{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;padding:8px 12px;border-radius:12px;background:#FDECEC;color:#B3261E;font-size:13px}.lockrow .link{color:#B3261E;font-weight:600;flex:none}

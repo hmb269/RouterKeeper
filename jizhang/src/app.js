@@ -1764,6 +1764,7 @@ function renderAdmin() {
       <div class="row"><b>${esc(u.name)}</b><span class="s13">记了 ${u.count} 笔</span></div>
       <div class="s12">月报推送：${esc(pushName(u.push))}${u.push && !u.report ? "（已关）" : ""}</div>
       ${accRow(u.last)}
+      ${u.lock ? `<div class="lockrow"><span>🔒 密码输错太多次，锁着（还剩 ${u.lock.min} 分钟）</span><button class="link" data-a="unlock">解锁</button></div>` : ""}
       <div class="acts"><button data-a="link">复制链接</button><button data-a="push">月报推送</button><button data-a="pass">改密码</button><button data-a="more">更多</button></div>
     </div>`).join("") || '<div class="empty">还没有人，点下面加一个</div>'}</div>
     <button class="btn acc" id="addu">＋ 加一个人</button>
@@ -1799,7 +1800,7 @@ function renderAdmin() {
   });
   app.querySelectorAll(".uitem[data-id]").forEach(el => {
     const u = a.users.find(x => x.id === el.dataset.id);
-    el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ link: () => copy(linkOf(u), "链接"), push: () => pushSheet(u), pass: () => passSheet(u), more: () => moreSheet(u), acc: () => accSheet(u) })[b.dataset.a]());
+    el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ link: () => copy(linkOf(u), "链接"), push: () => pushSheet(u), pass: () => passSheet(u), more: () => moreSheet(u), acc: () => accSheet(u), unlock: () => act("unlock", { id: u.id }, `已解锁，${u.name} 现在可以重新输密码了`) })[b.dataset.a]());
   });
   $("#alset").onclick = alertSheet;
   const alt = $("#altest"); if (alt) alt.onclick = () => act("alerttest", {}, "发出去了，看看收到没有");
@@ -1821,7 +1822,7 @@ function renderAdmin() {
   app.querySelectorAll("[data-app]").forEach(b => b.onclick = () => appSheet(a.apps.find(x => x.id === b.dataset.app)));
 }
 function passSheet(u) {
-  sheet(`${esc(u.name)} 的密码`, `<input class="field" id="np" type="text" placeholder="新密码，至少 4 位" autocomplete="off"><div class="help" style="margin-top:6px">他忘了密码时用。改了以后他所有手机都要用新密码重新登录。</div><button class="btn pri" id="ok">保存</button>`, (m, close) => {
+  sheet(`${esc(u.name)} 的密码`, `<input class="field" id="np" type="text" placeholder="新密码，至少 4 位" autocomplete="off"><div class="help" style="margin-top:6px">他忘了密码时用。改了以后他所有手机都要用新密码重新登录；输错被锁着的也会一起解锁。</div><button class="btn pri" id="ok">保存</button>`, (m, close) => {
     m.querySelector("#ok").onclick = () => act("pass", { id: u.id, pass: m.querySelector("#np").value }, "密码已改，告诉他新密码", close);
   });
 }
