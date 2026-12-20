@@ -194,10 +194,16 @@ final class TxStore: ObservableObject {
     @discardableResult
     func setMany(_ api: RouterAPI, _ ids: [String], on: Bool) async throws -> Int {
         let todo = items.filter { ids.contains($0.id) && $0.off == on }.map(\.id)
+        if todo.isEmpty { return 0 }
         for id in todo { if let i = items.firstIndex(where: { $0.id == id }) { items[i].off = !on } }
         var fail: Error?
-        for id in todo {
-            do { _ = try await TxNet.call(api, base + "/toggle", ["id": id, "on": on]) } catch { fail = error; break }
+        do {
+            // 7.7 起一次改完；老版本没有这个接口就一条一条改
+            _ = try await TxNet.call(api, base + "/onmany", ["ids": todo, "on": on])
+        } catch {
+            for id in todo {
+                do { _ = try await TxNet.call(api, base + "/toggle", ["id": id, "on": on]) } catch { fail = error; break }
+            }
         }
         await load(api)
         if let fail { throw fail }
@@ -316,9 +322,6 @@ struct RemindNativeView: View {
                 }
             }
         } message: { Text("删了找不回来") }
-        .safeAreaInset(edge: .bottom) {
-            if selecting { batchBar }
-        }
         .animation(.snappy, value: selecting)
         .toast($toast)
     }
@@ -355,9 +358,7 @@ struct RemindNativeView: View {
             batchButton("关闭", "bell.slash.fill", .secondary, n) { await runSet(on: false) }
             batchButton("删除", "trash.fill", Theme.down, n) { askBatchDelete = true }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     private func batchButton(_ title: String, _ icon: String, _ color: Color, _ n: Int, _ run: @escaping () async -> Void) -> some View {
@@ -434,6 +435,7 @@ struct RemindNativeView: View {
                 .glassCard(22)
             } else {
                 selectHeader
+                if selecting { batchBar }
                 ForEach(shown) { it in
                     Group {
                         if selecting {
