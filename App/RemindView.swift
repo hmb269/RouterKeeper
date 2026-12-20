@@ -317,7 +317,7 @@ struct TixingWebView: UIViewRepresentable {
         (function () {
           const de = document.documentElement;
           // rk：给 App 的标签栏让位；rkd：管理页换成 App 的深色风格；rku：提醒页保持网页原样（和线上一模一样）
-          de.classList.add("rk", /^\/u\//.test(location.pathname) ? "rku" : "rkd");
+          de.classList.add("rk", location.pathname.startsWith("/u/") ? "rku" : "rkd");
           const st = document.createElement("style");
           st.id = "rk-skin";
           st.textContent = \(lit)[0];
