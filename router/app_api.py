@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "12.9"
+VERSION = "13.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -9304,6 +9304,10 @@ def _mi_set_state(ok, err="", source=""):
         c = _mi_cfg()
         was = c.get("state")
         c.update(state="ok" if ok else "bad", at=f"{datetime.now():%Y-%m-%d %H:%M}", err=str(err)[:200], source=source)
+        if ok:
+            c["ok_at"] = f"{datetime.now():%Y-%m-%d %H:%M}"
+        elif was != "bad":
+            c["bad_since"] = f"{datetime.now():%Y-%m-%d %H:%M}"
         tell_bad = (not ok) and (was != "bad" or time.time() - float(c.get("told_at") or 0) > 12 * 3600)
         tell_ok = ok and was == "bad"
         if tell_bad:
@@ -9404,6 +9408,86 @@ def _mi_verify(t):
         _mi_set_state(False, f"{t[:150]}（重查出错:{e}）", "日志")
 
 
+# ---- passToken 历史：每次换 passToken（小米轮换、App 更新、路由器自己登录）都记下来，最多 6 个 ----
+# 现在这个登不上时，先拿历史里的挨个试一次（10 分钟最多试一轮，免得触发风控），有能用的就换回去。
+# 诊断里也列出来：哪个是什么时候、因为什么换上的，现在还能不能登，方便查到底是谁把它弄失效的。
+MI_HIST_MAX = 6
+_mi_hist_tried = {"t": 0.0}
+
+
+def _mi_fp(t):
+    """passToken 的指纹（不显示本身）"""
+    import hashlib
+    t = str(t or "")
+    return ("#" + hashlib.sha1(t.encode()).hexdigest()[:6]) if t else "无"
+
+
+def _mi_hist_path():
+    return _mi_token_path() + ".hist"
+
+
+def _mi_hist():
+    h = _read_json(_mi_hist_path(), [])
+    return h if isinstance(h, list) else []
+
+
+def _mi_hist_add(tok, src):
+    try:
+        if not isinstance(tok, dict) or not tok.get("passToken"):
+            return
+        pt = str(tok["passToken"])
+        h = _mi_hist()
+        if h and h[-1].get("passToken") == pt:
+            return
+        prev = h[-1].get("passToken") if h else ""
+        h = [x for x in h if x.get("passToken") != pt]
+        h.append({"passToken": pt, "deviceId": str(tok.get("deviceId") or ""), "userId": str(tok.get("userId") or ""),
+                  "at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "src": src})
+        _write_json(_mi_hist_path(), h[-MI_HIST_MAX:])
+        if prev:
+            log(f"[小米账号] passToken 换了 {_mi_fp(prev)} → {_mi_fp(pt)}（{src}）")
+    except Exception:
+        pass
+
+
+async def _mi_try_hist(acc, sid, bad):
+    """现在的 passToken 登不上：拿历史里别的挨个试，能登就写回凭据文件和备份，回 True"""
+    if time.time() - _mi_hist_tried["t"] < 600:
+        return False
+    _mi_hist_tried["t"] = time.time()
+    path = _mi_token_path()
+    cur = (_read_json(path, {}) or {}).get("passToken")
+    tried = 0
+    for x in reversed(_mi_hist()):
+        pt = x.get("passToken")
+        if not pt or pt in (bad, cur) or not x.get("userId"):
+            continue
+        tried += 1
+        if tried > 4:
+            break
+        t = {k: x[k] for k in ("deviceId", "userId", "passToken") if x.get(k)}
+        if not t.get("deviceId"):
+            continue
+        acc.token = dict(t)
+        try:
+            r = await acc._serviceLogin(f"serviceLogin?sid={sid}&_json=true")
+        except Exception as e:
+            log(f"[小米账号] 试历史里的 passToken {_mi_fp(pt)} 出错: {e}")
+            continue
+        code = r.get("code") if isinstance(r, dict) else None
+        if code == 0:
+            t = {k: acc.token[k] for k in ("deviceId", "userId", "passToken") if acc.token.get(k)}
+            _write_json(path, dict(t))
+            b = _read_json(path + ".bak", {}) or {}
+            b.update(t)
+            _write_json(path + ".bak", b)
+            log(f"[小米账号] 现在的 passToken {_mi_fp(bad)} 登不上，历史里 {_mi_fp(pt)}（{x.get('at')} {x.get('src')}）还能用，已换回")
+            return True
+        log(f"[小米账号] 历史里的 passToken {_mi_fp(pt)}（{x.get('at')} {x.get('src')}）也登不上：code {code}")
+    acc.token = None
+    return False
+
+
 def _mi_patch_lib():
     """修 miservice 的一个坑:云端令牌(serviceToken)过期时,它会把整个登录凭据连 passToken 一起扔掉,
     改用账号密码重新登录(路由器上基本都会失败,还容易触发小米风控),失败后再把 .mi.token 文件删掉。
@@ -9453,11 +9537,18 @@ def _mi_patch_lib():
                 pass
             before = (self.token or {}).get("passToken") if isinstance(self.token, dict) else None
             ok = await orig_login(self, sid)
+            if not ok:
+                try:
+                    if await _mi_try_hist(self, sid, before):
+                        ok = await orig_login(self, sid)
+                except Exception as e:
+                    log(f"[小米账号] 试历史 passToken 出错: {e}")
             try:
                 if ok and isinstance(self.token, dict) and self.token.get("passToken"):
                     # 小米登录时可能发回新的 passToken:备份也跟着换,不然以后从备份恢复会用到作废的旧凭据
                     if self.token.get("passToken") != before:
                         log("[小米账号] 小米发回了新的 passToken,已同步到备份")
+                        _mi_hist_add(self.token, f"登录 {sid} 时小米发回")
                     bakp = _mi_token_path() + ".bak"
                     b = _read_json(bakp, {}) or {}
                     if b.get("passToken") != self.token.get("passToken"):
@@ -9505,6 +9596,11 @@ def _mi_patch_lib():
                     newtok = after_jar
                 ok = isinstance(resp, dict) and resp.get("code") == 0
                 tok = self.token if isinstance(self.token, dict) else None
+                if ok and tok is not None:
+                    # 回应 JSON 里的和 Cookie 里的都记进历史：万一存错了，下次登不上还能从历史里找回能用的
+                    jt = str(resp.get("passToken") or "")
+                    if jt and jt != newtok:
+                        _mi_hist_add(dict(tok, passToken=jt), "小米回应里的")
                 if ok and newtok and tok is not None and newtok != tok.get("passToken"):
                     tok["passToken"] = newtok
                     path = _mi_token_path()
@@ -9514,6 +9610,7 @@ def _mi_patch_lib():
                             d.update({k: tok[k] for k in ("deviceId", "userId", "passToken") if tok.get(k)})
                             _write_json(fp, d)
                     log("[小米账号] 小米轮换了 passToken,已存下新的(凭据文件和备份)")
+                    _mi_hist_add(tok, "小米轮换（Cookie）")
             except Exception as e:
                 log(f"[小米账号] 存新 passToken 出错: {e}")
             return resp
@@ -9530,6 +9627,10 @@ def _mi_patch_lib():
 
         TS.save_token = save_token
         TS._rk_patched = True
+    try:
+        _mi_hist_add(_read_json(_mi_token_path(), {}) or _read_json(_mi_token_path() + ".bak", {}), "启动时已有的")
+    except Exception:
+        pass
     log("[小米账号] 已打补丁:令牌过期时用 passToken 自动续,不再丢掉登录凭据")
 
 
@@ -9826,7 +9927,7 @@ def _mi_pw_result(resp, ck):
     uid = str(st["cookies"].get("userId") or resp.get("userId") or "")
     if code == 0 and tok and uid and (resp.get("location") or resp.get("ssecurity")):
         st.clear()
-        r = mi_update({"user_id": uid, "pass_token": tok, "device_id": _mi_app_did()})
+        r = mi_update({"user_id": uid, "pass_token": tok, "device_id": _mi_app_did(), "_src": "pw"})
         log("[小米账号] 路由器自己登录成功,已换上它自己的 passToken")
         return dict(r, done=True, msg="路由器自己登录成功 ✅")
     nurl = resp.get("notificationUrl")
@@ -9959,9 +10060,23 @@ def mi_diag(data):
                     b2.update({k: c2[k] for k in ("deviceId", "userId", "passToken") if c2.get(k)})
                     _write_json(path + ".bak", b2)
                     tok["passToken"] = r["passToken"]
+                    _mi_hist_add(c2, "诊断时小米发回")
                     out.append("  已把新的 passToken 存进凭据文件和备份")
                 except Exception as e:
                     out.append(f"  存新 passToken 失败:{e}")
+    mc = _mi_cfg()
+    out.append(f"上次登录正常:{mc.get('ok_at') or '没记录'} · 这次失效从:{mc.get('bad_since') or '没记录'} · 现在状态:{mc.get('state') or '?'}")
+    hist = _mi_hist()
+    out.append(f"passToken 历史(新的在上,共 {len(hist)} 个;现在用的 {_mi_fp(cur.get('passToken'))}):")
+    for i, x in enumerate(reversed(hist)):
+        line = f"  {_mi_fp(x.get('passToken'))} · {x.get('at')} · {x.get('src')} · deviceId {mask(x.get('deviceId'))}"
+        if i < 4 and x.get("passToken") and x.get("passToken") != cur.get("passToken"):
+            b = try_login(x, "micoapi")
+            r = b.get("r") if isinstance(b.get("r"), dict) else {}
+            line += f" · 现在登小爱 code {r.get('code')}" if "r" in b else f" · 试登出错 {b.get('e') or '超时'}"
+        out.append(line)
+    if not hist:
+        out.append("  (还没有记录,从这版起换 passToken 都会记下来)")
     lines = _read(_g.get("LOG_FILE", "/root/task_trigger.log")).splitlines()
     acct = [l for l in lines if re.search(r"小米账号|Login fail|passToken|70016", l) and "[speak] 来源" not in l][:30]
     kit = [l for l in lines if "[厨房]" in l or "来消息时查" in l][:6]
@@ -10036,6 +10151,8 @@ def mi_update(data):
                                       "passToken": cur.get("passToken") or tok})
                     names = [d.get("name") or d.get("alias") or "音箱" for d in devs]
                     log(f"[小米账号] App 里更新了 passToken,登录成功,音箱 {names}")
+                    _mi_hist_add(_read_json(path, {}) or {"deviceId": did, "userId": uid, "passToken": tok},
+                                 "路由器自己登录" if data.get("_src") == "pw" else "App 里填的")
                     break
             except Exception as e:
                 last = str(e)
