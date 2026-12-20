@@ -1171,7 +1171,7 @@ struct TxEditor: View {
                 }
                 .pickerStyle(.segmented)
                 if canDel {
-                    Button { withAnimation { plan.mon?.remove(at: i) } } label: {
+                    Button { withAnimation { if var m = plan.mon, i < m.count { m.remove(at: i); plan.mon = m } } } label: {
                         Image(systemName: "minus.circle.fill").foregroundStyle(Theme.down)
                     }
                     .buttonStyle(.borderless)
