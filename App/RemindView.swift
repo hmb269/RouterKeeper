@@ -34,6 +34,13 @@ enum BundledTixing {
     }
 }
 
+/// 提醒页现在是不是浅色（打开的是自己的提醒页 /u/…，和线上网页一模一样）：
+/// 整个 App 的状态栏、底部标签栏跟着变成浅色样式
+final class RemindLook: ObservableObject {
+    static let shared = RemindLook()
+    @Published var light = false
+}
+
 final class RemindWebState: ObservableObject {
     @Published var canGoBack = false
     @Published var loading = false
@@ -46,6 +53,8 @@ final class RemindWebState: ObservableObject {
     func reload() { web?.reload() }
     func open(_ p: String) { web?.load(URLRequest(url: URL(string: "rkt://app" + p)!)) }
     var onAdmin: Bool { path.hasPrefix("/admin") }
+    /// 自己的提醒页（或别人的）：网页原样铺满，不要 App 的标题栏
+    var onUserPage: Bool { path.hasPrefix("/u/") }
 }
 
 struct RemindView: View {
@@ -72,8 +81,13 @@ struct RemindView: View {
         return st.running ? "路由器上运行中 · \(st.version)" : "路由器上没在运行"
     }
 
+    /// 打开的是自己的提醒页：网页铺满整屏，和线上一模一样；网页右上角 ⚙︎ 进管理页。
+    /// （从管理页点进别人的页面时还留着标题栏，好返回）
+    private var immersive: Bool { ready && (web.path.isEmpty || (web.homePath != nil && web.path == web.homePath)) }
+
     var body: some View {
         VStack(spacing: 0) {
+            if !immersive {
             PageHeader(title: "提醒", subtitle: subtitle) {
                 HStack(spacing: 10) {
                     if ready && web.canGoBack {
@@ -92,11 +106,13 @@ struct RemindView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
+            }
 
             if ready {
                 if bundledNewer { updateBanner.padding(.horizontal, 16).padding(.bottom, 6) }
                 TixingWebView(api: api, state: web)
                     .id(st?.version ?? "")
+                    .ignoresSafeArea(.container, edges: immersive && !bundledNewer ? .top : [])
             } else {
                 ScrollView { setup.padding(.horizontal, 16).padding(.bottom, 110) }
             }
@@ -111,6 +127,10 @@ struct RemindView: View {
             Text("在 App 里不用密码。用浏览器打开 \(browserURL) 时要输这个：\(st?.adminPassword ?? "")")
         }
         .toast($toast)
+        .onAppear { RemindLook.shared.light = immersive && web.onUserPage }
+        .onChange(of: web.path) { _, _ in RemindLook.shared.light = immersive && web.onUserPage }
+        .onChange(of: ready) { _, _ in RemindLook.shared.light = immersive && web.onUserPage }
+        .onChange(of: web.homePath) { _, _ in RemindLook.shared.light = immersive && web.onUserPage }
     }
 
     private var browserURL: String {
@@ -263,6 +283,8 @@ struct TixingWebView: UIViewRepresentable {
         w.isOpaque = false
         w.backgroundColor = .clear
         w.scrollView.backgroundColor = .clear
+        // 网页自己按刘海、底部横条留空（viewport-fit=cover + env(safe-area-inset-*)），系统不要再额外加
+        w.scrollView.contentInsetAdjustmentBehavior = .never
         w.navigationDelegate = context.coordinator
         w.uiDelegate = context.coordinator
         state.web = w
@@ -294,7 +316,8 @@ struct TixingWebView: UIViewRepresentable {
         return """
         (function () {
           const de = document.documentElement;
-          de.classList.add("rk");
+          // rk：给 App 的标签栏让位；rkd：管理页换成 App 的深色风格；rku：提醒页保持网页原样（和线上一模一样）
+          de.classList.add("rk", /^\/u\//.test(location.pathname) ? "rku" : "rkd");
           const st = document.createElement("style");
           st.id = "rk-skin";
           st.textContent = \(lit)[0];
@@ -306,51 +329,57 @@ struct TixingWebView: UIViewRepresentable {
     }
 
     static let skinCSS = #"""
-    html.rk{color-scheme:dark;--rkb:__RKB__;--bg:#1B1730;--card:rgba(255,255,255,.07);--ink:#F2F2F7;--sub:rgba(235,235,245,.62);--faint:rgba(235,235,245,.38);--line:rgba(255,255,255,.10);--acc:__ACC__;--acc2:color-mix(in srgb,__ACC__ 20%,transparent);--chip:rgba(255,255,255,.09);--ok:#4CD98A;--bad:#FF6B6B;--ai:__ACCINK__}
-    html.rk,html.rk body{background:transparent!important;color:var(--ink)}
-    html.rk body::before,html.rk body::after{display:none!important}
-    html.rk #app{padding-top:4px!important;padding-bottom:calc(var(--rkb) + 110px)!important}
-    html.rk.admin #app{padding-bottom:calc(var(--rkb) + 24px)!important}
-    html.rk.admin #app>h1{display:none}
-    html.rk.admin #app>.kicker{margin:2px 4px 12px}
-    html.rk .card,html.rk .stat,html.rk .rem,html.rk .adm,html.rk .ucard,html.rk .aircard,html.rk .nextcard,html.rk .aibox,html.rk .nextpill,html.rk .stat:nth-child(n){background:rgba(255,255,255,.07)!important;border:1px solid rgba(255,255,255,.10)!important;box-shadow:none!important}
-    html.rk .stat:nth-child(1) .v{color:#8FB0FF}html.rk .stat:nth-child(2) .v{color:#FFB07A}html.rk .stat .v.g{color:var(--ok)}
-    html.rk .uhd span{color:var(--sub)!important}
-    html.rk .lk,html.rk .ucard .lk{background:rgba(0,0,0,.22)!important}
-    html.rk .lk button,html.rk .ucard .lk button{background:rgba(255,255,255,.12)!important;color:var(--ink)}
-    html.rk .acts button,html.rk .ucard .acts button{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.10)!important;color:var(--ink)}
-    html.rk .chl,html.rk .ucard .chl{border-top:1px solid var(--line)!important}
-    html.rk .field{background:rgba(255,255,255,.08)!important;border-color:rgba(255,255,255,.12)!important;color:var(--ink)}
-    html.rk .field:focus{border-color:var(--acc)!important}
-    html.rk .seg,html.rk .tabs{background:rgba(255,255,255,.07)!important;border-color:rgba(255,255,255,.10)!important}
-    html.rk .seg button.on,html.rk .tabs button.on{background:rgba(255,255,255,.16)!important;color:var(--ink)!important;box-shadow:none!important}
-    html.rk .chips button.on,html.rk .mdays button.on,html.rk .cal .d button.on,html.rk .pill,html.rk .hero,html.rk .ck.on{color:var(--ai)!important}
-    html.rk .cal .d button.on small{color:var(--ai)!important}
-    html.rk .fab,html.rk .btn.pri,html.rk .dock #aigo.plus{background:var(--acc)!important;color:var(--ai)!important;box-shadow:none!important}
-    html.rk .btn.out{background:transparent!important}
-    html.rk .fab,html.rk .selbar,html.rk .dock{bottom:calc(var(--rkb) + 10px)!important}
-    html.rk .dock{background:rgba(38,32,62,.82)!important;border:1px solid rgba(255,255,255,.12)!important;box-shadow:0 10px 28px rgba(0,0,0,.35)!important}
-    html.rk .dock textarea{color:var(--ink)}
-    html.rk .selbar button{background:rgba(60,52,90,.92);color:var(--ink)}
-    html.rk .mask{padding-bottom:calc(var(--rkb) - 6px);background:rgba(0,0,0,.5)!important}
-    html.rk .sheet{background:rgba(30,26,50,.97)!important;width:calc(100% - 16px)!important;border-radius:24px!important;border:1px solid rgba(255,255,255,.10);padding-bottom:18px!important;max-height:calc(100vh - var(--rkb) - 30px)!important}
-    html.rk .tip{background:rgba(255,196,60,.14)!important;color:#FFD27A!important}
-    html.rk .tip button{color:#FFD27A!important}
-    html.rk [style*="#FFF3E0"]{background:rgba(255,160,60,.14)!important;color:#FFC27A!important}
-    html.rk .prev,html.rk .simtog,html.rk .ckbox,html.rk .accrow,html.rk .scsteps,html.rk .pldays>div{background:rgba(255,255,255,.07)!important}
-    html.rk .ckbox.ok{background:rgba(76,217,138,.14)!important}html.rk .ckbox.bad{background:rgba(255,107,107,.14)!important}
-    html.rk .prev .v.pl,html.rk .syrow,html.rk .acci,html.rk .usetb tr+tr{border-color:var(--line)!important}
-    html.rk .pldays>div span,html.rk .usetb td span,html.rk .ckl.ckg,html.rk .accw,html.rk .plrow .pln{color:var(--sub)!important}
-    html.rk .accd{color:var(--ink)}
-    html.rk .ck{border-color:rgba(255,255,255,.3)}
-    html.rk .rem.nx{box-shadow:0 0 0 2px var(--acc)!important}
-    html.rk .plrow .x{background:rgba(255,255,255,.1);color:var(--ink)}
-    html.rk #toast{background:rgba(44,38,70,.96)!important;color:#fff!important}
-    html.rk #toast.bad{background:#D9443C!important}
-    html.rk #ptr{background:rgba(44,38,70,.92);color:var(--ink)}
-    html.rk .sytag{color:var(--acc);background:var(--acc2)}
-    html.rk .admlink{display:none!important}
-    html.rk .acclink,html.rk .note,html.rk .link,html.rk a{color:var(--acc)}
+    html.rk{--rkb:__RKB__}
+    html.rku #app{padding-bottom:calc(var(--rkb) + 110px)!important}
+    html.rku .fab,html.rku .selbar,html.rku .dock{bottom:calc(var(--rkb) + 10px)!important}
+    html.rku body::after{height:calc(var(--rkb) + 96px)!important}
+    html.rku .mask{padding-bottom:calc(var(--rkb) - 6px)}
+    html.rku .sheet{width:calc(100% - 16px)!important;border-radius:24px!important;padding-bottom:18px!important;max-height:calc(100vh - var(--rkb) - 30px)!important}
+    html.rkd{color-scheme:dark;--rkb:__RKB__;--bg:#1B1730;--card:rgba(255,255,255,.07);--ink:#F2F2F7;--sub:rgba(235,235,245,.62);--faint:rgba(235,235,245,.38);--line:rgba(255,255,255,.10);--acc:__ACC__;--acc2:color-mix(in srgb,__ACC__ 20%,transparent);--chip:rgba(255,255,255,.09);--ok:#4CD98A;--bad:#FF6B6B;--ai:__ACCINK__}
+    html.rkd,html.rkd body{background:transparent!important;color:var(--ink)}
+    html.rkd body::before,html.rkd body::after{display:none!important}
+    html.rkd #app{padding-top:4px!important;padding-bottom:calc(var(--rkb) + 110px)!important}
+    html.rkd.admin #app{padding-bottom:calc(var(--rkb) + 24px)!important}
+    html.rkd.admin #app>h1{display:none}
+    html.rkd.admin #app>.kicker{margin:2px 4px 12px}
+    html.rkd .card,html.rkd .stat,html.rkd .rem,html.rkd .adm,html.rkd .ucard,html.rkd .aircard,html.rkd .nextcard,html.rkd .aibox,html.rkd .nextpill,html.rkd .stat:nth-child(n){background:rgba(255,255,255,.07)!important;border:1px solid rgba(255,255,255,.10)!important;box-shadow:none!important}
+    html.rkd .stat:nth-child(1) .v{color:#8FB0FF}html.rkd .stat:nth-child(2) .v{color:#FFB07A}html.rkd .stat .v.g{color:var(--ok)}
+    html.rkd .uhd span{color:var(--sub)!important}
+    html.rkd .lk,html.rkd .ucard .lk{background:rgba(0,0,0,.22)!important}
+    html.rkd .lk button,html.rkd .ucard .lk button{background:rgba(255,255,255,.12)!important;color:var(--ink)}
+    html.rkd .acts button,html.rkd .ucard .acts button{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.10)!important;color:var(--ink)}
+    html.rkd .chl,html.rkd .ucard .chl{border-top:1px solid var(--line)!important}
+    html.rkd .field{background:rgba(255,255,255,.08)!important;border-color:rgba(255,255,255,.12)!important;color:var(--ink)}
+    html.rkd .field:focus{border-color:var(--acc)!important}
+    html.rkd .seg,html.rkd .tabs{background:rgba(255,255,255,.07)!important;border-color:rgba(255,255,255,.10)!important}
+    html.rkd .seg button.on,html.rkd .tabs button.on{background:rgba(255,255,255,.16)!important;color:var(--ink)!important;box-shadow:none!important}
+    html.rkd .chips button.on,html.rkd .mdays button.on,html.rkd .cal .d button.on,html.rkd .pill,html.rkd .hero,html.rkd .ck.on{color:var(--ai)!important}
+    html.rkd .cal .d button.on small{color:var(--ai)!important}
+    html.rkd .fab,html.rkd .btn.pri,html.rkd .dock #aigo.plus{background:var(--acc)!important;color:var(--ai)!important;box-shadow:none!important}
+    html.rkd .btn.out{background:transparent!important}
+    html.rkd .fab,html.rkd .selbar,html.rkd .dock{bottom:calc(var(--rkb) + 10px)!important}
+    html.rkd .dock{background:rgba(38,32,62,.82)!important;border:1px solid rgba(255,255,255,.12)!important;box-shadow:0 10px 28px rgba(0,0,0,.35)!important}
+    html.rkd .dock textarea{color:var(--ink)}
+    html.rkd .selbar button{background:rgba(60,52,90,.92);color:var(--ink)}
+    html.rkd .mask{padding-bottom:calc(var(--rkb) - 6px);background:rgba(0,0,0,.5)!important}
+    html.rkd .sheet{background:rgba(30,26,50,.97)!important;width:calc(100% - 16px)!important;border-radius:24px!important;border:1px solid rgba(255,255,255,.10);padding-bottom:18px!important;max-height:calc(100vh - var(--rkb) - 30px)!important}
+    html.rkd .tip{background:rgba(255,196,60,.14)!important;color:#FFD27A!important}
+    html.rkd .tip button{color:#FFD27A!important}
+    html.rkd [style*="#FFF3E0"]{background:rgba(255,160,60,.14)!important;color:#FFC27A!important}
+    html.rkd .prev,html.rkd .simtog,html.rkd .ckbox,html.rkd .accrow,html.rkd .scsteps,html.rkd .pldays>div{background:rgba(255,255,255,.07)!important}
+    html.rkd .ckbox.ok{background:rgba(76,217,138,.14)!important}html.rkd .ckbox.bad{background:rgba(255,107,107,.14)!important}
+    html.rkd .prev .v.pl,html.rkd .syrow,html.rkd .acci,html.rkd .usetb tr+tr{border-color:var(--line)!important}
+    html.rkd .pldays>div span,html.rkd .usetb td span,html.rkd .ckl.ckg,html.rkd .accw,html.rkd .plrow .pln{color:var(--sub)!important}
+    html.rkd .accd{color:var(--ink)}
+    html.rkd .ck{border-color:rgba(255,255,255,.3)}
+    html.rkd .rem.nx{box-shadow:0 0 0 2px var(--acc)!important}
+    html.rkd .plrow .x{background:rgba(255,255,255,.1);color:var(--ink)}
+    html.rkd #toast{background:rgba(44,38,70,.96)!important;color:#fff!important}
+    html.rkd #toast.bad{background:#D9443C!important}
+    html.rkd #ptr{background:rgba(44,38,70,.92);color:var(--ink)}
+    html.rkd .sytag{color:var(--acc);background:var(--acc2)}
+    html.rkd .admlink{display:none!important}
+    html.rkd .acclink,html.rkd .note,html.rkd .link,html.rkd a{color:var(--acc)}
     """#
 
     // 网页里的 fetch 和剪贴板改走 App：请求体完整、在外面也能用、复制链接能用
@@ -432,6 +461,7 @@ struct TixingWebView: UIViewRepresentable {
                         guard let self else { return }
                         let was = self.state.path
                         self.state.path = p
+                        w.overrideUserInterfaceStyle = p.hasPrefix("/u/") ? .light : .dark
                         if p.hasPrefix("/admin") && !was.isEmpty && !was.hasPrefix("/admin") { self.refreshHome() }
                     }
                 },
