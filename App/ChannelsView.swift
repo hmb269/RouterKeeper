@@ -3,6 +3,7 @@ import SwiftUI
 /// 推送渠道：企业微信（读路由器 camera_config.py，只读）+ 多个 Webhook
 struct ChannelsView: View {
     @EnvironmentObject var api: RouterAPI
+    @Environment(\.dismiss) private var dismiss
     @State private var channels: [Channel] = []
     @State private var editing: Channel?
     @State private var toast: String?
@@ -14,11 +15,14 @@ struct ChannelsView: View {
     var body: some View {
         NavigationStack {
             PageScroll(title: "推送", subtitle: api.isConnected ? "\(wecom.count) 个企业微信应用 · \(hooks.count) 个 Webhook" : "未连接") {
-                HeaderButton(symbol: "plus") { editing = Channel() }
-                    .disabled(!api.isConnected)
+                HStack(spacing: 10) {
+                    HeaderButton(symbol: "plus") { editing = Channel() }
+                        .disabled(!api.isConnected)
+                    HeaderButton(symbol: "xmark") { dismiss() }
+                }
             } content: {
                 if api.isConnected {
-                    CardSection(title: "企业微信应用", footer: "读取路由器上 camera_config.py 里的配置") {
+                    CardSection(title: "企业微信应用", footer: "读取路由器上 camera_config.py 里的配置，这里不能改（点「测试」发一条试试）。可以在「推送管理 → 导入」里换。") {
                         if wecom.isEmpty {
                             Text("没读到企业微信应用").foregroundStyle(.secondary).padding(.vertical, 12)
                         }

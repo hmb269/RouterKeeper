@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.2"
+VERSION = "13.3"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -399,6 +399,7 @@ def _pc_load():
         d = _read_json(PUSHCTL_FILE, {})
         d.setdefault("off", [])
         d.setdefault("seen", {})
+        d.setdefault("to", {})
         _pc_cache.update(d=d, t=time.time())
     return _pc_cache["d"]
 
@@ -426,8 +427,19 @@ def _push_allowed(source, title, content):
     return ok
 
 
+def _push_route(source):
+    """推送管理页里给这个来源指定的推送对象;没指定返回 None(用它自己原来的)"""
+    if not source:
+        return None
+    to = _pc_load().get("to", {}).get(source)
+    return list(to) if to else None
+
+
 def send_to(channel_ids, title, content, source=None):
-    """发到一组渠道。返回 [{"name","ok","msg"}]。source:推送来源(推送管理页里能单独关)"""
+    """发到一组渠道。返回 [{"name","ok","msg"}]。source:推送来源(推送管理页里能单独关、改推给谁)"""
+    route = _push_route(source)
+    if route:
+        channel_ids = route
     if channel_ids and not _push_allowed(source, title, content):
         return [{"id": "off", "name": "推送管理", "ok": True, "msg": "这个推送已关闭"}]
     if channel_ids:
@@ -5786,8 +5798,15 @@ def _push_patch():
                 if n not in ("wrapped", "<lambda>") and not n.startswith("_push"):
                     src = "trig:" + n
                 fr = fr.f_back
-            if not _push_allowed(src or "trig:其它", "", text):
+            src = src or "trig:其它"
+            if not _push_allowed(src, "", text):
                 return True
+            route = _push_route(src)
+            if route:
+                # 推送管理里改了推给谁:不走原来的企业微信,发到指定的渠道
+                lines = str(text).split("\n", 1)
+                res = send_to(route, lines[0][:40], lines[1] if len(lines) > 1 else "")
+                return bool(res) and all(r.get("ok") for r in res)
             _push_record("", text)
         return f(text, *a, **k)
     wrapped._rk_wrapped = True
@@ -10745,12 +10764,13 @@ def _pc_label(key, seen):
 
 def push_list(data=None):
     d = _pc_load()
-    off, seen = set(d["off"]), d["seen"]
+    off, seen, routes = set(d["off"]), d["seen"], d.get("to", {})
     items = []
 
     def add(key, label, group, desc=""):
         sv = seen.get(key) or {}
         items.append({"key": key, "label": label, "group": group, "desc": desc, "on": key not in off,
+                      "to": routes.get(key) or [], "default_to": _pc_default_names(key),
                       "count": sv.get("n", 0), "last_at": sv.get("at"), "last": sv.get("title") or sv.get("text") or ""})
 
     for k, label, desc in _PC_FIXED:
@@ -10769,7 +10789,55 @@ def push_list(data=None):
             continue
         label, group = _pc_label(k, seen[k])
         add(k, label, group, "")
-    return {"items": items, "off": len(off)}
+    chans = [{"id": c["id"], "name": c["name"]} for c in channels_list().get("channels", [])]
+    return {"items": items, "off": len(off), "channels": chans}
+
+
+def _pc_default_names(key):
+    """这个来源原来推给谁(给页面显示)"""
+    try:
+        names = {c["id"]: c["name"] for c in channels_list().get("channels", [])}
+        ids = []
+        if key == "presence":
+            ids = _presence_notify_cfg().get("channels") or []
+        elif key == "camera":
+            ids = _camh_channels(_camh_cfg()) if "_camh_cfg" in globals() else []
+        elif key in ("air", "system"):
+            ids = _air_channels()
+        elif key == "lottery":
+            ids = _lot_channels()
+        elif key.startswith("rule:"):
+            r = next((x for x in _rules() if f"rule:{x.get('id')}" == key), None)
+            if r:
+                for st in [r] + list(r.get("then") or []):
+                    ids += st.get("channels") or []
+        elif key.startswith("trig:"):
+            return "企业微信·默认"
+        return "、".join(dict.fromkeys(names.get(i, i) for i in ids)) or ""
+    except Exception:
+        return ""
+
+
+def push_route(data):
+    """改某个推送推给谁:to = [渠道 id](空 = 恢复成它原来的)"""
+    key = str(data.get("key") or "")
+    if not key:
+        raise ApiError("缺少 key")
+    to = [str(x) for x in (data.get("to") or []) if str(x)]
+    valid = {c["id"] for c in channels_list().get("channels", [])}
+    bad = [x for x in to if x not in valid]
+    if bad:
+        raise ApiError("没有这个推送渠道：" + "、".join(bad))
+    with _pc_lock:
+        d = _pc_load()
+        if to:
+            d["to"][key] = to
+        else:
+            d["to"].pop(key, None)
+        _write_json(PUSHCTL_FILE, d)
+        _pc_cache.update(d=d, t=time.time())
+    cloud_dirty()
+    return {"key": key, "to": to}
 
 
 def push_toggle(data):
@@ -10797,7 +10865,7 @@ def push_export(data=None):
     for a in _wecom_apps().values():
         accounts.append({k: a.get(k) for k in a if isinstance(a.get(k), (str, int, float, bool))})
     doc = {"rk_push": 1, "exported": stamp(), "wecom": accounts,
-           "webhooks": _read_json(CHANNELS_FILE, {}).get("webhooks", []), "off": d["off"]}
+           "webhooks": _read_json(CHANNELS_FILE, {}).get("webhooks", []), "off": d["off"], "to": d.get("to", {})}
     return {"text": json.dumps(doc, ensure_ascii=False, indent=2),
             "summary": f"企业微信应用 {len(accounts)} 个、Webhook {len(doc['webhooks'])} 个、关掉的推送 {len(d['off'])} 个"}
 
@@ -10862,6 +10930,13 @@ def push_import(data):
             _write_json(PUSHCTL_FILE, d)
             _pc_cache.update(d=d, t=time.time())
         done.append(f"推送开关（关掉的 {len(doc['off'])} 个）")
+    if isinstance(doc.get("to"), dict):
+        with _pc_lock:
+            d = _pc_load()
+            d["to"] = {str(k): [str(x) for x in v] for k, v in doc["to"].items() if isinstance(v, list) and v}
+            _write_json(PUSHCTL_FILE, d)
+            _pc_cache.update(d=d, t=time.time())
+        done.append(f"推给谁（改过的 {len(d['to'])} 个）")
     cloud_dirty()
     log("导入推送设置:" + "、".join(done))
     return {"msg": "已导入：" + ("、".join(done) if done else "没有可导入的内容")}
@@ -11305,6 +11380,7 @@ ACTIONS = {
     "tixing.http": tixing_http,
     "push.list": push_list,
     "push.toggle": push_toggle,
+    "push.route": push_route,
     "push.export": push_export,
     "push.import": push_import,
     "lottery.sync": lottery_sync,

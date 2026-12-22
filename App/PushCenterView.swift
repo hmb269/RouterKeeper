@@ -13,10 +13,13 @@ struct PushItem: Decodable, Identifiable {
     var count: Int
     var lastAt: String?
     var last: String
+    var to: [String]
+    var defaultTo: String
     var id: String { key }
 }
 
-struct PushListResp: Decodable { var items: [PushItem]; var off: Int }
+struct PushChan: Decodable, Identifiable, Hashable { var id: String; var name: String }
+struct PushListResp: Decodable { var items: [PushItem]; var off: Int; var channels: [PushChan] }
 struct PushExportResp: Decodable { var text: String; var summary: String }
 
 struct PushExportFile: FileDocument {
@@ -37,6 +40,8 @@ struct PushCenterView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var items: [PushItem] = []
+    @State private var chans: [PushChan] = []
+    @State private var routing: PushItem?
     @State private var loading = false
     @State private var toast: String?
     @State private var showChannels = false
@@ -81,7 +86,11 @@ struct PushCenterView: View {
             }
         }
         .refreshable { await load() }
-        .sheet(isPresented: $showChannels) { ChannelsView().environmentObject(api) }
+        .sheet(isPresented: $showChannels, onDismiss: { Task { await load() } }) { ChannelsView().environmentObject(api) }
+        .sheet(item: $routing) { it in
+            PushRouteSheet(item: it, chans: chans) { to in Task { await route(it, to) } }
+                .presentationDetents([.medium, .large])
+        }
         .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .json,
                       defaultFilename: "路由管家推送设置") { r in
             if case .success = r { toast = "已导出。文件里有企业微信密钥，别发给别人" }
@@ -122,6 +131,13 @@ struct PushCenterView: View {
         }
     }
 
+    private func toText(_ it: PushItem) -> String {
+        if !it.to.isEmpty {
+            return "推给：" + it.to.map { id in chans.first { $0.id == id }?.name ?? id }.joined(separator: "、")
+        }
+        return "推给：" + (it.defaultTo.isEmpty ? "原来的设置" : it.defaultTo) + "（默认）"
+    }
+
     private func row(_ it: PushItem) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -130,6 +146,15 @@ struct PushCenterView: View {
                 if !it.desc.isEmpty {
                     Text(it.desc).font(.caption).foregroundStyle(.secondary)
                 }
+                Button { routing = it } label: {
+                    HStack(spacing: 3) {
+                        Text(toText(it)).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(it.to.isEmpty ? Color.accentColor.opacity(0.8) : Color.accentColor)
+                }
+                .buttonStyle(.plain)
                 if let at = it.lastAt {
                     Text("最近 \(String(at.prefix(16)))" + (it.last.isEmpty ? "" : " · \(it.last)") + " · 共 \(it.count) 次")
                         .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
@@ -191,7 +216,9 @@ struct PushCenterView: View {
         loading = true
         defer { loading = false }
         do {
-            items = try await api.get("push.list", as: PushListResp.self).items
+            let r = try await api.get("push.list", as: PushListResp.self)
+            items = r.items
+            chans = r.channels
         } catch {
             toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.2：打开路由管家会自动更新" : error.localizedDescription
         }
@@ -205,6 +232,16 @@ struct PushCenterView: View {
         } catch {
             if let i = items.firstIndex(where: { $0.key == it.key }) { items[i].on = !on }
             toast = error.localizedDescription
+        }
+    }
+
+    private func route(_ it: PushItem, _ to: [String]) async {
+        do {
+            _ = try await api.get("push.route", ["key": it.key, "to": to], as: EmptyResp.self)
+            if let i = items.firstIndex(where: { $0.key == it.key }) { items[i].to = to }
+            toast = to.isEmpty ? "「\(it.label)」改回原来的推送对象" : "「\(it.label)」改好了"
+        } catch {
+            toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.3：打开路由管家会自动更新" : error.localizedDescription
         }
     }
 
@@ -235,6 +272,73 @@ struct PushCenterView: View {
             await load()
         } catch {
             toast = error.localizedDescription
+        }
+    }
+}
+
+
+/// 选这个推送推给谁（可以多选）；一个都不选 = 用它原来的设置
+struct PushRouteSheet: View {
+    let item: PushItem
+    let chans: [PushChan]
+    let onSave: ([String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked: Set<String>
+
+    init(item: PushItem, chans: [PushChan], onSave: @escaping ([String]) -> Void) {
+        self.item = item
+        self.chans = chans
+        self.onSave = onSave
+        _picked = State(initialValue: Set(item.to))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        picked = []
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("用原来的设置")
+                                Text(item.defaultTo.isEmpty ? "这个功能自己设置的推送对象" : item.defaultTo)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if picked.isEmpty { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
+                Section {
+                    ForEach(chans) { c in
+                        Button {
+                            if picked.contains(c.id) { picked.remove(c.id) } else { picked.insert(c.id) }
+                        } label: {
+                            HStack {
+                                Text(c.name)
+                                Spacer()
+                                if picked.contains(c.id) { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                } header: {
+                    Text("改成推给（可以选多个）")
+                }
+            }
+            .navigationTitle(item.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(chans.map(\.id).filter { picked.contains($0) })
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 }

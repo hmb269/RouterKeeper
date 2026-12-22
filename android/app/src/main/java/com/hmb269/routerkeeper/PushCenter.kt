@@ -5,7 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +35,7 @@ import org.json.JSONObject
 
 /** 推送管理：路由器上所有会推送的来源单独开关；推送账号和开关导入导出（和苹果版同一套接口） */
 data class PushItem(val key: String, val label: String, val group: String, val desc: String, val on: Boolean,
-                    val count: Int, val lastAt: String?, val last: String) {
+                    val count: Int, val lastAt: String?, val last: String, val to: List<String> = emptyList(), val defaultTo: String = "") {
     companion object {
         fun list(o: JSONObject): List<PushItem> {
             val a = o.optJSONArray("items") ?: return emptyList()
@@ -36,10 +43,19 @@ data class PushItem(val key: String, val label: String, val group: String, val d
                 val x = a.getJSONObject(i)
                 PushItem(x.optString("key"), x.optString("label"), x.optString("group"), x.optString("desc"),
                     x.optBoolean("on", true), x.optInt("count"), if (x.isNull("last_at")) null else x.optString("last_at").ifEmpty { null },
-                    x.optString("last"))
+                    x.optString("last"),
+                    x.optJSONArray("to")?.let { t -> (0 until t.length()).map { t.optString(it) } } ?: emptyList(),
+                    x.optString("default_to"))
             }
         }
     }
+}
+
+data class PushChan(val id: String, val name: String)
+
+private fun pushChans(o: JSONObject): List<PushChan> {
+    val a = o.optJSONArray("channels") ?: return emptyList()
+    return (0 until a.length()).map { PushChan(a.getJSONObject(it).optString("id"), a.getJSONObject(it).optString("name")) }
 }
 
 private val pushGroups = listOf("系统功能", "自动化", "我的脚本", "定时任务", "其它")
@@ -60,12 +76,14 @@ fun PushCenterScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<PushItem>>(emptyList()) }
+    var chans by remember { mutableStateOf<List<PushChan>>(emptyList()) }
+    var routing by remember { mutableStateOf<PushItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() {
-        try { items = PushItem.list(Router.get("push.list")) } catch (e: Exception) {
+        try { val r = Router.get("push.list"); items = PushItem.list(r); chans = pushChans(r) } catch (e: Exception) {
             val m = e.message ?: "读不到"
             Toasts.show(if (m.contains("不认识")) "路由器端要更新到 13.2：打开路由管家会自动更新" else m)
         }
@@ -136,6 +154,10 @@ fun PushCenterScreen() {
                                 it.lastAt?.let { at -> "最近 ${at.take(16)}" + (if (it.last.isNotEmpty()) " · ${it.last}" else "") + " · 共 ${it.count} 次" })
                                 .joinToString("\n").ifEmpty { null }
                             SwitchRow(it.label, it.on, sub = sub) { v -> toggle(it, v) }
+                            val toTxt = if (it.to.isNotEmpty()) "推给：" + it.to.joinToString("、") { id -> chans.firstOrNull { c -> c.id == id }?.name ?: id }
+                                else "推给：" + it.defaultTo.ifEmpty { "原来的设置" } + "（默认）"
+                            Text("$toTxt  ›", color = RK.accent, fontSize = 12.sp,
+                                modifier = Modifier.clickable { routing = it }.padding(bottom = 10.dp))
                         }
                     }
                 }
@@ -157,6 +179,49 @@ fun PushCenterScreen() {
             }
         }
         Gap(90)
+    }
+
+    routing?.let { item ->
+        var picked by remember(item.key) { mutableStateOf(item.to.toSet()) }
+        AlertDialog(
+            onDismissRequest = { routing = null },
+            title = { Text("「${item.label}」推给谁") },
+            text = {
+                Column {
+                    Row(Modifier.fillMaxWidth().clickable { picked = emptySet() }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(picked.isEmpty(), onCheckedChange = { picked = emptySet() })
+                        Column {
+                            Text("用原来的设置")
+                            Text(item.defaultTo.ifEmpty { "这个功能自己设置的推送对象" }, color = RK.dim, fontSize = 12.sp)
+                        }
+                    }
+                    chans.forEach { c ->
+                        Row(Modifier.fillMaxWidth().clickable { picked = if (c.id in picked) picked - c.id else picked + c.id }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(c.id in picked, onCheckedChange = { v -> picked = if (v) picked + c.id else picked - c.id })
+                            Text(c.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val to = chans.map { it.id }.filter { it in picked }
+                    routing = null
+                    scope.launch {
+                        try {
+                            Router.get("push.route", jsonOf("key" to item.key, "to" to org.json.JSONArray(to)))
+                            items = items.map { x -> if (x.key == item.key) x.copy(to = to) else x }
+                            Toasts.show(if (to.isEmpty()) "「${item.label}」改回原来的推送对象" else "「${item.label}」改好了")
+                        } catch (e: Exception) {
+                            val m = e.message ?: "改不了"
+                            Toasts.show(if (m.contains("不认识")) "路由器端要更新到 13.3：打开路由管家会自动更新" else m)
+                        }
+                    }
+                }) { Text("保存", color = RK.accent) }
+            },
+            dismissButton = { TextButton(onClick = { routing = null }) { Text("取消") } },
+        )
     }
 
     pendingImport?.let { text ->
