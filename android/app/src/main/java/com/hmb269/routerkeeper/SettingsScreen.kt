@@ -69,6 +69,10 @@ fun SettingsScreen() {
         }
 
         val nav = LocalNav.current
+        Section(footer = "路由器上所有会推送的东西（在家检测、空气、摄像头、自动化、脚本、定时任务……）一个个开关；推送账号的导入导出也在里面。") {
+            NavRow("推送管理", "每个推送单独开关 · 账号导入导出") { nav.push(Page.PushCenter) }
+        }
+
         Section("备份与安全") {
             NavRow("备份", "导出 / 恢复全部设置") { nav.push(Page.Backup) }
             RowDivider()

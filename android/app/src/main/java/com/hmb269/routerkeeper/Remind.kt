@@ -412,6 +412,7 @@ fun RemindScreen() {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("推送管理（开关 · 导入导出）") }, onClick = { menu = false; nav.push(Page.PushCenter) })
                     DropdownMenuItem(text = { Text("推送渠道（企业微信 / Webhook）") }, onClick = { menu = false; nav.push(Page.Channels) })
                     if (ready) {
                         DropdownMenuItem(text = { Text("刷新") }, onClick = { menu = false; scope.launch { Tx.load(); Tx.loadAir(true) } })
