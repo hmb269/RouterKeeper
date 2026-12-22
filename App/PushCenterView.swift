@@ -62,7 +62,7 @@ struct PushCenterView: View {
 
     private var page: some View {
         PageScroll(title: "推送管理", subtitle: subtitle) {
-            if asSheet { HeaderButton(symbol: "xmark") { dismiss() } }
+            HeaderButton(symbol: asSheet ? "xmark" : "chevron.backward") { dismiss() }
         } content: {
             if api.isConnected {
                 if items.isEmpty && loading {
