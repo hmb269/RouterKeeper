@@ -62,6 +62,23 @@ struct SettingsView: View {
 
                 WebConsoleCard()
 
+                CardSection(footer: "路由器上所有会推送的东西（在家检测、空气、摄像头、自动化、脚本、定时任务……）一个个开关；推送账号的导入导出也在里面。") {
+                    NavigationLink {
+                        PushCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            GradientIcon(symbol: "bell.badge.fill", colors: (Color(red: 0.35, green: 0.75, blue: 1.0), Color(red: 0.45, green: 0.40, blue: 1.0)), size: 34)
+                            Text("推送管理").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!api.isConnected)
+                }
+
                 SafetyCard { restored in
                     draft = restored
                     saveAndConnect()

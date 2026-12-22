@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.1"
+VERSION = "13.2"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -388,8 +388,48 @@ def _send_one_webhook(w, title, content):
         return False, str(e)[:200]
 
 
-def send_to(channel_ids, title, content):
-    """发到一组渠道。返回 [{"name","ok","msg"}]。"""
+# ---------- 推送开关(推送管理页):每个推送来源可以单独关 ----------
+PUSHCTL_FILE = os.path.join(BASE_DIR, "pushctl.json")
+_pc_cache = {"t": 0.0, "d": None}
+_pc_lock = threading.Lock()
+
+
+def _pc_load():
+    if _pc_cache["d"] is None or time.time() - _pc_cache["t"] > 5:
+        d = _read_json(PUSHCTL_FILE, {})
+        d.setdefault("off", [])
+        d.setdefault("seen", {})
+        _pc_cache.update(d=d, t=time.time())
+    return _pc_cache["d"]
+
+
+def _push_allowed(source, title, content):
+    """记下这个来源最近推了什么;关掉的返回 False"""
+    if not source:
+        return True
+    with _pc_lock:
+        d = _pc_load()
+        seen = d["seen"].setdefault(source, {"n": 0})
+        first = seen["n"] == 0
+        seen.update(n=seen["n"] + 1, at=stamp(), title=str(title or "")[:40],
+                    text=str(content or "").strip().splitlines()[0][:60] if str(content or "").strip() else "")
+        # 新来源马上存;老的最多 10 分钟存一次(少写闪存)
+        if first or time.time() - float(d.get("_saved", 0)) > 600:
+            d["_saved"] = time.time()
+            try:
+                _write_json(PUSHCTL_FILE, d)
+            except Exception:
+                pass
+        ok = source not in d["off"]
+    if not ok:
+        log(f"推送已关闭,没发:[{source}] {str(title)[:30]}")
+    return ok
+
+
+def send_to(channel_ids, title, content, source=None):
+    """发到一组渠道。返回 [{"name","ok","msg"}]。source:推送来源(推送管理页里能单独关)"""
+    if channel_ids and not _push_allowed(source, title, content):
+        return [{"id": "off", "name": "推送管理", "ok": True, "msg": "这个推送已关闭"}]
     if channel_ids:
         _push_record(title, content)
         _push_local.busy = True          # 里面再走 wecom_push 时不重复记
@@ -635,7 +675,8 @@ def _do_step(step, rule, now, how):
     """执行一个动作,返回 (ok, msg)。"""
     act = step.get("action")
     if act == "message":
-        res = send_to(step["channels"], _render_vars(step.get("title", ""), now), _render_vars(step["content"], now))
+        res = send_to(step["channels"], _render_vars(step.get("title", ""), now), _render_vars(step["content"], now),
+                      source=f"rule:{rule.get('id')}")
         bad = [r for r in res if not r["ok"]]
         if how == "定时" and step is rule:
             done = [r["id"] for r in res if r["ok"]]
@@ -706,7 +747,7 @@ def _run_task_and_wait(rule, how="定时", now=None):
         cloud_ack(_slot_id(rule, now), f"{now:%Y-%m-%d}", ["__run__"])
     if not res.get("ok"):
         if rule.get("notify_result") and rule.get("channels"):
-            send_to(rule["channels"], f"⚠️ {desc} 没有执行", res.get("msg", ""))
+            send_to(rule["channels"], f"⚠️ {desc} 没有执行", res.get("msg", ""), source=f"rule:{rule.get('id')}")
         return False, res.get("msg", "")
 
     # trigger 是后台跑的,这里等它跑完再报结果(最多 2 小时)
@@ -723,7 +764,7 @@ def _run_task_and_wait(rule, how="定时", now=None):
     ok = rc == 0
     msg = f"耗时 {mins:.1f} 分钟" if ok else f"退出码 {rc},耗时 {mins:.1f} 分钟"
     if rule.get("notify_result") and rule.get("channels"):
-        send_to(rule["channels"], f"{'✅' if ok else '❌'} {desc} {'完成' if ok else '失败'}", msg)
+        send_to(rule["channels"], f"{'✅' if ok else '❌'} {desc} {'完成' if ok else '失败'}", msg, source=f"rule:{rule.get('id')}")
     return ok, msg
 
 
@@ -1900,7 +1941,7 @@ def _presence_announce(text, kind):
         log(f"[在家] 免打扰时段,不推送:{text}")
         return
     if n.get("channels"):
-        threading.Thread(target=send_to, args=(n["channels"], "在家检测", text), daemon=True).start()
+        threading.Thread(target=send_to, args=(n["channels"], "在家检测", text), kwargs={"source": "presence"}, daemon=True).start()
 
 
 def _presence_watch_loop():
@@ -2778,7 +2819,7 @@ LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", 
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart",
-            "mi.pw_start", "mi.pw_finish", "tixing.install"}
+            "mi.pw_start", "mi.pw_finish", "tixing.install", "push.export", "push.import"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -2937,7 +2978,7 @@ def push(title, content="", to=None):
     keys = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")
     saved = {k: os.environ.pop(k) for k in keys if k in os.environ}
     try:
-        res = _api.send_to(ids, str(title), str(content))
+        res = _api.send_to(ids, str(title), str(content), source=f"script:{_SID}")
     finally:
         os.environ.update(saved)
     for r in res:
@@ -3890,7 +3931,7 @@ def _mem_guard():
                     pass
                 log("[内存] 超过上限,自动重启路由管家服务:\n" + txt)
                 try:
-                    send_to(_air_channels(), "⚠️ 路由管家内存太高,已自动重启",
+                    send_to(_air_channels(), "⚠️ 路由管家内存太高,已自动重启", source="system", content=
                             f"\n内存涨到 {mb} MB(上限 {MEM_LIMIT_MB} MB),为了不拖垮整个路由器,已经自动重启服务\n"
                             f"👉 占用最多:" + "、".join(f"{t} {c}" for t, c in top[:5]))
                 except Exception:
@@ -5013,14 +5054,14 @@ def _air_send(title, text, force=False, ids=None):
 
     def go():
         try:
-            res = send_to(ids, title, text)
+            res = send_to(ids, title, text, source="air")
             bad = [r for r in res if not r.get("ok")]
             if bad:
                 log(f"[空气] 推送失败: {bad[0].get('msg')}")
         except Exception as e:
             log(f"[空气] 推送出错: {e}")
     if force:
-        return send_to(ids, title, text)
+        return send_to(ids, title, text)   # 手动测试不受开关影响
     threading.Thread(target=go, daemon=True).start()
     return []
 
@@ -5737,6 +5778,16 @@ def _push_patch():
 
     def wrapped(text, *a, **k):
         if not getattr(_push_local, "busy", False):
+            # 定时任务脚本直接调的(摄像头视频、电饭锅、cfst……):按调用它的函数名当来源
+            import sys as _sys
+            fr, src = _sys._getframe(1), None
+            while fr is not None and src is None:
+                n = fr.f_code.co_name
+                if n not in ("wrapped", "<lambda>") and not n.startswith("_push"):
+                    src = "trig:" + n
+                fr = fr.f_back
+            if not _push_allowed(src or "trig:其它", "", text):
+                return True
             _push_record("", text)
         return f(text, *a, **k)
     wrapped._rk_wrapped = True
@@ -8966,7 +9017,7 @@ def _camh_push(c, st, text):
         return
     ch = _camh_channels(c)
     if ch:
-        threading.Thread(target=send_to, args=(ch, "摄像头体检", text), daemon=True).start()
+        threading.Thread(target=send_to, args=(ch, "摄像头体检", text), kwargs={"source": "camera"}, daemon=True).start()
 
 
 def _camh_hist(sc, kind, text):
@@ -9064,7 +9115,7 @@ def _camh_loop():
             if st.get("pending") and not _in_quiet(c):
                 ch = _camh_channels(c)
                 if ch:
-                    send_to(ch, "摄像头体检", "免打扰期间的消息：\n" + "\n\n".join(st["pending"]))
+                    send_to(ch, "摄像头体检", "免打扰期间的消息：\n" + "\n\n".join(st["pending"]), source="camera")
                 st["pending"] = []
                 _camh_state_save(st)
             if c.get("on"):
@@ -9323,12 +9374,12 @@ def _mi_set_state(ok, err="", source=""):
     try:
         if tell_bad:
             log("[小米账号] 登录失效,推送提醒")
-            send_to(ch, "⚠️ 小米账号登录失效",
+            send_to(ch, "⚠️ 小米账号登录失效", source="milogin", content=
                     "小爱念消息、厨房人体检测现在用不了。\n"
                     "打开路由管家 → 设置 → 小米账号，按说明拿新的 passToken 填进去，点「更新」。在外面也能更新。\n"
                     f"原因：{str(err)[:120]}" + (f"\n{note}" if note else ""))
         elif tell_ok and source != "update":
-            send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常" + (f"\n{note}" if note else ""))
+            send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常" + (f"\n{note}" if note else ""), source="milogin")
     except Exception as e:
         log(f"[小米账号] 推送失败: {e}")
 
@@ -10666,6 +10717,157 @@ def tixing_http(data):
 
 
 # ============================================================
+# 推送管理:列出所有会推送的来源,每个可以单独开关;推送账号和设置导入导出
+# ============================================================
+
+_PC_FIXED = [
+    ("presence", "在家检测", "谁到家、谁出门"),
+    ("air", "空气提醒 / 早报", "大金空气传感器超标提醒、每天早报"),
+    ("camera", "摄像头体检", "小米摄像头看不了 / 恢复"),
+    ("milogin", "小米账号登录提醒", "米家登录失效 / 恢复"),
+    ("lottery", "彩票中奖", "阿波 App 同步来的彩票，开奖后中了推送"),
+    ("system", "路由管家异常", "内存太高自动重启等"),
+]
+_TRIG_NAMES = [("cook", "电饭锅提醒"), ("rice", "电饭锅提醒"), ("cam", "摄像头视频"), ("motion", "摄像头视频"),
+               ("clip", "摄像头视频"), ("video", "摄像头视频"), ("cfst", "CF 优选 IP"), ("emby", "Emby 保活"),
+               ("tieba", "贴吧签到"), ("rakuten", "乐天"), ("yt", "直播源同步"), ("speak", "小爱"), ("sms", "短信")]
+
+
+def _pc_label(key, seen):
+    if key.startswith("trig:"):
+        fn = key[5:]
+        for k, name in _TRIG_NAMES:
+            if k in fn.lower():
+                return f"定时任务 · {name}", "定时任务"
+        return f"定时任务 · {fn}", "定时任务"
+    return key, "其它"
+
+
+def push_list(data=None):
+    d = _pc_load()
+    off, seen = set(d["off"]), d["seen"]
+    items = []
+
+    def add(key, label, group, desc=""):
+        sv = seen.get(key) or {}
+        items.append({"key": key, "label": label, "group": group, "desc": desc, "on": key not in off,
+                      "count": sv.get("n", 0), "last_at": sv.get("at"), "last": sv.get("title") or sv.get("text") or ""})
+
+    for k, label, desc in _PC_FIXED:
+        add(k, label, "系统功能", desc)
+    for r in _rules():
+        steps = [r] + list(r.get("then") or [])
+        pushes = any(st.get("action") == "message" for st in steps) or (r.get("notify_result") and r.get("channels"))
+        if pushes or f"rule:{r.get('id')}" in seen:
+            add(f"rule:{r.get('id')}", r.get("name") or "未命名规则", "自动化",
+                ("已停用的规则" if r.get("enabled") is False else "自动化规则里的推送"))
+    for sc in _read_json(SCRIPTS_FILE, {}).get("scripts", []):
+        add(f"script:{sc.get('id')}", sc.get("name") or sc.get("id"), "我的脚本", "脚本里 push() 发的")
+    known = {i["key"] for i in items}
+    for k in sorted(seen):
+        if k in known or k.startswith(("rule:", "script:")):
+            continue
+        label, group = _pc_label(k, seen[k])
+        add(k, label, group, "")
+    return {"items": items, "off": len(off)}
+
+
+def push_toggle(data):
+    key = str(data.get("key") or "")
+    if not key:
+        raise ApiError("缺少 key")
+    on = bool(data.get("on"))
+    with _pc_lock:
+        d = _pc_load()
+        off = [k for k in d["off"] if k != key]
+        if not on:
+            off.append(key)
+        d["off"] = off
+        _write_json(PUSHCTL_FILE, d)
+        _pc_cache.update(d=d, t=time.time())
+    cloud_dirty()
+    log(f"推送{'打开' if on else '关闭'}:{key}")
+    return {"key": key, "on": on}
+
+
+def push_export(data=None):
+    """推送账号(企业微信应用、Webhook)+ 开关,导出成一份 JSON(里面有密钥,注意保管)"""
+    d = _pc_load()
+    accounts = []
+    for a in _wecom_apps().values():
+        accounts.append({k: a.get(k) for k in a if isinstance(a.get(k), (str, int, float, bool))})
+    doc = {"rk_push": 1, "exported": stamp(), "wecom": accounts,
+           "webhooks": _read_json(CHANNELS_FILE, {}).get("webhooks", []), "off": d["off"]}
+    return {"text": json.dumps(doc, ensure_ascii=False, indent=2),
+            "summary": f"企业微信应用 {len(accounts)} 个、Webhook {len(doc['webhooks'])} 个、关掉的推送 {len(d['off'])} 个"}
+
+
+def _write_wecom_accounts(accounts):
+    """把 camera_config.py 里的 WECOM_ACCOUNTS 换成新的(其它内容不动)"""
+    try:
+        with open(CAMERA_CONFIG, encoding="utf-8") as f:
+            src = f.read()
+    except FileNotFoundError:
+        src = ""
+    new_line = "WECOM_ACCOUNTS = " + json.dumps(accounts, ensure_ascii=False, indent=4) + "\n"
+    lines = src.splitlines(keepends=True)
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        raise ApiError("camera_config.py 有语法错误，没敢改")
+    node = next((n for n in tree.body if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == "WECOM_ACCOUNTS" for t in n.targets)), None)
+    if node:
+        out = "".join(lines[:node.lineno - 1]) + new_line + "".join(lines[node.end_lineno:])
+    else:
+        out = src + ("\n" if src and not src.endswith("\n") else "") + new_line
+    ast.parse(out)
+    if src:
+        shutil.copy(CAMERA_CONFIG, CAMERA_CONFIG + ".bak")
+    os.makedirs(os.path.dirname(CAMERA_CONFIG), exist_ok=True)
+    tmp = CAMERA_CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(out)
+    os.replace(tmp, CAMERA_CONFIG)
+
+
+def push_import(data):
+    doc = data.get("data")
+    if isinstance(doc, str):
+        try:
+            doc = json.loads(doc)
+        except Exception:
+            raise ApiError("不是推送设置文件（JSON 解析失败）")
+    if not isinstance(doc, dict) or doc.get("rk_push") != 1:
+        raise ApiError("不是路由管家导出的推送设置")
+    done = []
+    wecom = [a for a in doc.get("wecom") or [] if isinstance(a, dict) and a.get("name") and a.get("corpid") and a.get("secret")]
+    if wecom:
+        _write_wecom_accounts(wecom)
+        done.append(f"企业微信应用 {len(wecom)} 个")
+    hooks = [w for w in doc.get("webhooks") or [] if isinstance(w, dict) and w.get("id")]
+    if hooks:
+        with _file_lock:
+            cur = _read_json(CHANNELS_FILE, {})
+            byid = {w.get("id"): w for w in cur.get("webhooks", [])}
+            for w in hooks:
+                byid[w["id"]] = w
+            cur["webhooks"] = list(byid.values())
+            _write_json(CHANNELS_FILE, cur)
+        done.append(f"Webhook {len(hooks)} 个")
+    if isinstance(doc.get("off"), list):
+        with _pc_lock:
+            d = _pc_load()
+            d["off"] = [str(k) for k in doc["off"]]
+            _write_json(PUSHCTL_FILE, d)
+            _pc_cache.update(d=d, t=time.time())
+        done.append(f"推送开关（关掉的 {len(doc['off'])} 个）")
+    cloud_dirty()
+    log("导入推送设置:" + "、".join(done))
+    return {"msg": "已导入：" + ("、".join(done) if done else "没有可导入的内容")}
+
+
+# ============================================================
 # 彩票中奖推送:「阿波」App 把「我买了的票」同步过来,开奖后路由器自己对奖,中了推企业微信
 # ============================================================
 
@@ -10940,7 +11142,7 @@ def _lottery_check():
             ids = _lot_channels()
             for m in msgs:
                 if ids:
-                    send_to(ids, "彩票中奖", m)
+                    send_to(ids, "彩票中奖", m, source="lottery")
                 st["pushed"] = (st["pushed"] + [{"at": stamp(), "text": m}])[-30:]
             st["last_msg"] = f"推送了 {len(msgs)} 条中奖"
         # checked 只留最近的
@@ -11101,6 +11303,10 @@ ACTIONS = {
     "tixing.restart": tixing_restart,
     "tixing.settings": tixing_settings,
     "tixing.http": tixing_http,
+    "push.list": push_list,
+    "push.toggle": push_toggle,
+    "push.export": push_export,
+    "push.import": push_import,
     "lottery.sync": lottery_sync,
     "lottery.status": lottery_status,
     "lottery.test": lottery_test,

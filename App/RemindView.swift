@@ -55,6 +55,7 @@ struct RemindView: View {
     @StateObject private var tx = TxStore()
     @State private var showAdmin = false
     @State private var showXfer = false
+    @State private var showPushCenter = false
     @State private var st: TixingStatus?
     @State private var err: String?
     @State private var toast: String?
@@ -116,6 +117,7 @@ struct RemindView: View {
         .background(AppBackground())
         .task(id: api.connectGeneration) { await refresh() }
         .sheet(isPresented: $showChannels) { ChannelsView().environmentObject(api) }
+        .sheet(isPresented: $showPushCenter) { PushCenterView(asSheet: true).environmentObject(api) }
         .sheet(isPresented: $showXfer) { TxTransferSheet(store: tx).environmentObject(api) }
         .alert("浏览器管理密码", isPresented: $showPass) {
             Button("复制") { UIPasteboard.general.string = st?.adminPassword }
@@ -133,6 +135,7 @@ struct RemindView: View {
 
     private var menu: some View {
         Menu {
+            Button { showPushCenter = true } label: { Label("推送管理（开关 · 导入导出）", systemImage: "bell.badge") }
             Button { showChannels = true } label: { Label("推送渠道（企业微信 / Webhook）", systemImage: "paperplane") }
             if ready {
                 Button {
