@@ -296,14 +296,11 @@ fun AirScreen() {
                     LabelRow("几点发", onClick = { timeEdit = "daily_at" }) { Text(push.str("daily_at", "07:30"), color = RK.accent) }
                     LabelRow("「昨晚」从几点算", onClick = { timeEdit = "night_from" }) { Text(push.str("night_from", "22:00"), color = RK.accent) }
                 }
-                val sel = push.strs("channels")
-                Text("推送到", fontSize = 12.sp, color = RK.dim, modifier = Modifier.padding(top = 6.dp))
-                push.objs("all_channels").forEach { ch ->
-                    val on = sel.contains(ch.str("id"))
-                    LabelRow(ch.str("name"), onClick = { save(JSONObject().put("push", JSONObject().put("channels", JSONArray(if (on) sel - ch.str("id") else sel + ch.str("id"))))) }) {
-                        if (on) Icon(Icons.Default.Check, null, tint = RK.accent)
-                    }
-                }
+                RowDivider()
+                PushToRow("air:offline", "断线提醒推给")
+                RowDivider()
+                PushToRow("air:daily", "每日报告推给")
+                Text("每个虚拟传感器推给谁，在「设置 → 推送管理 → 空气」里选。", fontSize = 12.sp, color = RK.dim, modifier = Modifier.padding(vertical = 6.dp))
             }
         }
         Gap(30)
@@ -458,13 +455,9 @@ fun CamHealthScreen() {
                         LabelRow("到", onClick = { timeEdit = "quiet_to" }) { Text(c.str("quiet_to", "07:00"), color = RK.accent) }
                     }
                 }
-                val sel = c.strs("channels")
-                Section("推送到") {
-                    channels.forEachIndexed { i, ch ->
-                        if (i > 0) RowDivider()
-                        val on = sel.contains(ch.id)
-                        LabelRow(ch.name, onClick = { save(JSONObject().put("channels", JSONArray(if (on) sel - ch.id else sel + ch.id))) }) { if (on) Icon(Icons.Default.Check, null, tint = RK.accent) }
-                    }
+                Section("推送到", footer = "和「设置 → 推送管理」里是同一个设置。") {
+                    PushToRow("camera")
+                    RowDivider()
                     LabelRow("发一条测试", onClick = { scope.launch { try { Toasts.show(Router.get("camhealth.test", timeoutMs = 25_000).str("msg")) } catch (e: Exception) { Toasts.show(e.message ?: "失败") } } }) {
                         Text("测试", color = RK.accent)
                     }

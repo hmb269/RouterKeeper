@@ -58,10 +58,11 @@ private fun pushChans(o: JSONObject): List<PushChan> {
     return (0 until a.length()).map { PushChan(a.getJSONObject(it).optString("id"), a.getJSONObject(it).optString("name")) }
 }
 
-private val pushGroups = listOf("系统功能", "自动化", "我的脚本", "定时任务", "其它")
+private val pushGroups = listOf("系统功能", "空气", "自动化", "我的脚本", "定时任务", "其它")
 
 private fun pushFooter(g: String): String? = when (g) {
-    "系统功能" -> "关掉后这个功能照常运行，只是不推送。"
+    "系统功能" -> "关掉后这个功能照常运行，只是不推送。推给谁只在这里设（各功能页里那行「推给谁」也是改这里）。"
+    "空气" -> "每个虚拟传感器、断线提醒、每日报告各自选推给谁。"
     "自动化" -> "只管规则里的推送，规则本身还会执行（要停规则到「自动化」里关）。"
     "我的脚本" -> "脚本照常跑，里面 push() 发的消息不再推。"
     "定时任务" -> "路由器上定时任务直接发的企业微信（摄像头视频、电饭锅等），推过一次才会出现在这里。"
@@ -154,9 +155,8 @@ fun PushCenterScreen() {
                                 it.lastAt?.let { at -> "最近 ${at.take(16)}" + (if (it.last.isNotEmpty()) " · ${it.last}" else "") + " · 共 ${it.count} 次" })
                                 .joinToString("\n").ifEmpty { null }
                             SwitchRow(it.label, it.on, sub = sub) { v -> toggle(it, v) }
-                            val toTxt = if (it.to.isNotEmpty()) "推给：" + it.to.joinToString("、") { id -> chans.firstOrNull { c -> c.id == id }?.name ?: id }
-                                else "推给：" + it.defaultTo.ifEmpty { "原来的设置" } + "（默认）"
-                            Text("$toTxt  ›", color = RK.accent, fontSize = 12.sp,
+                            val toTxt = "推给：" + pushToText(it.to, chans)
+                            Text("$toTxt  ›", color = if (it.to.isEmpty()) androidx.compose.ui.graphics.Color(0xFFFF9500) else RK.accent, fontSize = 12.sp,
                                 modifier = Modifier.clickable { routing = it }.padding(bottom = 10.dp))
                         }
                     }
@@ -182,46 +182,9 @@ fun PushCenterScreen() {
     }
 
     routing?.let { item ->
-        var picked by remember(item.key) { mutableStateOf(item.to.toSet()) }
-        AlertDialog(
-            onDismissRequest = { routing = null },
-            title = { Text("「${item.label}」推给谁") },
-            text = {
-                Column {
-                    Row(Modifier.fillMaxWidth().clickable { picked = emptySet() }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(picked.isEmpty(), onCheckedChange = { picked = emptySet() })
-                        Column {
-                            Text("用原来的设置")
-                            Text(item.defaultTo.ifEmpty { "这个功能自己设置的推送对象" }, color = RK.dim, fontSize = 12.sp)
-                        }
-                    }
-                    chans.forEach { c ->
-                        Row(Modifier.fillMaxWidth().clickable { picked = if (c.id in picked) picked - c.id else picked + c.id }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(c.id in picked, onCheckedChange = { v -> picked = if (v) picked + c.id else picked - c.id })
-                            Text(c.name)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val to = chans.map { it.id }.filter { it in picked }
-                    routing = null
-                    scope.launch {
-                        try {
-                            Router.get("push.route", jsonOf("key" to item.key, "to" to org.json.JSONArray(to)))
-                            items = items.map { x -> if (x.key == item.key) x.copy(to = to) else x }
-                            Toasts.show(if (to.isEmpty()) "「${item.label}」改回原来的推送对象" else "「${item.label}」改好了")
-                        } catch (e: Exception) {
-                            val m = e.message ?: "改不了"
-                            Toasts.show(if (m.contains("不认识")) "路由器端要更新到 13.3：打开路由管家会自动更新" else m)
-                        }
-                    }
-                }) { Text("保存", color = RK.accent) }
-            },
-            dismissButton = { TextButton(onClick = { routing = null }) { Text("取消") } },
-        )
+        PushRouteDialog(item, chans, onDismiss = { routing = null }) { to ->
+            items = items.map { x -> if (x.key == item.key) x.copy(to = to) else x }
+        }
     }
 
     pendingImport?.let { text ->
@@ -239,4 +202,76 @@ fun PushCenterScreen() {
             }
         }
     }
+}
+
+
+fun pushToText(to: List<String>, chans: List<PushChan>): String =
+    if (to.isEmpty()) "没选（不推送）" else to.joinToString("、") { id -> chans.firstOrNull { c -> c.id == id }?.name ?: id }
+
+/** 选推给谁的对话框：推送管理页和各功能页的「推给谁」共用 */
+@Composable
+fun PushRouteDialog(item: PushItem, chans: List<PushChan>, onDismiss: () -> Unit, onSaved: (List<String>) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var picked by remember(item.key) { mutableStateOf(item.to.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("「${item.label}」推给谁") },
+        text = {
+            Column {
+                if (chans.isEmpty()) Text("还没有推送账号，先到「推送管理 → 推送账号」里加。", color = RK.dim)
+                chans.forEach { c ->
+                    Row(Modifier.fillMaxWidth().clickable { picked = if (c.id in picked) picked - c.id else picked + c.id }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(c.id in picked, onCheckedChange = { v -> picked = if (v) picked + c.id else picked - c.id })
+                        Text(c.name)
+                    }
+                }
+                Text(if (picked.isEmpty()) "一个都不选 = 不推送。" else "功能页里的「推给谁」和推送管理页是同一个设置。",
+                    color = RK.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val to = chans.map { it.id }.filter { it in picked }
+                onDismiss()
+                scope.launch {
+                    try {
+                        Router.get("push.route", jsonOf("key" to item.key, "to" to org.json.JSONArray(to)))
+                        onSaved(to)
+                        Toasts.show(if (to.isEmpty()) "「${item.label}」不推送了（一个都没选）" else "「${item.label}」改好了")
+                    } catch (e: Exception) {
+                        val m = e.message ?: "改不了"
+                        Toasts.show(if (m.contains("不认识")) "路由器端要更新到 13.4：打开路由管家会自动更新" else m)
+                    }
+                }
+            }) { Text("保存", color = RK.accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 功能页里的「推给谁」一行：和推送管理页是同一个设置 */
+@Composable
+fun PushToRow(key: String, title: String = "推给谁") {
+    val gen by Router.generation.collectAsState()
+    var item by remember(key) { mutableStateOf<PushItem?>(null) }
+    var chans by remember { mutableStateOf<List<PushChan>>(emptyList()) }
+    var note by remember(key) { mutableStateOf<String?>("读取中…") }
+    var editing by remember { mutableStateOf(false) }
+    LaunchedEffect(gen, key) {
+        try {
+            val r = Router.get("push.list")
+            chans = pushChans(r)
+            item = PushItem.list(r).firstOrNull { it.key == key }
+            note = if (item == null) "保存后再选" else null
+        } catch (e: Exception) {
+            note = if ((e.message ?: "").contains("不认识")) "路由器端要更新" else "读不到"
+        }
+    }
+    val it = item
+    LabelRow(title, onClick = { if (item != null) editing = true }) {
+        Text((note ?: pushToText(it?.to ?: emptyList(), chans)) + "  ›",
+            color = if (it != null && it.to.isEmpty()) androidx.compose.ui.graphics.Color(0xFFFF9500) else RK.dim, fontSize = 14.sp, maxLines = 1)
+    }
+    if (editing && it != null) PushRouteDialog(it, chans, onDismiss = { editing = false }) { to -> item = it.copy(to = to) }
 }

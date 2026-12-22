@@ -390,6 +390,8 @@ fun MiAccountScreen() {
                     scope.launch { try { val r = Router.get("mi.check", timeoutMs = 40_000); st = r; Toasts.show(r.str("msg")) } catch (e: Exception) { Toasts.show(e.message ?: "检查失败") } finally { busy = false } }
                 }) else null) { Text(if (busy) "…" else "检查", color = RK.accent) }
                 RowDivider()
+                PushToRow("milogin", "失效提醒推给")
+                RowDivider()
                 SwitchRow("登录失效时，音箱先不管有没有人都念", s.bool("failopen", true), sub = "厨房传感器查不了时不至于一直不念") { on ->
                     scope.launch { try { st = Router.get("mi.save", jsonOf("failopen" to on)) } catch (e: Exception) { Toasts.show(e.message ?: "保存失败") } }
                 }

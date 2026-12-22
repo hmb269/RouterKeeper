@@ -431,15 +431,8 @@ fun PresenceNotifyScreen() {
                 }
             }
             if (c.bool("on")) {
-                val sel = c.strs("channels")
-                Section("推送到") {
-                    channels.forEachIndexed { i, ch ->
-                        if (i > 0) RowDivider()
-                        val on = sel.contains(ch.id)
-                        LabelRow(ch.name, onClick = { save("channels", JSONArray(if (on) sel - ch.id else sel + ch.id)) }) {
-                            if (on) Icon(Icons.Default.Check, null, tint = RK.accent)
-                        }
-                    }
+                Section("推送到", footer = "和「设置 → 推送管理」里是同一个设置。") {
+                    PushToRow("presence")
                 }
                 Section {
                     LabelRow("发一条测试通知", onClick = { scope.launch { espDo("presence.notify_test", okMsg = "已发送测试通知") } }) { Text("发送", color = RK.accent) }
