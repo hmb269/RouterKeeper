@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.4"
+VERSION = "13.5"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -402,7 +402,7 @@ def _pc_load():
         d.setdefault("seen", {})
         d.setdefault("to", {})
         _pc_cache.update(d=d, t=time.time())
-        if d.get("migrated") != 2 and not _pc_migrating[0]:
+        if (d.get("migrated") != 2 or "air" in d["seen"] or "air" in d["off"]) and not _pc_migrating[0]:
             _pc_migrating[0] = True
             try:
                 if _pc_migrate(d):
@@ -10825,7 +10825,7 @@ def push_list(data=None):
         add(f"script:{sc.get('id')}", sc.get("name") or sc.get("id"), "我的脚本", "脚本里 push() 发的")
     known = {i["key"] for i in items}
     for k in sorted(seen):
-        if k in known or k.startswith(("rule:", "script:")):
+        if k in known or k == "air" or k.startswith(("rule:", "script:")):
             continue
         label, group = _pc_label(k, seen[k])
         add(k, label, group, "")
@@ -10878,8 +10878,21 @@ def _pc_legacy(key):
 
 def _pc_migrate(d):
     """13.4:推给谁统一到推送管理。把各页面原来的设置搬过来(只做一次)"""
+    changed = False
+    # 13.3 以前空气推送整个算一个来源「air」,13.4 拆开了:旧记录清掉,关过的话拆开后的也都关上
+    if "air" in d.get("seen", {}):
+        d["seen"].pop("air", None)
+        changed = True
+    if "air" in d.get("off", []):
+        d["off"].remove("air")
+        try:
+            ak = ["air:offline", "air:daily"] + [f"air:rule:{r.get('id')}" for r in _air_cfg()["rules"]]
+        except Exception:
+            ak = ["air:offline", "air:daily"]
+        d["off"] += [k for k in ak if k not in d["off"]]
+        changed = True
     if d.get("migrated") == 2:
-        return False
+        return changed
     to = d.setdefault("to", {})
     old_air = to.pop("air", None)
     keys = ["presence", "camera", "milogin", "system", "lottery", "air:offline", "air:daily"]
