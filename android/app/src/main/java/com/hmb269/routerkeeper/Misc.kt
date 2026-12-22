@@ -361,6 +361,10 @@ fun MiAccountScreen() {
     var captcha by remember { mutableStateOf<String?>(null) }      // base64 图
     var capText by remember { mutableStateOf("") }
     var manual by remember { mutableStateOf(false) }
+    var keepPw by remember { mutableStateOf(true) }
+    var needSms by remember { mutableStateOf(false) }
+    var smsCode by remember { mutableStateOf("") }
+    var smsSetup by remember { mutableStateOf<JSONObject?>(null) }
     var uid by remember { mutableStateOf("") }
     var tok by remember { mutableStateOf("") }
 
@@ -369,9 +373,10 @@ fun MiAccountScreen() {
 
     fun handle(r: JSONObject) {
         when {
+            r.bool("need_sms") -> { needSms = true; smsCode = ""; Toasts.show(r.str("msg")) }
             r.bool("need_verify") -> { verifyUrl = r.str("url"); Toasts.show(r.str("msg")); runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.str("url")))) } }
             r.bool("need_captcha") -> { captcha = r.str("image"); capText = ""; Toasts.show(r.str("msg")) }
-            else -> { verifyUrl = null; captcha = null; pw = ""; Toasts.show(r.str("msg", "好了")); st = r }
+            else -> { verifyUrl = null; captcha = null; needSms = false; pw = ""; Toasts.show(r.str("msg", "好了")); st = r; scope.launch { runCatching { st = Router.get("mi.status") } } }
         }
     }
 
@@ -397,7 +402,32 @@ fun MiAccountScreen() {
                 }
             }
         }
-        Section("让路由器自己登录（推荐）", footer = "路由器用自己固定的设备号直接登录小米，拿到的凭据不会因为「换设备用」被作废。要验证身份时会打开小米的页面：按提示收短信验证码填上，看到成功后回来点「验证完成」。密码只在这一下经家里 Wi-Fi 发给路由器用一次，路由器不保存、不记日志；只能在家里 Wi-Fi 下用。") {
+        val auto = st?.optJSONObject("auto")
+        val saved = auto?.bool("saved") == true
+        Section("让路由器自己登录（推荐）", footer = if (saved) "账号密码记在路由器上（只有 root 能读的文件里，做了混淆但不是加密）。登录失效时路由器会自己重新登录；小米要短信验证码的话，手机会收到短信，设好下面的快捷指令就能自动转给路由器。" else "路由器用自己固定的设备号直接登录小米，拿到的凭据不会因为「换设备用」被作废。小米要验证身份时会给你手机发短信验证码，填到下面就行。勾上「记住账号密码」，以后登录失效路由器会自己重新登录。只能在家里 Wi-Fi 下用。") {
+            if (saved) {
+                LabelRow("已记住：${auto!!.str("user")}", sub = listOf(auto.str("saved_at").takeIf { it.isNotEmpty() }?.let { "记于 $it" },
+                    auto.str("last").takeIf { it.isNotEmpty() }?.let { "上次自动登录 ${auto.str("last_at")}：$it" }).filterNotNull().joinToString("\n").ifEmpty { null })
+                SwitchRow("登录失效时自动重新登录", auto.bool("auto_login", true)) { on ->
+                    scope.launch { runCatching { Router.get("mi.auto_status", jsonOf("auto_login" to on)) }; runCatching { st = Router.get("mi.status") } }
+                }
+                BigButton(if (busy) "登录中…" else "用记住的账号重新登录", enabled = !busy) {
+                    busy = true
+                    scope.launch { try { handle(Router.lan("mi.pw_start", jsonOf("saved" to true), timeoutMs = 60_000)) } catch (e: Exception) { Toasts.show(e.message ?: "登录失败") } finally { busy = false } }
+                }
+                TextButton(onClick = { scope.launch { try { Router.lan("mi.cred_clear"); st = Router.get("mi.status"); Toasts.show("已删掉记住的账号密码") } catch (e: Exception) { Toasts.show(e.message ?: "失败") } } }) {
+                    Text("删掉记住的账号密码", color = RK.down)
+                }
+            }
+            if (needSms || auto?.bool("waiting_sms") == true) {
+                OutlinedTextField(smsCode, { smsCode = it.filter { c -> c.isDigit() }.take(8) }, label = { Text("短信验证码") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                BigButton(if (busy) "提交中…" else "提交验证码", enabled = !busy && smsCode.length >= 4) {
+                    busy = true
+                    scope.launch { try { handle(Router.get("mi.sms_code", jsonOf("code" to smsCode), timeoutMs = 60_000)) } catch (e: Exception) { Toasts.show(e.message ?: "没通过") } finally { busy = false } }
+                }
+            }
+        }
+        if (!saved) Section {
             OutlinedTextField(user, { user = it.trim() }, label = { Text("小米账号（手机号 / 邮箱 / 小米 ID）") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
             OutlinedTextField(pw, { pw = it }, label = { Text("密码") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
             captcha?.let { b64 ->
@@ -405,11 +435,12 @@ fun MiAccountScreen() {
                 bmp?.let { Image(it.asImageBitmap(), "验证码", modifier = Modifier.height(60.dp).padding(vertical = 4.dp)) }
                 OutlinedTextField(capText, { capText = it.trim() }, label = { Text("图形验证码") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
+            SwitchRow("记住账号密码（失效时自动重新登录）", keepPw) { keepPw = it }
             BigButton(if (busy) "登录中…" else "让路由器登录", enabled = !busy && user.isNotEmpty() && pw.isNotEmpty()) {
                 busy = true
                 scope.launch {
                     try {
-                        val d = jsonOf("user" to user, "password" to pw)
+                        val d = jsonOf("user" to user, "password" to pw, "remember" to keepPw)
                         if (captcha != null && capText.isNotEmpty()) d.put("captcha", capText)
                         handle(Router.lan("mi.pw_start", d, timeoutMs = 40_000))
                     } catch (e: Exception) { Toasts.show(e.message ?: "登录失败") } finally { busy = false }
@@ -422,6 +453,25 @@ fun MiAccountScreen() {
                     scope.launch { try { handle(Router.lan("mi.pw_finish", timeoutMs = 40_000)) } catch (e: Exception) { Toasts.show(e.message ?: "还没成功") } finally { busy = false } }
                 }
             }
+        }
+        Section("快捷指令自动转发验证码", footer = "设好后，自动重新登录要短信验证码时不用你动手：\n" +
+                "1. 快捷指令 → 自动化 → 新建 →「信息」，发件人留空，「信息包含」填「小米」，选「立即运行」。\n" +
+                "2. 动作加「获取 URL 内容」：地址 https://你的EMQX地址:8443/api/v5/publish，方法 POST，头部 Authorization = Basic 加空格加「App ID:App Secret」的 Base64（和看板倒计时用的一样）。\n" +
+                "3. 请求体选 JSON，三个字段：topic 填 ${smsSetup?.str("topic") ?: "home/mi/sms"}；qos 填数字 1；payload 选文本，先粘贴下面复制的口令，后面接着插入变量「快捷指令输入」（就是短信内容）。\n" +
+                "口令只能用来交验证码，路由器只在它自己发起登录、正在等验证码时才收。") {
+            LabelRow(if (smsSetup == null) "复制口令（要在家里 Wi-Fi）" else "复制口令：${smsSetup!!.str("key")}", onClick = {
+                scope.launch {
+                    try {
+                        val r = smsSetup ?: Router.lan("mi.sms_setup").also { smsSetup = it }
+                        (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("口令", r.str("payload")))
+                        Toasts.show("已复制，粘到 payload 里，后面再插入「快捷指令输入」")
+                    } catch (e: Exception) { Toasts.show(e.message ?: "要在家里 Wi-Fi 下") }
+                }
+            }) {}
+            if (saved) LabelRow("现在试一次自动登录", onClick = {
+                scope.launch { try { Toasts.show(Router.get("mi.auto_test").str("msg")) ; st = Router.get("mi.status") } catch (e: Exception) { Toasts.show(e.message ?: "失败") } }
+            }) { Text("试试", color = RK.accent) }
         }
         Section(footer = "别的工具拿到的 userId 和 passToken（V1: 开头的一长串）。一般用上面的「让路由器登录」更省事。") {
             LabelRow(if (manual) "收起" else "手动填 passToken", onClick = { manual = !manual }) {}

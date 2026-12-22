@@ -38,6 +38,25 @@ struct MiStatus: Decodable {
     var kitchenPoll: Int?
     var speakers: [String]?
     var msg: String?
+    var auto: MiAuto?
+}
+
+struct MiAuto: Decodable {
+    var saved: Bool
+    var user: String
+    var savedAt: String?
+    var autoLogin: Bool?
+    var busy: Bool?
+    var waitingSms: Bool?
+    var last: String?
+    var lastAt: String?
+    var topic: String?
+}
+
+struct MiSmsSetup: Decodable {
+    var topic: String
+    var key: String
+    var payload: String
 }
 
 struct MiLoginView: View {
@@ -59,6 +78,10 @@ struct MiLoginView: View {
     @State private var captchaCode = ""
     @State private var verifyURL: URL?
     @State private var verifyHint = ""
+    @State private var keepPw = true
+    @State private var needSms = false
+    @State private var smsCode = ""
+    @State private var smsSetup: MiSmsSetup?
 
     var body: some View {
         Form {
@@ -164,31 +187,117 @@ struct MiLoginView: View {
     // MARK: 让路由器自己登录
 
     private var routerLoginSection: some View {
-        Section {
-            TextField("小米账号（手机号 / 邮箱 / 小米 ID）", text: $pwUser)
-                .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField("密码", text: $pwPass).textContentType(.password)
-            if let img = captchaImg {
-                HStack {
-                    Image(uiImage: img).resizable().scaledToFit().frame(height: 44)
-                    TextField("图里的字", text: $captchaCode).textInputAutocapitalization(.never).autocorrectionDisabled()
+        let auto = st?.auto
+        let saved = auto?.saved == true
+        return Group {
+            Section {
+                if saved, let a = auto {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("已记住：\(a.user)")
+                        if let at = a.savedAt, !at.isEmpty { Text("记于 \(at)").font(.caption).foregroundStyle(.secondary) }
+                        if let l = a.last, !l.isEmpty { Text("上次自动登录 \(a.lastAt ?? "")：\(l)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Toggle("登录失效时自动重新登录", isOn: Binding(
+                        get: { st?.auto?.autoLogin ?? true },
+                        set: { v in Task { _ = try? await api.get("mi.auto_status", ["auto_login": v], as: MiAuto.self); await load() } }))
+                    Button {
+                        Task { await pwStart(saved: true) }
+                    } label: {
+                        Label(busy == "pw" ? "登录中…" : "用记住的账号重新登录", systemImage: "wifi.router")
+                    }
+                    .disabled(busy != nil)
+                    Button(role: .destructive) {
+                        Task {
+                            do { _ = try await api.lan("mi.cred_clear", as: MiAuto.self); toast = "已删掉记住的账号密码"; await load() }
+                            catch { toast = error.localizedDescription }
+                        }
+                    } label: { Label("删掉记住的账号密码", systemImage: "trash") }
+                } else {
+                    TextField("小米账号（手机号 / 邮箱 / 小米 ID）", text: $pwUser)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("密码", text: $pwPass).textContentType(.password)
+                    Toggle("记住账号密码（失效时自动重新登录）", isOn: $keepPw)
                 }
+                if let img = captchaImg {
+                    HStack {
+                        Image(uiImage: img).resizable().scaledToFit().frame(height: 44)
+                        TextField("图里的字", text: $captchaCode).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                }
+                if !saved {
+                    Button {
+                        Task { await pwStart(saved: false) }
+                    } label: {
+                        Label(busy == "pw" ? "登录中…" : "让路由器登录", systemImage: "wifi.router")
+                    }
+                    .disabled(busy != nil || pwUser.isEmpty || pwPass.isEmpty || (captchaImg != nil && captchaCode.isEmpty))
+                }
+                if needSms || auto?.waitingSms == true {
+                    TextField("短信验证码", text: $smsCode)
+                        .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    Button {
+                        Task { await smsSubmit() }
+                    } label: {
+                        Label(busy == "sms" ? "提交中…" : "提交验证码", systemImage: "checkmark.shield")
+                    }
+                    .disabled(busy != nil || smsCode.count < 4)
+                }
+            } header: { Text("让路由器自己登录（推荐）") } footer: {
+                Text(saved
+                     ? "账号密码记在路由器上（只有 root 能读的文件里，做了混淆但不是加密）。登录失效时路由器会自己重新登录；小米要短信验证码的话，手机会收到短信，设好下面的快捷指令就能自动转给路由器，没设就在这里填。"
+                     : "路由器用自己固定的设备号直接登录小米，拿到的凭据不会因为「换设备用」被作废。小米要验证身份时会给你手机发短信验证码，填到上面就行。勾上「记住账号密码」，以后登录失效路由器会自己重新登录。只能在家里 Wi-Fi 下用。")
             }
-            Button {
-                Task { await pwStart() }
-            } label: {
-                Label(busy == "pw" ? "登录中…" : "让路由器登录", systemImage: "wifi.router")
-            }
-            .disabled(busy != nil || pwUser.isEmpty || pwPass.isEmpty || (captchaImg != nil && captchaCode.isEmpty))
-        } header: { Text("让路由器自己登录（推荐）") } footer: {
-            Text("路由器用自己固定的设备号直接登录小米，拿到的 passToken 是发给路由器本人的，不会像「手机登录再转交」那样几个小时就被小米当成盗用作废，一般能用一个月左右。小米多半会要求验证身份：会弹出验证页，收短信验证码填上，看到成功后点「验证完成」。密码只在这一下经家里 Wi-Fi 发给路由器用一次，路由器不保存、不记日志；只能在家里 Wi-Fi 下用。")
+            smsShortcutSection(saved: saved)
         }
     }
 
-    private func pwStart() async {
+    @ViewBuilder private func smsShortcutSection(saved: Bool) -> some View {
+        Section {
+            Button {
+                Task {
+                    do {
+                        let r: MiSmsSetup
+                        if let x = smsSetup { r = x } else { r = try await api.lan("mi.sms_setup", as: MiSmsSetup.self); smsSetup = r }
+                        UIPasteboard.general.string = r.payload
+                        toast = "已复制，粘到 payload 里，后面再插入「快捷指令输入」"
+                    } catch { toast = error.localizedDescription }
+                }
+            } label: {
+                Label(smsSetup.map { "复制口令：\($0.key)" } ?? "复制口令（要在家里 Wi-Fi）", systemImage: "doc.on.doc")
+            }
+            if saved {
+                Button {
+                    Task {
+                        do { let r = try await api.get("mi.auto_test", as: MiPwResp.self); toast = r.msg; await load() }
+                        catch { toast = error.localizedDescription }
+                    }
+                } label: { Label("现在试一次自动登录", systemImage: "arrow.clockwise") }
+            }
+        } header: { Text("快捷指令自动转发验证码") } footer: {
+            Text("""
+            设好后，自动重新登录要短信验证码时不用你动手：
+            1. 快捷指令 → 自动化 → 新建 →「信息」，发件人留空，「信息包含」填「小米」，选「立即运行」。
+            2. 动作加「获取 URL 内容」：地址 https://你的EMQX地址:8443/api/v5/publish，方法 POST，头部加 Authorization，值是 Basic 加空格加「App ID:App Secret」的 Base64（和看板倒计时用的一样）。
+            3. 请求体选 JSON，三个字段：topic 填 \(smsSetup?.topic ?? "home/mi/sms")；qos 填数字 1；payload 选文本，先粘贴上面复制的口令，后面接着插入变量「快捷指令输入」（就是短信内容）。
+            口令只能用来交验证码，而且路由器只在它自己发起登录、正在等验证码时才收。
+            """)
+        }
+    }
+
+    private func smsSubmit() async {
+        busy = "sms"
+        defer { busy = nil }
+        do {
+            let r = try await api.get("mi.sms_code", ["code": smsCode], as: MiPwResp.self, timeout: 60)
+            handlePw(r)
+        } catch { toast = error.localizedDescription }
+    }
+
+    private func pwStart(saved: Bool) async {
         busy = "pw"
         defer { busy = nil }
-        var d: [String: Any] = ["user": pwUser.trimmingCharacters(in: .whitespaces), "password": pwPass]
+        var d: [String: Any] = saved ? ["saved": true]
+            : ["user": pwUser.trimmingCharacters(in: .whitespaces), "password": pwPass, "remember": keepPw]
         if captchaImg != nil { d["captcha"] = captchaCode }
         do {
             let r = try await api.lan("mi.pw_start", d, as: MiPwResp.self, timeout: 60)
@@ -207,9 +316,12 @@ struct MiLoginView: View {
 
     private func handlePw(_ r: MiPwResp) {
         if r.done == true {
-            verifyURL = nil; captchaImg = nil; captchaCode = ""; pwPass = ""
+            verifyURL = nil; captchaImg = nil; captchaCode = ""; pwPass = ""; needSms = false; smsCode = ""
             toast = r.msg ?? "路由器自己登录成功"
             Task { await load() }
+        } else if r.needSms == true {
+            needSms = true; smsCode = ""; captchaImg = nil
+            toast = r.msg
         } else if r.needVerify == true, let s = r.url, let u = URL(string: s) {
             captchaImg = nil; captchaCode = ""
             verifyHint = ""
@@ -574,6 +686,7 @@ struct MiPwResp: Decodable {
     var needVerify: Bool?
     var url: String?
     var needCaptcha: Bool?
+    var needSms: Bool?
     var image: String?
     var msg: String?
 }

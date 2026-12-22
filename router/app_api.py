@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.5"
+VERSION = "13.6"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2848,7 +2848,7 @@ LAN_ONLY = {"scripts.save", "scripts.delete", "system.update", "proxy.set_sub", 
             "migrate.restore_chunk", "migrate.restore_plan", "migrate.restore_apply", "migrate.reboot",
             "presence.ota_chunk", "presence.ota_flash",
             "fs.list", "fs.read", "fs.unlock", "fs.write", "fs.restart",
-            "mi.pw_start", "mi.pw_finish", "tixing.install", "push.export", "push.import"}
+            "mi.pw_start", "mi.pw_finish", "mi.cred_save", "mi.cred_clear", "mi.sms_setup", "tixing.install", "push.export", "push.import"}
 
 RUNNER_SRC = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -9424,12 +9424,12 @@ def _mi_set_state(ok, err="", source=""):
     if not ch:
         return
     try:
-        if tell_bad:
+        if tell_bad and _mi_auto_will_try():
+            log("[小米账号] 登录失效,有记住的账号密码,先自动重新登录,不急着推送")
+            threading.Thread(target=_mi_auto_login, args=("登录失效",), daemon=True).start()
+        elif tell_bad:
             log("[小米账号] 登录失效,推送提醒")
-            send_to(ch, "⚠️ 小米账号登录失效", source="milogin", content=
-                    "小爱念消息、厨房人体检测现在用不了。\n"
-                    "打开路由管家 → 设置 → 小米账号，按说明拿新的 passToken 填进去，点「更新」。在外面也能更新。\n"
-                    f"原因：{str(err)[:120]}" + (f"\n{note}" if note else ""))
+            send_to(ch, "⚠️ 小米账号登录失效", source="milogin", content=_mi_bad_text(err, note))
         elif tell_ok and source != "update":
             send_to(ch, "✅ 小米账号登录恢复了", "小爱念消息、厨房人体检测恢复正常" + (f"\n{note}" if note else ""), source="milogin")
     except Exception as e:
@@ -9951,7 +9951,7 @@ def mi_status(data):
             "source": c.get("source") or "", "user": _mi_mask(tok.get("userId")),
             "failopen": c.get("failopen", True) is not False, "auto_sensor_off": bool(c.get("auto_sensor_off")),
             "kitchen_poll": _kitchen_poll_cfg(c),
-            "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c),
+            "has_token": bool(tok.get("passToken")), "channels": _mi_channels(c), "auto": mi_auto_status({}),
             "all_channels": channels_list()["channels"], "kitchen": _mi_kitchen_info(),
             "local": {k: v for k, v in _mi_local_cfg().items() if k != "token"} | {"ready": bool(_mi_local_cfg().get("token"))}}
 
@@ -10038,6 +10038,12 @@ def _mi_pw_result(resp, ck):
     if nurl:
         if nurl.startswith("/"):
             nurl = "https://account.xiaomi.com" + nurl
+        try:
+            how = _mi_identity_send(nurl)
+            log(f"[小米账号] 小米要验证身份,路由器已经让小米发验证码({how})")
+            return {"need_sms": True, "msg": f"小米给你{how}发了验证码。填到下面，或者让快捷指令自动转给路由器"}
+        except Exception as e:
+            log(f"[小米账号] 路由器自己发验证码没成功,改用验证页: {e}")
         st["stage"] = "verify"
         log(f"[小米账号] 路由器登录要验证身份(code {code})")
         return {"need_verify": True, "url": nurl,
@@ -10066,6 +10072,13 @@ def mi_pw_start(data):
     import hashlib
     user = str(data.get("user") or "").strip()
     pwd = str(data.get("password") or "")
+    if data.get("saved") or (not pwd and not user):
+        cr = _mi_cred_load()
+        if not cr:
+            raise ApiError("路由器上没有记住的小米账号密码")
+        user, pwd = cr["user"], cr["password"]
+    elif data.get("remember") and user and pwd:
+        _mi_cred_write(user, pwd)
     if not user or not pwd:
         raise ApiError("账号和密码都要填")
     with _mi_pw_lock:
@@ -10089,6 +10102,336 @@ def mi_pw_start(data):
         resp, c2 = _mi_http("POST", "https://account.xiaomi.com/pass/serviceLoginAuth2", ck, form)
         return _mi_pw_result(resp, c2)
 
+
+
+# ---- 账号密码记在路由器 + 失效时自动重新登录(短信验证码由快捷指令经 MQTT 转发) ----
+# 密码存在 /root 下只有 root 能读的文件里,做了简单混淆(不是加密:能登录路由器的人就能还原)。
+# 自动登录流程:登录失效 → 用记住的账号密码登录 → 小米要验证就由路由器在同一个会话里让小米发短信 →
+#   手机收到短信,快捷指令自动化把短信经 EMQX 发到 home/mi/sms → 路由器填进去 → 拿到新的 passToken。
+MI_CRED_FILE = os.path.join(BASE_DIR, ".mi_cred.json")
+TOPIC_MI_SMS = "home/mi/sms"
+MI_AUTO_GAP = 1800          # 两次自动登录至少隔 30 分钟
+MI_AUTO_DAY_SMS = 3         # 一天最多自动发 3 次验证码(小米一天最多 10 条)
+_mi_auto = {"busy": False, "at": 0, "last": "", "last_at": "", "sms_day": "", "sms_n": 0}
+
+
+def _mi_xor(b, key):
+    k = (key or "rk").encode()
+    return bytes(x ^ k[i % len(k)] for i, x in enumerate(b))
+
+
+def _mi_cred_write(user, pwd):
+    import base64
+    d = {"user": user, "pw": base64.b64encode(_mi_xor(pwd.encode(), _mi_app_did())).decode(),
+         "at": f"{datetime.now():%Y-%m-%d %H:%M}"}
+    _write_json(MI_CRED_FILE, d)
+    try:
+        os.chmod(MI_CRED_FILE, 0o600)
+    except Exception:
+        pass
+    log("[小米账号] 账号密码已记在路由器上(失效时自动重新登录)")
+
+
+def _mi_cred_load():
+    import base64
+    d = _read_json(MI_CRED_FILE, {}) or {}
+    if not d.get("user") or not d.get("pw"):
+        return None
+    try:
+        return {"user": d["user"], "password": _mi_xor(base64.b64decode(d["pw"]), _mi_app_did()).decode(), "at": d.get("at", "")}
+    except Exception:
+        return None
+
+
+def _mi_sms_key():
+    with _mi_lock:
+        c = _mi_cfg()
+        if not c.get("sms_key"):
+            import secrets
+            c["sms_key"] = secrets.token_urlsafe(12)
+            _write_json(MI_CFG_FILE, c)
+        return c["sms_key"]
+
+
+def _mi_auto_will_try():
+    return bool(_mi_cred_load()) and _mi_cfg().get("auto_login", True) is not False and not _mi_auto["busy"] \
+        and time.time() - _mi_auto["at"] > MI_AUTO_GAP
+
+
+def _mi_bad_text(err, note="", extra=""):
+    local_on = bool(_mi_local_cfg().get("on") and _mi_local_cfg().get("token"))
+    kitchen_local = bool(_mi_kitchen_info().get("local"))
+    hurt = []
+    if not kitchen_local:
+        hurt.append("厨房有没有人查不到了" + ("（会当成有人，消息照念）" if _mi_cfg().get("failopen", True) is not False else "（「有人才念」的消息不念了）"))
+    if not local_on:
+        hurt.append("小爱念消息用不了")
+    hurt.append("喊话（播放录音）用不了")
+    t = "影响：" + "；".join(hurt) + "。\n"
+    if local_on:
+        t += "念文字走本地，不受影响。\n"
+    t += extra or ("打开路由管家 → 设置 → 小米账号 →「让路由器自己登录」重新登录一次（要在家里 Wi-Fi）。"
+                   + ("" if _mi_cred_load() else "勾上「记住账号密码」，以后失效会自动重新登录。"))
+    return t + f"\n原因：{str(err)[:100]}" + (f"\n{note}" if note else "")
+
+
+def _mi_req(method, url, cookies, data=None):
+    """小米账号请求,不跟跳转。返回 (状态码, 跳转地址, json 或 None, 新 cookie)"""
+    import asyncio
+    box = {}
+
+    async def go():
+        from aiohttp import ClientSession
+        async with ClientSession() as s:
+            hd = {"User-Agent": MI_UA}
+            async with s.request(method, url, data=data, cookies=cookies, headers=hd, allow_redirects=False) as r:
+                raw = (await r.read()).decode("utf-8", errors="replace")
+                got = {k: m.value for k, m in r.cookies.items() if m.value and "EXPIRED" not in m.value.upper()}
+                j = None
+                if "{" in raw:
+                    try:
+                        j = json.loads(raw[raw.find("{"):])
+                    except Exception:
+                        j = None
+                return r.status, r.headers.get("Location", ""), j, got
+
+    def run():
+        try:
+            box["r"] = asyncio.run(go())
+        except Exception as e:
+            box["e"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(25)
+    if "r" not in box:
+        raise ApiError(f"连小米账号服务器出错:{box.get('e') or '超时'}")
+    return box["r"]
+
+
+def _mi_identity_send(nurl):
+    """小米要验证身份:在路由器自己的会话里列出验证方式、让小米发验证码(优先短信)。返回「手机」/「邮箱」"""
+    from urllib.parse import urlsplit, urlunsplit
+    st = _mi_pw
+    pu = urlsplit(nurl)
+    if pu.scheme != "https" or pu.hostname != "account.xiaomi.com":
+        raise RuntimeError("验证地址不对")
+    ck = st.setdefault("cookies", {})
+    _, _, _, c0 = _mi_req("GET", nurl, ck)
+    ck.update(c0)
+    code, _, j, c1 = _mi_req("GET", urlunsplit(pu._replace(path="/identity/list")), ck)
+    ck.update(c1)
+    sess = c1.get("identity_session") or ck.get("identity_session")
+    if not sess or not isinstance(j, dict):
+        raise RuntimeError(f"没拿到验证会话(HTTP {code})")
+    opts = [o for o in (j.get("options") or [j.get("flag")]) if isinstance(o, int)]
+    flag = 4 if 4 in opts else (8 if 8 in opts else None)
+    if not flag:
+        raise RuntimeError(f"小米给的验证方式不支持:{opts}")
+    ch = "Phone" if flag == 4 else "Email"
+    _, _, pj, c2 = _mi_req("GET", f"https://account.xiaomi.com/identity/auth/verify{ch}?_flag={flag}&_json=true",
+                           dict(ck, identity_session=sess))
+    ck.update(c2)
+    _, _, sj, c3 = _mi_req("POST", f"https://account.xiaomi.com/identity/auth/send{ch}Ticket?_dc={int(time.time() * 1000)}",
+                           dict(ck, identity_session=sess), {"_flag": flag, "retry": 0, "_json": "true", "icode": ""})
+    ck.update(c3)
+    if not isinstance(sj, dict) or sj.get("code") != 0:
+        c = (sj or {}).get("code")
+        if c == 87001:
+            raise RuntimeError("小米发验证码前要图形验证码")
+        raise RuntimeError(f"小米没发验证码(code {c} {(sj or {}).get('desc') or ''})")
+    st.update(stage="sms", identity_session=sess, flag=flag, sms_at=time.time(), verify_url=nurl)
+    return "手机" if flag == 4 else "邮箱"
+
+
+def mi_sms_code(data):
+    """把收到的验证码交给路由器,完成小米身份验证、拿到 passToken。data: code 或 text(整条短信)"""
+    from urllib.parse import urljoin, urlsplit, parse_qs
+    code = str(data.get("code") or "").strip()
+    if not code:
+        m = re.search(r"(?<!\d)(\d{6})(?!\d)", str(data.get("text") or ""))
+        code = m.group(1) if m else ""
+    if not re.fullmatch(r"\d{4,8}", code):
+        raise ApiError("没找到验证码（要 6 位数字）")
+    with _mi_pw_lock:
+        st = _mi_pw
+        if st.get("stage") != "sms" or not st.get("identity_session"):
+            raise ApiError("现在没有在等验证码（登录流程已经结束或过期了）")
+        if time.time() - float(st.get("sms_at") or 0) > 900:
+            st.clear()
+            raise ApiError("验证码等太久过期了，重新登录")
+        ck = st["cookies"]
+        sess = st["identity_session"]
+        flag = st["flag"]
+        ch = "Phone" if flag == 4 else "Email"
+        for trust in ("true", "false"):
+            _, _, j, c1 = _mi_req("POST", f"https://account.xiaomi.com/identity/auth/verify{ch}?_dc={int(time.time() * 1000)}",
+                                  dict(ck, identity_session=sess), {"_flag": flag, "ticket": code, "trust": trust, "_json": "true"})
+            ck.update(c1)
+            if not isinstance(j, dict) or j.get("code") in (0, 70014):
+                break
+        if not isinstance(j, dict) or j.get("code") != 0 or not j.get("location"):
+            c = (j or {}).get("code")
+            log(f"[小米账号] 验证码没通过: code {c}")
+            if c == 70014:
+                raise ApiError("验证码不对或者过期了")
+            raise ApiError(f"小米没认这个验证码（code {c} {(j or {}).get('desc') or ''}）")
+        url = j["location"]
+        url = urljoin("https://account.xiaomi.com/", url)
+        for _ in range(12):           # 跟着跳转走完,一路上小米会种下 passToken
+            host = urlsplit(url).hostname or ""
+            if not (host.endswith("xiaomi.com") or host.endswith("mi.com")):
+                break
+            sc, loc, _, c = _mi_req("GET", url, ck)
+            ck.update(c)
+            pu = urlsplit(url)
+            if pu.path.startswith("/fe/") and parse_qs(pu.query).get("skipUrl"):
+                loc = loc or parse_qs(pu.query)["skipUrl"][0]
+            if not (300 <= sc < 400 and loc):
+                break
+            url = urljoin(url, loc)
+        st.pop("identity_session", None)
+        st["stage"] = "verified"
+        log("[小米账号] 验证码通过,重新登录拿 passToken")
+        resp, c2 = _mi_http("GET", "https://account.xiaomi.com/pass/serviceLogin?sid=micoapi&_json=true", ck)
+        retry = resp.get("code") != 0 and bool(_mi_cred_load())
+        if not retry:
+            return _mi_pw_result(resp, c2)
+    # 验证通过后小米一般就认这台设备了,再用记住的账号密码登一次(要先放开锁)
+    log("[小米账号] 验证后 passToken 还没到手,用记住的账号密码再登一次")
+    return mi_pw_start({"saved": True})
+
+
+def mi_cred_save(data):
+    user = str(data.get("user") or "").strip()
+    pwd = str(data.get("password") or "")
+    if not user or not pwd:
+        raise ApiError("账号和密码都要填")
+    _mi_cred_write(user, pwd)
+    return mi_auto_status({})
+
+
+def mi_cred_clear(data):
+    try:
+        os.remove(MI_CRED_FILE)
+    except FileNotFoundError:
+        pass
+    log("[小米账号] 已删掉路由器上记住的账号密码")
+    return mi_auto_status({})
+
+
+def mi_auto_status(data):
+    if "auto_login" in data:
+        with _mi_lock:
+            c = _mi_cfg()
+            c["auto_login"] = bool(data["auto_login"])
+            _write_json(MI_CFG_FILE, c)
+    cr = _mi_cred_load()
+    return {"saved": bool(cr), "user": (cr or {}).get("user", ""), "saved_at": (cr or {}).get("at", ""),
+            "auto_login": _mi_cfg().get("auto_login", True) is not False,
+            "busy": _mi_auto["busy"], "waiting_sms": _mi_pw.get("stage") == "sms",
+            "last": _mi_auto["last"], "last_at": _mi_auto["last_at"], "topic": TOPIC_MI_SMS}
+
+
+def mi_sms_setup(data):
+    """快捷指令要用的:topic 和口令(只在家里给)"""
+    return {"topic": TOPIC_MI_SMS, "key": _mi_sms_key(),
+            "payload": _mi_sms_key() + " "}
+
+
+def mi_auto_test(data):
+    if not _mi_cred_load():
+        raise ApiError("先记住账号密码")
+    if _mi_auto["busy"]:
+        raise ApiError("正在自动登录")
+    _mi_auto["at"] = 0
+    threading.Thread(target=_mi_auto_login, args=("手动试",), daemon=True).start()
+    return {"msg": "开始自动登录了。小米要验证的话，手机会收到短信，快捷指令转给路由器后自动完成"}
+
+
+def _mi_auto_done(ok, msg):
+    _mi_auto.update(last=msg, last_at=f"{datetime.now():%m-%d %H:%M}")
+    log(f"[小米账号] 自动重新登录:{msg}")
+
+
+def _mi_auto_login(why=""):
+    if _mi_auto["busy"]:
+        return
+    _mi_auto.update(busy=True, at=time.time())
+    ch = _mi_channels()
+    try:
+        try:
+            r = mi_pw_start({"saved": True})
+        except ApiError as e:
+            _mi_auto_done(False, f"没成功:{e}")
+            send_to(ch, "⚠️ 小米账号登录失效，自动重新登录没成功", source="milogin",
+                    content=_mi_bad_text(_mi_cfg().get("err") or e, extra=f"自动登录出错：{e}\n请打开路由管家 → 设置 → 小米账号手动登录。"))
+            return
+        if r.get("done"):
+            _mi_auto_done(True, "成功,不用验证")
+            send_to(ch, "✅ 小米账号自动重新登录了", "刚才登录失效，路由器用记住的账号密码重新登录成功了，不用你做什么。", source="milogin")
+            return
+        if r.get("need_sms"):
+            today = f"{datetime.now():%Y-%m-%d}"
+            if _mi_auto["sms_day"] != today:
+                _mi_auto.update(sms_day=today, sms_n=0)
+            _mi_auto["sms_n"] += 1
+            _mi_pw["auto"] = True
+            _mi_auto_done(False, "等短信验证码")
+            send_to(ch, "📩 小米账号自动重新登录，等短信验证码", source="milogin", content=
+                    "小米要验证身份，已经给你手机发了验证码短信。\n"
+                    "设好了快捷指令自动化的话，收到短信会自动转给路由器，不用管。\n"
+                    "没设的话：在家打开路由管家 → 设置 → 小米账号，把验证码填进去（15 分钟内有效）。")
+            for _ in range(180):           # 等 15 分钟
+                time.sleep(5)
+                if _mi_pw.get("stage") != "sms":
+                    break
+            if _mi_cfg().get("state") == "ok":
+                _mi_auto_done(True, "成功,验证码由" + ("快捷指令转来" if _mi_auto.get("via") == "mqtt" else "App 填入"))
+                send_to(ch, "✅ 小米账号自动重新登录了", "验证码已收到，重新登录成功。", source="milogin")
+            else:
+                if _mi_pw.get("stage") == "sms":
+                    _mi_pw.clear()
+                _mi_auto_done(False, "15 分钟没等到验证码")
+                send_to(ch, "⚠️ 小米账号还没重新登录", source="milogin",
+                        content=_mi_bad_text(_mi_cfg().get("err") or "", extra="15 分钟没等到验证码。检查快捷指令自动化，或者在家打开路由管家手动登录。"))
+            return
+        _mi_auto_done(False, "小米要图形验证码或验证页,只能手动")
+        send_to(ch, "⚠️ 小米账号登录失效，需要手动登录", source="milogin",
+                content=_mi_bad_text(_mi_cfg().get("err") or "", extra="小米这次要图形验证码，路由器没法自动完成。请在家打开路由管家 → 设置 → 小米账号 →「让路由器自己登录」。"))
+    except Exception as e:
+        _mi_auto_done(False, f"出错:{e}")
+    finally:
+        _mi_auto["busy"] = False
+
+
+def _on_mi_sms(client, userdata, msg):
+    """快捷指令经 EMQX 发来的短信:{"k":"口令","text":"整条短信"} 或 {"k":..,"code":"123456"}"""
+    try:
+        raw = msg.payload.decode("utf-8", errors="replace")
+        try:
+            d = json.loads(raw)
+        except Exception:
+            d = None
+        if not isinstance(d, dict):
+            # 也可以直接发「口令 + 短信原文」的纯文字(快捷指令里最好配)
+            d = {"text": raw, "k": _mi_sms_key() if _mi_sms_key() in raw else ""}
+        if not hmac.compare_digest(str(d.get("k") or "").encode(), _mi_sms_key().encode()):
+            log("[小米账号] MQTT 短信口令不对,已忽略")
+            return
+        if _mi_pw.get("stage") != "sms":
+            log("[小米账号] 收到快捷指令转来的短信,但现在没在等验证码,忽略")
+            return
+        _mi_auto["via"] = "mqtt"
+        r = mi_sms_code(d)
+        log(f"[小米账号] 快捷指令转来的验证码已用上:{r.get('msg') or 'ok'}")
+    except ApiError as e:
+        log(f"[小米账号] 快捷指令转来的验证码没成功:{e}")
+        try:
+            send_to(_mi_channels(), "⚠️ 小米验证码没用上", f"{e}\n在家打开路由管家 → 设置 → 小米账号手动登录。", source="milogin")
+        except Exception:
+            pass
+    except Exception as e:
+        log(f"[小米账号] 处理快捷指令短信出错: {e}")
 
 def mi_pw_finish(data):
     """在手机上验证完以后,用同一个会话再登录一次拿 passToken。"""
@@ -11453,6 +11796,12 @@ ACTIONS = {
     "mi.diag": mi_diag,
     "mi.pw_start": mi_pw_start,
     "mi.pw_finish": mi_pw_finish,
+    "mi.sms_code": mi_sms_code,
+    "mi.cred_save": mi_cred_save,
+    "mi.cred_clear": mi_cred_clear,
+    "mi.auto_status": mi_auto_status,
+    "mi.auto_test": mi_auto_test,
+    "mi.sms_setup": mi_sms_setup,
     "mi.update": mi_update,
     "mi.lock_kitchen": mi_lock_kitchen,
     "mi.local_detect": mi_local_detect,
@@ -11671,6 +12020,7 @@ def _attach_loop():
     client.message_callback_add(TOPIC_REQ, _on_req)
     client.message_callback_add(TOPIC_BOARD, _on_board_timer)
     client.message_callback_add(TOPIC_AIR, _on_air_report)
+    client.message_callback_add(TOPIC_MI_SMS, _on_mi_sms)
 
     orig = client.on_connect
 
@@ -11681,6 +12031,7 @@ def _attach_loop():
             client.subscribe(TOPIC_REQ, qos=1)
             client.subscribe(TOPIC_BOARD, qos=1)
             client.subscribe(TOPIC_AIR, qos=1)
+            client.subscribe(TOPIC_MI_SMS, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
         except Exception as e:
             log(f"订阅 {TOPIC_REQ} 失败: {e}")
@@ -11691,6 +12042,7 @@ def _attach_loop():
             client.subscribe(TOPIC_REQ, qos=1)
             client.subscribe(TOPIC_BOARD, qos=1)
             client.subscribe(TOPIC_AIR, qos=1)
+            client.subscribe(TOPIC_MI_SMS, qos=1)
             log(f"已订阅 App 请求 topic: {TOPIC_REQ}")
     except Exception:
         pass
