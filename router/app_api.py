@@ -445,13 +445,13 @@ def _push_route(source):
     if source.startswith(("rule:", "script:")):
         return None
     to = _pc_load().get("to", {}).get(source)
-    return list(to) if to else None
+    return list(to) if isinstance(to, list) else None
 
 
 def send_to(channel_ids, title, content, source=None):
     """发到一组渠道。返回 [{"name","ok","msg"}]。source:推送来源(推送管理页里能单独关、改推给谁)"""
     route = _push_route(source)
-    if route:
+    if route is not None:
         channel_ids = route
     if channel_ids and not _push_allowed(source, title, content):
         return [{"id": "off", "name": "推送管理", "ok": True, "msg": "这个推送已关闭"}]
@@ -1965,7 +1965,8 @@ def _presence_announce(text, kind):
     if _in_quiet(n):
         log(f"[在家] 免打扰时段,不推送:{text}")
         return
-    ch = _push_route("presence") or n.get("channels")
+    ch = _push_route("presence")
+    ch = n.get("channels") if ch is None else ch
     if ch:
         threading.Thread(target=send_to, args=(ch, "在家检测", text), kwargs={"source": "presence"}, daemon=True).start()
 
@@ -2043,7 +2044,8 @@ def presence_notify(data):
 
 def presence_notify_test(data):
     n = _presence_notify_cfg()
-    ch = _push_route("presence") or n.get("channels")
+    ch = _push_route("presence")
+    ch = n.get("channels") if ch is None else ch
     if not ch:
         raise ApiError("先在推送管理里选推给谁")
     r = send_to(ch, "在家检测", "测试:阿波到家了")
@@ -2998,6 +3000,13 @@ def push(title, content="", to=None):
         ids = _resolve(to)
     else:
         ids = json.loads(os.environ.get("RK_CHANNELS") or "[]")
+        try:   # 推送管理里改了推给谁,不用重启脚本就生效
+            with open(_api.SCRIPTS_FILE, encoding="utf-8") as f:
+                for _sc in json.load(f).get("scripts", []):
+                    if str(_sc.get("id")) == _SID and isinstance(_sc.get("channels"), list):
+                        ids = _sc["channels"]
+        except Exception:
+            pass
     if not ids:
         print("[rk] 没有推送渠道:在 App 里给脚本选默认渠道,或者 push(..., to=[...])", flush=True)
         return False
@@ -5074,7 +5083,7 @@ def _air_push_save(d):
 
 def _air_send(title, text, force=False, ids=None, source="air:daily"):
     route = _push_route(source)
-    ids = route or (_air_channels() if ids is None else [str(x) for x in ids])
+    ids = route if route is not None else (_air_channels() if ids is None else [str(x) for x in ids])
     if not ids:
         if force:
             raise ApiError("还没选推送渠道")
@@ -5818,7 +5827,9 @@ def _push_patch():
             if not _push_allowed(src, "", text):
                 return True
             route = _push_route(src)
-            if route:
+            if route is not None:
+                if not route:
+                    return True
                 # 推送管理里改了推给谁:不走原来的企业微信,发到指定的渠道
                 lines = str(text).split("\n", 1)
                 res = send_to(route, lines[0][:40], lines[1] if len(lines) > 1 else "")
@@ -8594,7 +8605,7 @@ def _camh_cfg():
 
 def _camh_channels(c):
     r = _push_route("camera")
-    if r:
+    if r is not None:
         return r
     if c.get("channels") is not None:
         return list(c["channels"])
@@ -9381,7 +9392,7 @@ def _mi_token_path():
 
 def _mi_channels(c=None):
     r = _push_route("milogin")
-    if r:
+    if r is not None:
         return r
     c = c if c is not None else _mi_cfg()
     if c.get("channels") is not None:
@@ -10830,7 +10841,7 @@ def _pc_actual(key, routes):
             ids = []
             if r:
                 for st in [r] + list(r.get("then") or []):
-                    if st.get("action") == "message" or st is r:
+                    if st is r or (st.get("action") or "message") == "message":
                         ids += st.get("channels") or []
             return list(dict.fromkeys(ids))
         if key.startswith("script:"):
@@ -10847,12 +10858,12 @@ def _pc_legacy(key):
         if key == "presence":
             return list(_presence_notify_cfg().get("channels") or [])
         if key == "camera":
-            c = _camh_cfg()
-            return list(c["channels"]) if c.get("channels") is not None else _air_channels()
+            return list(_camh_channels(_camh_cfg()) or [])
         if key == "milogin":
-            c = _mi_cfg()
-            return list(c["channels"]) if isinstance(c.get("channels"), list) else _air_channels()
-        if key in ("system", "air:offline", "air:daily", "lottery"):
+            return list(_mi_channels() or [])
+        if key == "lottery":
+            return list(_lot_channels() or [])
+        if key in ("system", "air:offline", "air:daily"):
             return _air_channels()
         if key.startswith("air:rule:"):
             rid = key[len("air:rule:"):]
@@ -10903,7 +10914,7 @@ def _pc_write_through(key, to):
                 if r.get("action") == "message" or r.get("channels") is not None:
                     r["channels"] = list(to)
                 for st in r.get("then") or []:
-                    if st.get("action") == "message":
+                    if (st.get("action") or "message") == "message":
                         st["channels"] = list(to)
             _write_json(RULES_FILE, doc)
         return True
@@ -10959,10 +10970,7 @@ def push_route(data):
     else:
         with _pc_lock:
             d = _pc_load()
-            if to:
-                d["to"][key] = to
-            else:
-                d["to"].pop(key, None)
+            d["to"][key] = to   # 空列表 = 不推送
             _write_json(PUSHCTL_FILE, d)
             _pc_cache.update(d=d, t=time.time())
     cloud_dirty()
@@ -11126,7 +11134,7 @@ def lottery_test(data):
 
 def _lot_channels():
     r = _push_route("lottery")
-    if r:
+    if r is not None:
         return r
     chans = channels_list().get("channels", [])
     mine = [c["id"] for c in chans if "我的" in c.get("name", "")]

@@ -27,32 +27,8 @@ struct PresenceNotifyView: View {
                     }
 
                     Section {
-                        if channels.isEmpty {
-                            Text("还没有推送渠道，先到「提醒」页右上角的「推送渠道」添加").foregroundStyle(.secondary)
-                        }
-                        ForEach(channels) { c in
-                            Button {
-                                if let i = n.wrappedValue.channels.firstIndex(of: c.id) {
-                                    n.wrappedValue.channels.remove(at: i)
-                                } else {
-                                    n.wrappedValue.channels.append(c.id)
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    let ic = ChannelIcon.of(c)
-                                    IconTile(symbol: ic.0, color: ic.1, size: 28)
-                                    Text(c.name).foregroundStyle(.primary)
-                                    Spacer()
-                                    if n.wrappedValue.channels.contains(c.id) {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
-                                    } else {
-                                        Image(systemName: "circle").foregroundStyle(.tertiary)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } header: { Text("推到哪里") }
+                        PushToRow(key: "presence")
+                    } header: { Text("推到哪里") } footer: { Text("和「设置 → 推送管理」里是同一个设置。") }
 
                     Section {
                         Toggle("到家时让小爱念「xx 回来了」", isOn: n.speakArrive)
@@ -79,7 +55,7 @@ struct PresenceNotifyView: View {
                                 Text("发一条测试")
                             }
                         }
-                        .disabled(testing || n.wrappedValue.channels.isEmpty)
+                        .disabled(testing)
                     }
                 }
                 .disabled(!n.wrappedValue.on)

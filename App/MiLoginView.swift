@@ -386,27 +386,8 @@ struct MiLoginView: View {
 
     private func channelSection(_ s: MiStatus) -> some View {
         Section {
-            let all = s.allChannels ?? []
-            if all.isEmpty {
-                Text("还没有推送渠道，先到「提醒」页右上角的「推送渠道」添加").foregroundStyle(.secondary)
-            }
-            ForEach(all) { c in
-                Button {
-                    if let i = selected.firstIndex(of: c.id) { selected.remove(at: i) } else { selected.append(c.id) }
-                    Task { await saveChannels() }
-                } label: {
-                    HStack(spacing: 10) {
-                        let ic = ChannelIcon.of(c)
-                        IconTile(symbol: ic.0, color: ic.1, size: 28)
-                        Text(c.name).foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: selected.contains(c.id) ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected.contains(c.id) ? Theme.accent : Color.secondary)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        } header: { Text("失效提醒推到哪里") }
+            PushToRow(key: "milogin")
+        } header: { Text("失效提醒推到哪里") } footer: { Text("和「设置 → 推送管理」里是同一个设置。") }
     }
 
     // MARK: 请求

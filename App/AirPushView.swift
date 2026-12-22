@@ -35,29 +35,12 @@ struct AirPushView: View {
             }
 
             Section {
-                if let all = push?.allChannels, !all.isEmpty {
-                    ForEach(all) { c in
-                        Button {
-                            if chans.contains(c.id) { chans.remove(c.id) } else { chans.insert(c.id) }
-                        } label: {
-                            HStack {
-                                Text(c.name).foregroundStyle(.primary)
-                                Spacer()
-                                if chans.contains(c.id) {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                    }
-                } else if push != nil {
-                    Text("还没有推送渠道。先在「设置 → 推送渠道」里加一个。").foregroundStyle(.secondary).font(.callout)
-                } else {
-                    ProgressView()
-                }
+                PushToRow(key: "air:offline", title: "断线提醒推给")
+                PushToRow(key: "air:daily", title: "每日报告推给")
             } header: {
-                Text("发到哪里")
+                Text("推给谁")
             } footer: {
-                Text("一个都不选 = 什么都不推送（快捷指令在家里查询还能直接看到文字）。")
+                Text("每个虚拟传感器推给谁在它自己的编辑页里选。这些和「设置 → 推送管理」里是同一个设置。")
             }
 
             Section {
@@ -100,7 +83,7 @@ struct AirPushView: View {
                 } label: {
                     Label("现在推一条试试", systemImage: "paperplane")
                 }
-                .disabled(busy || chans.isEmpty)
+                .disabled(busy)
             } footer: {
                 if let preview {
                     Text("推送内容：\n" + preview)

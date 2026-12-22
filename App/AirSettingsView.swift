@@ -585,7 +585,6 @@ extension AirRuleEditor {
             "msg_on": draft.msgOn.trimmingCharacters(in: .whitespacesAndNewlines),
             "msg_off": draft.msgOff.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
-        f["to"] = draft.ownTo ? Array(draft.to).sorted() : NSNull()
         return f
     }
 
@@ -603,37 +602,15 @@ extension AirRuleEditor {
 
     @ViewBuilder var pushSections: some View {
         Section {
-            Picker("通知谁", selection: $draft.ownTo) {
-                Text("跟推送设置").tag(false)
-                Text("自己选").tag(true)
-            }
-            .pickerStyle(.segmented)
-            if draft.ownTo {
-                if allChans.isEmpty {
-                    Text("还没有推送渠道。先在「设置 → 推送渠道」里加一个。").font(.callout).foregroundStyle(.secondary)
-                }
-                ForEach(allChans) { c in
-                    Button {
-                        if draft.to.contains(c.id) { draft.to.remove(c.id) } else { draft.to.insert(c.id) }
-                    } label: {
-                        HStack {
-                            Text(c.name).foregroundStyle(.primary)
-                            Spacer()
-                            if draft.to.contains(c.id) {
-                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                            }
-                        }
-                    }
-                }
+            if draft.isNew {
+                Text("保存后再回来选推给谁（不选就先推给「我的」）").foregroundStyle(.secondary).font(.callout)
+            } else {
+                PushToRow(key: "air:rule:" + draft.ruleID)
             }
         } header: {
             Text("通知谁")
         } footer: {
-            if draft.ownTo {
-                Text(draft.to.isEmpty ? "一个都不勾 = 这条规则不推送，只开关虚拟设备。" : "超标和恢复都只发给勾上的。断线提醒和每日报告还是按推送设置发。")
-            } else {
-                Text(globalText)
-            }
+            Text("和「设置 → 推送管理」里是同一个设置。")
         }
 
         msgSection(.on)

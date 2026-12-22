@@ -51,7 +51,7 @@ struct PushCenterView: View {
     @State private var pendingImport: String?
     @State private var busy = false
 
-    private let groups = ["系统功能", "自动化", "我的脚本", "定时任务", "其它"]
+    private let groups = ["系统功能", "空气", "自动化", "我的脚本", "定时任务", "其它"]
 
     var body: some View {
         Group {
@@ -123,7 +123,8 @@ struct PushCenterView: View {
 
     private func footer(_ g: String) -> String? {
         switch g {
-        case "系统功能": return "关掉后这个功能照常运行，只是不推送。"
+        case "系统功能": return "关掉后这个功能照常运行，只是不推送。推给谁只在这里设（各功能页里那行「推给谁」也是改这里）。"
+        case "空气": return "每个虚拟传感器、断线提醒、每日报告各自选推给谁。"
         case "自动化": return "只管规则里的推送，规则本身还会执行（要停规则到「自动化」里关）。"
         case "我的脚本": return "脚本照常跑，里面 push() 发的消息不再推。"
         case "定时任务": return "路由器上定时任务直接发的企业微信（摄像头视频、电饭锅等），推过一次才会出现在这里。"
@@ -132,10 +133,8 @@ struct PushCenterView: View {
     }
 
     private func toText(_ it: PushItem) -> String {
-        if !it.to.isEmpty {
-            return "推给：" + it.to.map { id in chans.first { $0.id == id }?.name ?? id }.joined(separator: "、")
-        }
-        return "推给：" + (it.defaultTo.isEmpty ? "原来的设置" : it.defaultTo) + "（默认）"
+        if it.to.isEmpty { return "推给：没选（不推送）" }
+        return "推给：" + it.to.map { id in chans.first { $0.id == id }?.name ?? id }.joined(separator: "、")
     }
 
     private func row(_ it: PushItem) -> some View {
@@ -152,7 +151,7 @@ struct PushCenterView: View {
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(it.to.isEmpty ? Color.accentColor.opacity(0.8) : Color.accentColor)
+                    .foregroundStyle(it.to.isEmpty ? Color.orange : Color.accentColor)
                 }
                 .buttonStyle(.plain)
                 if let at = it.lastAt {
@@ -220,7 +219,7 @@ struct PushCenterView: View {
             items = r.items
             chans = r.channels
         } catch {
-            toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.2：打开路由管家会自动更新" : error.localizedDescription
+            toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.4：打开路由管家会自动更新" : error.localizedDescription
         }
     }
 
@@ -239,9 +238,9 @@ struct PushCenterView: View {
         do {
             _ = try await api.get("push.route", ["key": it.key, "to": to], as: EmptyResp.self)
             if let i = items.firstIndex(where: { $0.key == it.key }) { items[i].to = to }
-            toast = to.isEmpty ? "「\(it.label)」改回原来的推送对象" : "「\(it.label)」改好了"
+            toast = to.isEmpty ? "「\(it.label)」不推送了（一个都没选）" : "「\(it.label)」改好了"
         } catch {
-            toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.3：打开路由管家会自动更新" : error.localizedDescription
+            toast = error.localizedDescription.contains("不认识") ? "路由器端要更新到 13.4：打开路由管家会自动更新" : error.localizedDescription
         }
     }
 
@@ -296,22 +295,6 @@ struct PushRouteSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Button {
-                        picked = []
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("用原来的设置")
-                                Text(item.defaultTo.isEmpty ? "这个功能自己设置的推送对象" : item.defaultTo)
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if picked.isEmpty { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                }
-                Section {
                     ForEach(chans) { c in
                         Button {
                             if picked.contains(c.id) { picked.remove(c.id) } else { picked.insert(c.id) }
@@ -325,7 +308,9 @@ struct PushRouteSheet: View {
                         .foregroundStyle(.primary)
                     }
                 } header: {
-                    Text("改成推给（可以选多个）")
+                    Text("推给（可以选多个）")
+                } footer: {
+                    Text(picked.isEmpty ? "一个都不选 = 不推送。" : "功能页里的「推给谁」和这里是同一个设置。")
                 }
             }
             .navigationTitle(item.label)
@@ -339,6 +324,67 @@ struct PushRouteSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 功能页里的「推给谁」一行：和推送管理页是同一个设置，点开就改
+struct PushToRow: View {
+    @EnvironmentObject var api: RouterAPI
+    let key: String
+    var title = "推给谁"
+    @State private var item: PushItem?
+    @State private var chans: [PushChan] = []
+    @State private var editing = false
+    @State private var note: String?
+
+    var body: some View {
+        Button {
+            if item != nil { editing = true }
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Text(summary).foregroundStyle(item?.to.isEmpty == true ? Color.orange : .secondary)
+                    .lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $editing) {
+            if let it = item {
+                PushRouteSheet(item: it, chans: chans) { to in Task { await save(to) } }
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .task(id: api.connectGeneration) { await load() }
+    }
+
+    private var summary: String {
+        if let n = note { return n }
+        guard let it = item else { return "读取中…" }
+        if it.to.isEmpty { return "没选，不推送" }
+        return it.to.map { id in chans.first { $0.id == id }?.name ?? id }.joined(separator: "、")
+    }
+
+    private func load() async {
+        guard api.isConnected else { return }
+        do {
+            let r = try await api.get("push.list", as: PushListResp.self)
+            chans = r.channels
+            item = r.items.first { $0.key == key }
+            note = item == nil ? "保存后再选" : nil
+        } catch {
+            note = error.localizedDescription.contains("不认识") ? "路由器端要更新" : "读不到"
+        }
+    }
+
+    private func save(_ to: [String]) async {
+        do {
+            _ = try await api.get("push.route", ["key": key, "to": to], as: EmptyResp.self)
+            item?.to = to
+        } catch {
+            note = error.localizedDescription
         }
     }
 }
