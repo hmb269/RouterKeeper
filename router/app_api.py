@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.0"
+VERSION = "13.1"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -3470,6 +3470,7 @@ def _start_lan_server():
     threading.Thread(target=serve, daemon=True).start()
     threading.Thread(target=_lan_watchdog, daemon=True).start()
     threading.Thread(target=_mem_guard, daemon=True).start()
+    threading.Thread(target=_lottery_loop, daemon=True, name="lottery").start()
 
 
 _lan_health = {"ok": None, "at": "", "fails": 0}
@@ -10664,6 +10665,309 @@ def tixing_http(data):
             "d": base64.b64encode(z.compress(raw) + z.flush()).decode("ascii")}
 
 
+# ============================================================
+# 彩票中奖推送:「阿波」App 把「我买了的票」同步过来,开奖后路由器自己对奖,中了推企业微信
+# ============================================================
+
+LOTTERY_FILE = os.path.join(BASE_DIR, "lottery.json")
+_LOT_NAMES = {"ssq": "双色球", "kl8": "快乐8", "dlt": "超级大乐透", "qxc": "七星彩"}
+_LOT_SPORT = {"dlt": "85", "qxc": "04"}
+_LOT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+_CN = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
+_lot_lock = threading.Lock()
+
+
+def _lot_state():
+    st = _read_json(LOTTERY_FILE, {})
+    st.setdefault("tickets", [])
+    st.setdefault("checked", {})      # "票id|期号" -> 已对过
+    st.setdefault("pushed", [])
+    return st
+
+
+def lottery_sync(data):
+    """App 发来全部票:[{id, game, from, to, multiple, added, saved(时间戳), bets:[{f,b,m,p,a}]}]"""
+    tickets = data.get("tickets")
+    if not isinstance(tickets, list):
+        raise ApiError("tickets 格式不对")
+    clean = []
+    for t in tickets[:300]:
+        if not isinstance(t, dict) or t.get("game") not in _LOT_NAMES:
+            continue
+        clean.append({k: t.get(k) for k in ("id", "game", "from", "to", "multiple", "added", "saved", "bets", "fav")})
+    with _lot_lock:
+        st = _lot_state()
+        st["tickets"] = clean
+        st["synced"] = stamp()
+        _write_json(LOTTERY_FILE, st)
+    threading.Thread(target=_lottery_check, daemon=True).start()
+    return {"count": len(clean), "synced": st["synced"]}
+
+
+def lottery_status(data):
+    st = _lot_state()
+    return {"count": len(st["tickets"]), "synced": st.get("synced"), "last_check": st.get("last_check"),
+            "last_msg": st.get("last_msg"), "channel": _lot_channel_name()}
+
+
+def lottery_test(data):
+    ids = _lot_channels()
+    if not ids:
+        raise ApiError("路由管家里还没有推送渠道")
+    res = send_to(ids, "彩票中奖推送", "测试：以后你买的彩票中奖了，开奖后会在这里推送 🎉")
+    return {"results": res}
+
+
+def _lot_channels():
+    chans = channels_list().get("channels", [])
+    mine = [c["id"] for c in chans if "我的" in c.get("name", "")]
+    if mine:
+        return mine[:1]
+    wecom = [c["id"] for c in chans if c.get("type") == "wecom"]
+    return (wecom or [c["id"] for c in chans])[:1]
+
+
+def _lot_channel_name():
+    ids = _lot_channels()
+    for c in channels_list().get("channels", []):
+        if ids and c["id"] == ids[0]:
+            return c.get("name")
+    return None
+
+
+def _lot_get(url, referer):
+    req = urllib.request.Request(url, headers={"User-Agent": _LOT_UA, "Referer": referer,
+                                               "Accept": "application/json, text/plain, */*"})
+    with _no_proxy.open(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
+
+
+def _lot_draws(game, n=8):
+    """最近几期开奖:[{issue, date, front:[int], back:[int], prizes:{奖级: 单注奖金}, fuyun:bool}]"""
+    out = []
+    if game in ("ssq", "kl8"):
+        q = urlencode({"name": game, "pageNo": 1, "pageSize": n, "systemType": "PC"})
+        obj = _lot_get("https://www.cwl.gov.cn/cwl_admin/front/cwlkj/search/kjxx/findDrawNotice?" + q, "https://www.cwl.gov.cn/")
+        for r in obj.get("result") or []:
+            prizes, fuyun = {}, False
+            for p in r.get("prizegrades") or []:
+                try:
+                    tp = int(p.get("type") or 0)
+                except Exception:
+                    continue
+                name = "福运奖" if (game == "ssq" and tp == 7) else (f"{_CN[tp]}等奖" if 0 < tp < len(_CN) else "")
+                money = str(p.get("typemoney") or "").replace(",", "")
+                if name == "福运奖" and str(p.get("typenum") or "0").replace(",", "") not in ("", "0"):
+                    fuyun = True
+                try:
+                    if name and float(money) > 0:
+                        prizes[name] = float(money)
+                except Exception:
+                    pass
+            out.append({"issue": str(r.get("code")), "date": str(r.get("date") or "")[:10],
+                        "front": [int(x) for x in str(r.get("red") or "").split(",") if x.strip().isdigit()],
+                        "back": [int(x) for x in str(r.get("blue") or "").split(",") if x.strip().isdigit()],
+                        "prizes": prizes, "fuyun": fuyun})
+    else:
+        q = urlencode({"gameNo": _LOT_SPORT[game], "provinceId": 0, "pageSize": n, "isVerify": 1, "pageNo": 1})
+        obj = _lot_get("https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry?" + q, "https://static.sporttery.cn/")
+        bc = 2 if game == "dlt" else 1
+        for r in (obj.get("value") or {}).get("list") or []:
+            nums = [int(x) for x in str(r.get("lotteryDrawResult") or "").split() if x.isdigit()]
+            prizes = {}
+            for p in r.get("prizeLevelList") or []:
+                try:
+                    v = float(str(p.get("stakeAmount") or "0").replace(",", ""))
+                    if v > 0:
+                        prizes[str(p.get("prizeLevel"))] = v
+                except Exception:
+                    pass
+            out.append({"issue": str(r.get("lotteryDrawNum")), "date": str(r.get("lotteryDrawTime") or "")[:10],
+                        "front": nums[:-bc], "back": nums[-bc:], "prizes": prizes, "fuyun": False})
+    return out
+
+
+def _comb(n, k):
+    if k < 0 or n < k:
+        return 0
+    from math import comb
+    return comb(n, k)
+
+
+_FIXED = {"ssq": {"三等奖": 3000, "四等奖": 200, "五等奖": 10, "六等奖": 5, "福运奖": 5},
+          "dlt": {"三等奖": 5000, "四等奖": 300, "五等奖": 150, "六等奖": 15, "七等奖": 5},
+          "qxc": {"三等奖": 3000, "四等奖": 500, "五等奖": 30, "六等奖": 5}}
+_KL8 = {10: {9: 8000, 8: 800, 7: 80, 6: 5, 5: 3, 0: 2}, 9: {9: 300000, 8: 2000, 7: 200, 6: 20, 5: 5, 4: 3, 0: 2},
+        8: {8: 50000, 7: 800, 6: 88, 5: 10, 4: 3, 0: 2}, 7: {7: 10000, 6: 288, 5: 28, 4: 4, 0: 2},
+        6: {6: 3000, 5: 30, 4: 10, 3: 3}, 5: {5: 1000, 4: 21, 3: 3}, 4: {4: 100, 3: 5, 2: 3}, 3: {3: 53, 2: 3},
+        2: {2: 19}, 1: {1: 4.6}}
+
+
+def _tier(game, k, j, fuyun):
+    if game == "ssq":
+        if (k, j) == (3, 0):
+            return "福运奖" if fuyun else None
+        return {(6, 1): "一等奖", (6, 0): "二等奖", (5, 1): "三等奖", (5, 0): "四等奖", (4, 1): "四等奖",
+                (4, 0): "五等奖", (3, 1): "五等奖", (2, 1): "六等奖", (1, 1): "六等奖", (0, 1): "六等奖"}.get((k, j))
+    return {(5, 2): "一等奖", (5, 1): "二等奖", (5, 0): "三等奖", (4, 2): "三等奖", (4, 1): "四等奖",
+            (4, 0): "五等奖", (3, 2): "五等奖", (3, 1): "六等奖", (2, 2): "六等奖", (3, 0): "七等奖",
+            (2, 1): "七等奖", (1, 2): "七等奖", (0, 2): "七等奖"}.get((k, j))
+
+
+def _amount(game, name, draw):
+    v = draw["prizes"].get(name)
+    if v:
+        return v
+    return _FIXED.get(game, {}).get(name)
+
+
+def _check_bet(game, bet, draw, mult):
+    """返回 [(奖级, 注数, 单注奖金或 None)]"""
+    f, b = [int(x) for x in bet.get("f") or []], [int(x) for x in bet.get("b") or []]
+    m = max(1, int(bet.get("m") or 1)) * max(1, int(mult or 1))
+    hits = []
+    if game in ("ssq", "dlt"):
+        fn, bn = (5, 2) if game == "dlt" else (6, 1)
+        df, db = set(draw["front"]), set(draw["back"])
+        hf, hb = len([x for x in f if x in df]), len([x for x in b if x in db])
+        counts = {}
+        for k in range(fn + 1):
+            for j in range(bn + 1):
+                n = _comb(hf, k) * _comb(len(f) - hf, fn - k) * _comb(hb, j) * _comb(len(b) - hb, bn - j)
+                t = _tier(game, k, j, draw.get("fuyun")) if n else None
+                if t:
+                    counts[t] = counts.get(t, 0) + n
+        for name in ["一等奖", "二等奖", "三等奖", "四等奖", "五等奖", "六等奖", "七等奖", "福运奖"]:
+            if name in counts:
+                hits.append((name, counts[name] * m, _amount(game, name, draw)))
+        if game == "dlt" and bet.get("a"):
+            for name, c, each in list(hits):
+                if name in ("一等奖", "二等奖"):
+                    add = next((v for k, v in draw["prizes"].items() if name in k and "追加" in k), None)
+                    hits.append((name + "（追加）", c, add or (each * 0.8 if each else None)))
+    elif game == "kl8":
+        drawn = set(draw["front"])
+        h = len([x for x in f if x in drawn])
+        N = min(int(bet.get("p") or len(f)), 10)
+        for k in range(N, -1, -1):
+            n = _comb(h, k) * _comb(len(f) - h, N - k)
+            if not n:
+                continue
+            if N == 10 and k == 10:
+                hits.append(("选十中十", n * m, None))
+            elif k in _KL8.get(N, {}):
+                hits.append((f"选{_CN[N]}中{'零' if k == 0 else _CN[k]}", n * m, _KL8[N][k]))
+    elif game == "qxc":
+        df, db = draw["front"], draw["back"]
+        k = len([i for i in range(min(len(f), len(df))) if f[i] == df[i]])
+        bh = bool(b and db and b[0] == db[0])
+        name = {(6, True): "一等奖", (6, False): "二等奖", (5, True): "三等奖", (5, False): "四等奖", (4, True): "四等奖",
+                (4, False): "五等奖", (3, True): "五等奖", (3, False): "六等奖", (2, True): "六等奖", (1, True): "六等奖",
+                (0, True): "六等奖"}.get((k, bh))
+        if name:
+            hits.append((name, m, _amount("qxc", name, draw)))
+    return hits
+
+
+def _in_range(issue, a, b):
+    try:
+        i, a = int(issue), int(a)
+        bb = int(b) if b else a
+        return len(str(issue)) == len(str(a)) and a <= i <= bb
+    except Exception:
+        return False
+
+
+def _fmt_nums(game, nums):
+    return " ".join(str(x) if game == "qxc" else f"{x:02d}" for x in nums)
+
+
+def _lottery_check():
+    if not _lot_lock.acquire(blocking=False):
+        return
+    try:
+        st = _lot_state()
+        tickets = st["tickets"]
+        games = sorted({t["game"] for t in tickets})
+        now = datetime.now()
+        msgs = []
+        for g in games:
+            try:
+                draws = _lot_draws(g)
+            except Exception as e:
+                st["last_msg"] = f"{_LOT_NAMES[g]}开奖数据没拿到: {e}"
+                continue
+            for d in draws:
+                try:
+                    dd = datetime.strptime(d["date"], "%Y-%m-%d")
+                except Exception:
+                    continue
+                if (now - dd).days > 2:          # 只推最近两天开的,老票不翻旧账
+                    continue
+                for t in tickets:
+                    if t["game"] != g or not _in_range(d["issue"], t.get("from"), t.get("to")):
+                        continue
+                    key = f"{t.get('id')}|{d['issue']}"
+                    if key in st["checked"]:
+                        continue
+                    saved = float(t.get("saved") or 0)
+                    if saved and datetime.fromtimestamp(saved).date() > dd.date():
+                        st["checked"][key] = "开奖后才加的"
+                        continue
+                    hits = []
+                    for bet in t.get("bets") or []:
+                        for h in _check_bet(g, bet, d, t.get("multiple")):
+                            hits.append((bet, h))
+                    st["checked"][key] = bool(hits)
+                    if not hits:
+                        continue
+                    lines, total, floating = [], 0.0, False
+                    for bet, (name, cnt, each) in hits:
+                        if each is None:
+                            floating = True
+                            lines.append(f"{name} {cnt} 注（浮动奖，以官方为准）")
+                        else:
+                            total += each * cnt
+                            lines.append(f"{name} {cnt} 注 × {each:g} 元")
+                    draw_txt = _fmt_nums(g, d["front"]) + (" + " + _fmt_nums(g, d["back"]) if d["back"] else "")
+                    mine = "\n".join(_fmt_nums(g, [int(x) for x in b.get("f") or []]) +
+                                     (" + " + _fmt_nums(g, [int(x) for x in b.get("b") or []]) if b.get("b") else "")
+                                     for b in {id(b): b for b, _ in hits}.values())
+                    head = f"🎉 {_LOT_NAMES[g]} 第{d['issue']}期 中奖了！"
+                    money = (f"合计 {total:,.0f} 元" if total >= 10 else f"合计 {total:g} 元") + ("（另有浮动奖）" if floating else "")
+                    msgs.append(f"{head}\n开奖号码：{draw_txt}\n中奖号码：{mine}\n" + "\n".join(lines) + f"\n{money}")
+        if msgs:
+            ids = _lot_channels()
+            for m in msgs:
+                if ids:
+                    send_to(ids, "彩票中奖", m)
+                st["pushed"] = (st["pushed"] + [{"at": stamp(), "text": m}])[-30:]
+            st["last_msg"] = f"推送了 {len(msgs)} 条中奖"
+        # checked 只留最近的
+        if len(st["checked"]) > 2000:
+            st["checked"] = dict(list(st["checked"].items())[-1000:])
+        st["last_check"] = stamp()
+        _write_json(LOTTERY_FILE, st)
+    except Exception as e:
+        log(f"彩票对奖出错: {e}")
+    finally:
+        _lot_lock.release()
+
+
+def _lottery_loop():
+    """晚上 21:20 ~ 23:59 每 10 分钟看一次(各彩种 21:15~21:30 开奖,公告一般 21:40 前后出),早上 8 点再补一次"""
+    time.sleep(60)
+    while True:
+        try:
+            now = datetime.now()
+            if _lot_state()["tickets"] and ((now.hour == 21 and now.minute >= 20) or now.hour in (22, 23)
+                                           or (now.hour == 8 and now.minute < 10)):
+                _lottery_check()
+        except Exception as e:
+            log(f"彩票对奖循环出错: {e}")
+        time.sleep(600)
+
+
 ACTIONS = {
     "ping": ping,
     "tasks.list": tasks_list,
@@ -10797,6 +11101,9 @@ ACTIONS = {
     "tixing.restart": tixing_restart,
     "tixing.settings": tixing_settings,
     "tixing.http": tixing_http,
+    "lottery.sync": lottery_sync,
+    "lottery.status": lottery_status,
+    "lottery.test": lottery_test,
 }
 
 
@@ -10814,6 +11121,14 @@ def handle_request(req: dict, via: str = "mqtt") -> dict:
         key = str(_board_cfg().get("key") or "")
         if not key or not hmac.compare_digest(token[4:].encode(), key.encode()):
             return {"ok": False, "msg": "空气连接码不对或已经换了,请重新复制"}
+        if action in ("lottery.sync", "lottery.status", "lottery.test"):
+            # 阿波 App 用同一个连接码同步彩票、开奖后中奖推送
+            try:
+                return {"ok": True, "data": ACTIONS[action](req.get("data") or {})}
+            except ApiError as e:
+                return {"ok": False, "msg": str(e)}
+            except Exception as e:
+                return {"ok": False, "msg": f"路由器出错: {e}"}
         if action != "air.status":
             return {"ok": False, "msg": "这个连接码只能看空气"}
         try:
