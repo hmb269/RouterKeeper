@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.3"
+VERSION = "13.4"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -392,6 +392,7 @@ def _send_one_webhook(w, title, content):
 PUSHCTL_FILE = os.path.join(BASE_DIR, "pushctl.json")
 _pc_cache = {"t": 0.0, "d": None}
 _pc_lock = threading.Lock()
+_pc_migrating = [False]
 
 
 def _pc_load():
@@ -401,6 +402,16 @@ def _pc_load():
         d.setdefault("seen", {})
         d.setdefault("to", {})
         _pc_cache.update(d=d, t=time.time())
+        if d.get("migrated") != 2 and not _pc_migrating[0]:
+            _pc_migrating[0] = True
+            try:
+                if _pc_migrate(d):
+                    _write_json(PUSHCTL_FILE, d)
+                    log("推给谁已经统一到推送管理(从各页面原来的设置搬过来)")
+            except Exception as e:
+                log(f"推送设置搬家出错: {e}")
+            finally:
+                _pc_migrating[0] = False
     return _pc_cache["d"]
 
 
@@ -430,6 +441,8 @@ def _push_allowed(source, title, content):
 def _push_route(source):
     """推送管理页里给这个来源指定的推送对象;没指定返回 None(用它自己原来的)"""
     if not source:
+        return None
+    if source.startswith(("rule:", "script:")):
         return None
     to = _pc_load().get("to", {}).get(source)
     return list(to) if to else None
@@ -1952,8 +1965,9 @@ def _presence_announce(text, kind):
     if _in_quiet(n):
         log(f"[在家] 免打扰时段,不推送:{text}")
         return
-    if n.get("channels"):
-        threading.Thread(target=send_to, args=(n["channels"], "在家检测", text), kwargs={"source": "presence"}, daemon=True).start()
+    ch = _push_route("presence") or n.get("channels")
+    if ch:
+        threading.Thread(target=send_to, args=(ch, "在家检测", text), kwargs={"source": "presence"}, daemon=True).start()
 
 
 def _presence_watch_loop():
@@ -2029,9 +2043,10 @@ def presence_notify(data):
 
 def presence_notify_test(data):
     n = _presence_notify_cfg()
-    if not n.get("channels"):
-        raise ApiError("先选推送渠道")
-    r = send_to(n["channels"], "在家检测", "测试:阿波到家了")
+    ch = _push_route("presence") or n.get("channels")
+    if not ch:
+        raise ApiError("先在推送管理里选推给谁")
+    r = send_to(ch, "在家检测", "测试:阿波到家了")
     bad = [x for x in r if not x["ok"]]
     if bad:
         raise ApiError("、".join(f"{x['name']}:{x['msg']}" for x in bad))
@@ -5057,8 +5072,9 @@ def _air_push_save(d):
         _write_json(AIR_FILE, c)
 
 
-def _air_send(title, text, force=False, ids=None):
-    ids = _air_channels() if ids is None else [str(x) for x in ids]
+def _air_send(title, text, force=False, ids=None, source="air:daily"):
+    route = _push_route(source)
+    ids = route or (_air_channels() if ids is None else [str(x) for x in ids])
     if not ids:
         if force:
             raise ApiError("还没选推送渠道")
@@ -5066,7 +5082,7 @@ def _air_send(title, text, force=False, ids=None):
 
     def go():
         try:
-            res = send_to(ids, title, text, source="air")
+            res = send_to(ids, title, text, source=source)
             bad = [r for r in res if not r.get("ok")]
             if bad:
                 log(f"[空气] 推送失败: {bad[0].get('msg')}")
@@ -5262,13 +5278,13 @@ def _air_alert(r, on, v):
             _air["pushed"][rid] = last
             return
         _air["pushed"][rid] = {"on": now, "max": v, "min": v}
-        _air_send(*_air_alert_msg(r, True, v), ids=ids)
+        _air_send(*_air_alert_msg(r, True, v), ids=ids, source=f"air:rule:{rid}")
     else:
         if not p["recover"] or not last.get("on") or last.get("skipped") or last.get("off"):
             return
         last["off"] = now
         mins = int((now - last["on"]) / 60)
-        _air_send(*_air_alert_msg(r, False, v, mins, last.get("max"), last.get("min")), ids=ids)
+        _air_send(*_air_alert_msg(r, False, v, mins, last.get("max"), last.get("min")), ids=ids, source=f"air:rule:{rid}")
 
 
 def air_rule_test(data):
@@ -5359,12 +5375,12 @@ def _air_tick():
     if host and p["offline"]:
         if gone >= AIR_OFFLINE_AFTER and not _air["offline_sent"]:
             _air["offline_sent"] = _air["last_ok_m"]
-            _air_send("⚠️ 大金空气传感器断线了",
+            _air_send(source="air:offline", title="⚠️ 大金空气传感器断线了", text=
                       f"\n已经 {_dur_cn(int(gone // 60))}取不到数据\n👉 灯常亮：卡在启动了，拔电再插上\n👉 灯全黑：等 1 分钟再看看")
         elif gone < 60 and _air["offline_sent"]:
             mins = int((mono - _air["offline_sent"]) / 60)
             _air["offline_sent"] = False
-            _air_send("✅ 大金空气传感器连上了", f"\n断了大约 {_dur_cn(max(1, mins))}，数据已经恢复")
+            _air_send("✅ 大金空气传感器连上了", f"\n断了大约 {_dur_cn(max(1, mins))}，数据已经恢复", source="air:offline")
     elif gone < 60:
         _air["offline_sent"] = False
     # 每日报告
@@ -5382,7 +5398,7 @@ def _air_tick():
                     _write_json(AIR_FILE, c)
                 r = _air_daily_text(dt)
                 if r:
-                    _air_send(*r)
+                    _air_send(*r, source="air:daily")
 
 
 def _board_data():
@@ -8577,6 +8593,9 @@ def _camh_cfg():
 
 
 def _camh_channels(c):
+    r = _push_route("camera")
+    if r:
+        return r
     if c.get("channels") is not None:
         return list(c["channels"])
     apps = list(_wecom_apps())
@@ -9361,6 +9380,9 @@ def _mi_token_path():
 
 
 def _mi_channels(c=None):
+    r = _push_route("milogin")
+    if r:
+        return r
     c = c if c is not None else _mi_cfg()
     if c.get("channels") is not None:
         return list(c["channels"])
@@ -10741,7 +10763,6 @@ def tixing_http(data):
 
 _PC_FIXED = [
     ("presence", "在家检测", "谁到家、谁出门"),
-    ("air", "空气提醒 / 早报", "大金空气传感器超标提醒、每天早报"),
     ("camera", "摄像头体检", "小米摄像头看不了 / 恢复"),
     ("milogin", "小米账号登录提醒", "米家登录失效 / 恢复"),
     ("lottery", "彩票中奖", "阿波 App 同步来的彩票，开奖后中了推送"),
@@ -10770,11 +10791,19 @@ def push_list(data=None):
     def add(key, label, group, desc=""):
         sv = seen.get(key) or {}
         items.append({"key": key, "label": label, "group": group, "desc": desc, "on": key not in off,
-                      "to": routes.get(key) or [], "default_to": _pc_default_names(key),
+                      "to": _pc_actual(key, routes), "default_to": "",
                       "count": sv.get("n", 0), "last_at": sv.get("at"), "last": sv.get("title") or sv.get("text") or ""})
 
     for k, label, desc in _PC_FIXED:
         add(k, label, "系统功能", desc)
+    try:
+        for r in _air_cfg()["rules"]:
+            add(f"air:rule:{r.get('id')}", r.get("name") or "虚拟传感器", "空气",
+                "虚拟传感器触发 / 恢复" + ("（这个传感器的推送在空气页关了）" if r.get("push") is False else ""))
+    except Exception:
+        pass
+    add("air:offline", "断线提醒", "空气", "大金传感器断线 / 恢复")
+    add("air:daily", "每日报告", "空气", "每天早上的空气报告")
     for r in _rules():
         steps = [r] + list(r.get("then") or [])
         pushes = any(st.get("action") == "message" for st in steps) or (r.get("notify_result") and r.get("channels"))
@@ -10791,6 +10820,103 @@ def push_list(data=None):
         add(k, label, group, "")
     chans = [{"id": c["id"], "name": c["name"]} for c in channels_list().get("channels", [])]
     return {"items": items, "off": len(off), "channels": chans}
+
+
+def _pc_actual(key, routes):
+    """这个推送现在推给谁(渠道 id 列表)。自动化、脚本存在它们自己那里,别的存在推送管理里"""
+    try:
+        if key.startswith("rule:"):
+            r = next((x for x in _rules() if f"rule:{x.get('id')}" == key), None)
+            ids = []
+            if r:
+                for st in [r] + list(r.get("then") or []):
+                    if st.get("action") == "message" or st is r:
+                        ids += st.get("channels") or []
+            return list(dict.fromkeys(ids))
+        if key.startswith("script:"):
+            sc = next((x for x in _read_json(SCRIPTS_FILE, {}).get("scripts", []) if f"script:{x.get('id')}" == key), None)
+            return list((sc or {}).get("channels") or [])
+    except Exception:
+        return []
+    return list(routes.get(key) or [])
+
+
+def _pc_legacy(key):
+    """搬家用:这个推送以前在各自页面里设的推给谁"""
+    try:
+        if key == "presence":
+            return list(_presence_notify_cfg().get("channels") or [])
+        if key == "camera":
+            c = _camh_cfg()
+            return list(c["channels"]) if c.get("channels") is not None else _air_channels()
+        if key == "milogin":
+            c = _mi_cfg()
+            return list(c["channels"]) if isinstance(c.get("channels"), list) else _air_channels()
+        if key in ("system", "air:offline", "air:daily", "lottery"):
+            return _air_channels()
+        if key.startswith("air:rule:"):
+            rid = key[len("air:rule:"):]
+            r = next((x for x in _air_cfg()["rules"] if str(x.get("id")) == rid), None)
+            if r and isinstance(r.get("to"), list):
+                return [str(x) for x in r["to"]]
+            return _air_channels()
+    except Exception:
+        pass
+    return []
+
+
+def _pc_migrate(d):
+    """13.4:推给谁统一到推送管理。把各页面原来的设置搬过来(只做一次)"""
+    if d.get("migrated") == 2:
+        return False
+    to = d.setdefault("to", {})
+    old_air = to.pop("air", None)
+    keys = ["presence", "camera", "milogin", "system", "lottery", "air:offline", "air:daily"]
+    try:
+        keys += [f"air:rule:{r.get('id')}" for r in _air_cfg()["rules"]]
+    except Exception:
+        pass
+    for k in keys:
+        if to.get(k):
+            continue
+        ids = list(old_air) if (old_air and k.startswith("air")) else _pc_legacy(k)
+        if ids:
+            to[k] = ids
+    # 自动化、脚本的推给谁存在它们自己那里:13.3 里在推送管理改过的写回去
+    for k in [k for k in list(to) if k.startswith(("rule:", "script:"))]:
+        try:
+            _pc_write_through(k, to.pop(k))
+        except Exception:
+            pass
+    d["migrated"] = 2
+    return True
+
+
+def _pc_write_through(key, to):
+    if key.startswith("rule:"):
+        rid = key[5:]
+        with _file_lock:
+            doc = _read_json(RULES_FILE, {"rules": []})
+            for r in doc.get("rules", []):
+                if str(r.get("id")) != rid:
+                    continue
+                if r.get("action") == "message" or r.get("channels") is not None:
+                    r["channels"] = list(to)
+                for st in r.get("then") or []:
+                    if st.get("action") == "message":
+                        st["channels"] = list(to)
+            _write_json(RULES_FILE, doc)
+        return True
+    if key.startswith("script:"):
+        sid = key[7:]
+        with _file_lock:
+            doc = _read_json(SCRIPTS_FILE, {})
+            for sc in doc.get("scripts", []):
+                if str(sc.get("id")) == sid:
+                    sc["channels"] = list(to)
+            _write_json(SCRIPTS_FILE, doc)
+        return True
+    return False
 
 
 def _pc_default_names(key):
@@ -10828,14 +10954,17 @@ def push_route(data):
     bad = [x for x in to if x not in valid]
     if bad:
         raise ApiError("没有这个推送渠道：" + "、".join(bad))
-    with _pc_lock:
-        d = _pc_load()
-        if to:
-            d["to"][key] = to
-        else:
-            d["to"].pop(key, None)
-        _write_json(PUSHCTL_FILE, d)
-        _pc_cache.update(d=d, t=time.time())
+    if key.startswith(("rule:", "script:")):
+        _pc_write_through(key, to)
+    else:
+        with _pc_lock:
+            d = _pc_load()
+            if to:
+                d["to"][key] = to
+            else:
+                d["to"].pop(key, None)
+            _write_json(PUSHCTL_FILE, d)
+            _pc_cache.update(d=d, t=time.time())
     cloud_dirty()
     return {"key": key, "to": to}
 
@@ -10996,6 +11125,9 @@ def lottery_test(data):
 
 
 def _lot_channels():
+    r = _push_route("lottery")
+    if r:
+        return r
     chans = channels_list().get("channels", [])
     mine = [c["id"] for c in chans if "我的" in c.get("name", "")]
     if mine:
