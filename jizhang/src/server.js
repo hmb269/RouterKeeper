@@ -2,28 +2,61 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "2.7";
+const VERSION = "4.21";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
-const DEF_CATS = [
-  ["吃喝", "out"], ["买菜", "out"], ["交通", "out"], ["购物", "out"], ["日用", "out"], ["住房", "out"],
-  ["医疗", "out"], ["孩子", "out"], ["人情", "out"], ["娱乐", "out"], ["话费网费", "out"], ["其它", "out"],
-  ["工资", "in"], ["红包转账", "in"], ["其它收入", "in"],
-];
-// 没有你自己的规则时，按这些字眼先分（AI 都不用叫）
+// 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
+const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
+const IN_CATS = ["工资", "兼职", "理财", "礼金", "其它", "薅羊毛"];
+const DEF_CATS = [...OUT_CATS.map(n => [n, "out"]), ...IN_CATS.map(n => [n, "in"])];
+const CATV = 2;   // 分类版本：2 = 鲨鱼记账那套
+// 老分类 → 新分类（升级时旧账、记住的改法、分类预算都跟着改名）
+const OLD_MAP = { out: { 吃喝: "餐饮", 人情: "礼金", 话费网费: "通讯" }, in: { 红包转账: "礼金", 其它收入: "其它" } };
+// 没有你自己的规则时，按这些字眼先分（AI 都不用叫）。从上往下，先对上的算
 const KW = [
-  ["吃喝", /早餐|早饭|午饭|午餐|中饭|晚饭|晚餐|夜宵|宵夜|外卖|饭|面|粉|粥|包子|饺子|馒头|火锅|烧烤|奶茶|咖啡|瑞幸|星巴克|蜜雪|喜茶|茶颜|饮料|可乐|零食|水果|蛋糕|麦当劳|肯德基|汉堡|餐|酒|小吃|美团外卖|饿了么|食堂/],
-  ["买菜", /买菜|菜市场|菜场|蔬菜|猪肉|牛肉|鸡蛋|大米|面粉|食用油|生鲜|朴朴|叮咚|盒马|永辉|超市买菜/],
-  ["交通", /打车|滴滴|出租|地铁|公交|高铁|火车|机票|飞机|加油|油费|停车|过路费|高速|洗车|充电桩|共享单车|哈啰|单车|ETC|车费|保养|车险/],
-  ["住房", /房租|物业|水费|电费|燃气|煤气|暖气|水电|房贷|装修|维修/],
-  ["医疗", /药|医院|门诊|挂号|体检|看病|牙|诊所|医保/],
-  ["孩子", /孩子|小孩|宝宝|幼儿园|学费|补习|培训班|奶粉|尿不湿|纸尿裤|玩具|绘本|童装|文具|作业本/],
-  ["人情", /红包|份子|礼金|随礼|请客|礼物|送礼|孝敬|给妈|给爸/],
-  ["娱乐", /电影|游戏|KTV|唱歌|旅游|门票|景区|会员|视频会员|爱奇艺|腾讯视频|优酷|网易云|健身|桌游|剧本杀/],
-  ["话费网费", /话费|流量|宽带|手机费|网费|充值话费/],
-  ["日用", /纸巾|卫生纸|洗衣液|洗发水|沐浴露|牙膏|牙刷|洗洁精|垃圾袋|日用|电池|灯泡/],
-  ["购物", /淘宝|京东|拼多多|天猫|衣服|裤子|鞋|包|外套|夹克|羽绒服|大衣|卫衣|毛衣|衬衫|T恤|裙|袜|帽|内衣|睡衣|化妆品|护肤|手机|电脑|耳机|家电|网购|唯品会|抖音商城|优衣库|UNIQLO|ZARA|H&M|耐克|Nike|阿迪|安踏|李宁/i],
+  ["液化气", /液化气|煤气罐|换气|燃气罐/],
+  ["水电", /水费|电费|燃气费|燃气|天然气|暖气|水电|电网|国家电网|自来水/],
+  ["加油", /加油|油费|中石化|中石油|壳牌|充电桩|充电费/],
+  ["汽车用品", /车载|行车记录仪|脚垫|座套|雨刷|玻璃水|机油|车蜡|汽车用品/],
+  ["汽车", /停车|过路费|高速费|洗车|保养|车险|年检|ETC|违章|罚款|车位|轮胎|4S/],
+  ["交通", /打车|滴滴|出租|地铁|公交|高铁|火车|动车|机票|飞机|共享单车|哈啰|单车|车费|车票|大巴|顺风车|花小猪|曹操出行/],
+  ["花呗", /花呗/],
+  ["京东白条", /白条/],
+  ["党费", /党费/],
+  ["快递", /快递|顺丰|邮费|运费|寄件|中通|圆通|韵达|申通|EMS|邮政/],
+  ["通讯", /话费|流量|宽带|手机费|网费|充值话费|移动|联通|电信/],
+  ["彩票", /彩票|双色球|大乐透|刮刮乐|体彩|福彩/],
+  ["捐赠", /捐款|捐赠|公益|慈善|水滴筹|轻松筹/],
+  ["美容", /理发|剪发|美发|美甲|化妆品|护肤|面膜|口红|美容|洗发水/],
+  ["日用", /纸巾|卫生纸|洗衣液|沐浴露|牙膏|牙刷|洗洁精|垃圾袋|日用|电池|灯泡/],
+  ["烟酒", /香烟|烟草|买烟|包烟|条烟|白酒|啤酒|红酒|洋酒|黄酒|米酒|茅台|五粮液|二锅头/],
+  ["酒水饮料", /饮料|可乐|雪碧|矿泉水|纯净水|果汁|奶茶|咖啡|瑞幸|星巴克|蜜雪|喜茶|茶颜|霸王茶姬|古茗|茶百道|酸奶|牛奶/],
+  ["水果", /水果|苹果|香蕉|橙|橘|葡萄|西瓜|草莓|芒果|榴莲|车厘子|樱桃|梨|桃|荔枝|龙眼|柚/],
+  ["零食", /零食|薯片|饼干|糖|巧克力|坚果|瓜子|辣条|面包|蛋糕|甜品|冰淇淋|雪糕|良品铺子|三只松鼠|百草味|好想你/],
+  ["蔬菜", /蔬菜|青菜|白菜|生菜|菠菜|土豆|番茄|西红柿|黄瓜|萝卜|茄子|豆角|芹菜|韭菜|葱|姜|蒜/],
+  ["买菜", /买菜|菜市场|菜场|猪肉|牛肉|羊肉|鸡肉|鸡蛋|鲜鱼|活虾|大米|面粉|食用油|生鲜|朴朴|叮咚|盒马|永辉|小象超市|超市买菜/],
+  ["餐饮", /早餐|早饭|午饭|午餐|中饭|晚饭|晚餐|夜宵|宵夜|外卖|饭|面|粉|粥|包子|饺子|馒头|火锅|烧烤|麦当劳|肯德基|汉堡|餐|小吃|美团外卖|饿了么|食堂|螺蛳粉|老友粉/],
+  ["医疗", /药|医院|门诊|挂号|体检|看病|牙|诊所|医保|核酸|疫苗/],
+  ["孩子", /孩子|小孩|宝宝|幼儿园|奶粉|尿不湿|纸尿裤|玩具|绘本|童装/],
+  ["学习", /学费|补习|培训|课程|网课|考试|报名费|文具|作业本|笔记本|教材/],
+  ["书籍", /书|图书|当当|电子书|Kindle|杂志/i],
+  ["长辈", /孝敬|给妈|给爸|爸妈|父母|爷爷|奶奶|外公|外婆/],
+  ["礼金", /红包|份子|礼金|随礼|压岁钱|喜钱/],
+  ["礼物", /礼物|送礼|礼品|鲜花|花束/],
+  ["社交", /请客|聚餐|聚会|AA|团建/],
+  ["社团", /会费|社团|俱乐部|协会/],
+  ["旅行", /旅游|旅行|门票|景区|酒店|民宿|住宿|携程|飞猪|去哪儿/],
+  ["运动", /健身|游泳|球馆|羽毛球|篮球|跑步|瑜伽|运动|迪卡侬|Keep/i],
+  ["娱乐", /电影|游戏|KTV|唱歌|会员|视频会员|爱奇艺|腾讯视频|优酷|网易云|B站|桌游|剧本杀|按摩|足浴/i],
+  ["数码", /手机|电脑|耳机|平板|iPad|充电器|数据线|键盘|鼠标|硬盘|U盘|相机|手表|Apple|华为|小米/i],
+  ["电器", /家电|电视|冰箱|洗衣机|空调|微波炉|电饭煲|吹风机|净化器|热水器|扫地机/],
+  ["办公", /打印|复印|办公|文件夹|A4/],
+  ["维修", /维修|修理|修车|换锁|开锁|装修|上门/],
+  ["住房", /房租|物业|房贷|租金|中介/],
+  ["居家", /家具|家居|床|沙发|窗帘|锅|碗|收纳|宜家|无印良品|被子|枕头/],
+  ["服饰", /衣服|裤子|鞋|外套|夹克|羽绒服|大衣|卫衣|毛衣|衬衫|T恤|裙|袜|帽|内衣|睡衣|优衣库|UNIQLO|ZARA|H&M|耐克|Nike|阿迪|安踏|李宁/i],
+  ["购物", /淘宝|京东|拼多多|天猫|网购|唯品会|抖音商城|包/],
 ];
-const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["红包转账", /红包|转账|收款|别人转/]];
+const KW_IN = [["工资", /工资|薪水|奖金|绩效|年终奖|报销/], ["兼职", /兼职|副业|稿费|外快|私活/], ["理财", /利息|理财|收益|分红|基金|股票|余额宝/], ["礼金", /红包|转账|收款|别人转|礼金|压岁钱/], ["薅羊毛", /返现|返利|羊毛|签到|奖励金|红包雨|立减/]];
 
 export default {
   async fetch(req, env, ctx) {
@@ -81,7 +114,14 @@ async function route(req, env, ctx) {
   if (!path.startsWith("/api/")) return text("找不到这个页面", 404);
   {
     const sm = path.match(/^\/api\/s\/([A-Za-z0-9]{6,20})$/);
-    if (sm) return shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
+    if (sm) {
+      const r = await shortcutApi(req, env, sm[1], url).catch(e => text("出错了：" + errText(e), 500));
+      // 记下快捷指令这次回了什么，打开记账本时在页面上再弹一次（快捷指令的通知可能没弹出来，或者被跳转盖住了）
+      if (r.status !== 401 && !r.headers.get("x-jz-quiet")) {
+        try { const t = await r.clone().text(); await env.DB.put("last:" + sm[1], JSON.stringify({ msg: t.slice(0, 300), at: Date.now(), ok: r.status < 400 }), { expirationTtl: 600 }); } catch {}
+      }
+      return r;
+    }
   }
   if (method !== "GET" && method !== "POST") return json({ error: "不支持" }, 405);
   let body = {};
@@ -97,10 +137,10 @@ async function route(req, env, ctx) {
   /* ----- 管理员 ----- */
   if (path === "/api/admin/login") {
     if (!env.ADMIN_PASSWORD) return json({ error: "还没设置管理密码：到 Worker 的「设置 → 变量和机密」添加机密 ADMIN_PASSWORD" }, 400);
-    const lock = await checkLock(env, ip);
+    const lock = await checkLock(env, "a", ip);
     if (lock) return json({ error: lock }, 429);
-    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, ip) }, 401);
-    await clearFail(env, ip);
+    if (!safeEq(String(body.pass || ""), env.ADMIN_PASSWORD)) return json({ error: await addFail(env, "a", ip) }, 401);
+    await clearFail(env, "a", ip);
     const tok = await sign(env, { k: "a", exp: Date.now() + 30 * 864e5 });
     return json({ ok: true }, 200, [cookie("jz_a", tok, 30 * 86400)]);
   }
@@ -117,10 +157,16 @@ async function route(req, env, ctx) {
     if (!u) return json({ error: "链接无效，可能已经换了新链接，问问帮你设置的人" }, 404);
     const act = m[2] || "";
     if (act === "login") {
-      const lock = await checkLock(env, ip);
-      if (lock) return json({ error: lock }, 429);
-      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) return json({ error: await addFail(env, ip) }, 401);
-      await clearFail(env, ip);
+      // 每个账本分开锁；这个浏览器登着管理页的（就是你自己）不锁，反正管理员本来就能给他重设密码
+      const adm = await isAdmin(env, req);
+      const lock = adm ? null : await checkLock(env, u.id, ip);
+      if (lock) return json({ error: lock + "。忘了密码可以找管理员在管理页解锁或重设" }, 429);
+      if (u.ph && (await hashPass(u.salt, String(body.pass || ""))) !== u.ph) {
+        await track(env, u, req, ip, "fail").catch(() => {});
+        return json({ error: await addFail(env, u.id, ip, adm) }, 401);
+      }
+      await clearFail(env, u.id, ip);
+      await track(env, u, req, ip, "login").catch(() => {});
       const tok = await sign(env, { k: "u", uid: u.id, v: u.ver, exp: Date.now() + 400 * 864e5 });
       return json({ ok: true }, 200, [cookie("jz_u", tok, 400 * 86400)]);
     }
@@ -128,9 +174,123 @@ async function route(req, env, ctx) {
       const s = await verify(env, getCookie(req, "jz_u"));
       if (!s || s.k !== "u" || s.uid !== u.id || s.v !== u.ver) return json({ error: "login" }, 401);
     }
+    // 记一下用什么设备打开的（快捷指令走的是另一个地址，不记）
+    if (act === "" && !url.searchParams.has("poll")) await track(env, u, req, ip, "open").catch(() => {});
     return userApi(act, body, env, u, url);
   }
   return json({ error: "找不到" }, 404);
+}
+
+/* ---------- 登录设备：什么设备、在哪、什么网络；陌生设备打开就推送给你 ---------- */
+function devOf(req) {
+  const ua = String(req.headers.get("user-agent") || "");
+  let hint = {};
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get(DEV_HDR) || "{}")) || {}; } catch {}
+  let os = "未知设备", m;
+  if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
+    // 按屏幕大小猜大概是哪款 iPhone
+    const IP = { "320x568@2": "SE 一代/5s", "375x667@2": "6/7/8/SE", "414x736@3": "6/7/8 Plus", "375x812@3": "X/XS/11 Pro/12 mini/13 mini", "414x896@2": "XR/11", "414x896@3": "XS Max/11 Pro Max",
+      "390x844@3": "12/13/14/16e", "428x926@3": "12/13 Pro Max/14 Plus", "393x852@3": "14 Pro/15/15 Pro/16", "430x932@3": "14 Pro Max/15 Plus/15 Pro Max/16 Plus", "402x874@3": "16 Pro/17/17 Pro", "440x956@3": "16 Pro Max/17 Pro Max", "420x912@3": "Air" };
+    const sc = String(hint.s || "").replace(/^(\d+)x(\d+)@(\d).*$/, (_, w, h, r) => `${Math.min(w, h)}x${Math.max(w, h)}@${r}`);
+    os = `iPhone${IP[sc] ? " " + IP[sc] : ""} · iOS ${m[1]}${m[2] && m[2] !== "0" ? "." + m[2] : ""}`;
+  }
+  else if ((m = ua.match(/iPad.*? OS (\d+)_?(\d+)?/))) os = `iPad · iPadOS ${m[1]}`;
+  else if (/Android/.test(ua)) {
+    m = ua.match(/Android ([\d.]+)/);
+    let model = String(hint.model || "");
+    if (!model) { const mm = ua.match(/Android [\d.]+;(?:\s*[^;)]*;)*?\s*([^;)]+?)(?:\s+Build\/|\))/); if (mm && mm[1] !== "K" && !/^wv$|^[a-z]{2}[-_][A-Za-z]{2}$/.test(mm[1])) model = mm[1]; }
+    os = `安卓${model ? " · " + model : ""}${m ? " · Android " + m[1].split(".")[0] : ""}`;
+  } else if (/Macintosh/.test(ua)) os = hint.tp > 1 ? "iPad（桌面模式）" : "Mac 电脑";
+  else if (/Windows/.test(ua)) os = "Windows 电脑";
+  else if (/Linux/.test(ua)) os = "Linux";
+  const br = /MicroMessenger/.test(ua) ? "微信里打开" : /wxwork/.test(ua) ? "企业微信里打开" : /\bQQ\//.test(ua) ? "QQ 里打开" : /MQQBrowser/.test(ua) ? "QQ 浏览器"
+    : /UCBrowser/.test(ua) ? "UC 浏览器" : /Quark/.test(ua) ? "夸克" : /baiduboxapp/.test(ua) ? "百度 App" : /HuaweiBrowser/.test(ua) ? "华为浏览器"
+    : /MiuiBrowser/.test(ua) ? "小米浏览器" : /HeyTapBrowser/.test(ua) ? "OPPO 浏览器" : /VivoBrowser/.test(ua) ? "vivo 浏览器" : /EdgiOS|EdgA|Edg\//.test(ua) ? "Edge"
+    : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox/.test(ua) ? "Firefox" : /Safari/.test(ua) ? (hint.pwa ? "主屏幕图标" : "Safari") : hint.pwa ? "主屏幕图标" : "浏览器";
+  const cf = req.cf || {};
+  const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
+  return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
+}
+// 可信设备按「哪种设备 + 屏幕大小」认：系统升级、换浏览器（Safari / 主屏幕图标）、换网络都还算同一台
+function devKey(d) { return String(d.os || "").replace(/\s·\s(iOS|iPadOS|Android)\s[\d.]+$/, "") + "|" + String(d.scr || "").replace(/@.*$/, ""); }
+// 旧的记录里没有「可信设备」：只把最常用的那台（和用过 3 次以上的）当可信，偶尔冒出来的设备不算，到管理页自己决定
+function accFix(A) {
+  A = A && typeof A === "object" ? A : {};
+  if (!Array.isArray(A.list)) A.list = [];
+  if (!A.nt || typeof A.nt !== "object") A.nt = {};
+  if (!A.trust || typeof A.trust !== "object") {
+    A.trust = {};
+    const n = {}, info = {};
+    for (const x of A.list) if (x.kind !== "fail") { const k = devKey(x); n[k] = (n[k] || 0) + 1; info[k] = info[k] ? { ...info[k], t: x.t } : { t: x.t, os: x.os, last: x.t }; }
+    const ks = Object.keys(n).sort((a, b) => n[b] - n[a]);
+    ks.forEach((k, i) => { if (i === 0 || n[k] >= 3) A.trust[k] = { ...info[k], auto: 1 }; });
+  }
+  delete A.devs;
+  return A;
+}
+const accSeen = new Map();
+async function track(env, u, req, ip, kind) {
+  const d = devOf(req), dk = devKey(d), now = Date.now();
+  // 同一台设备、同一个浏览器、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + dk + "|" + d.br + "|" + ip;
+  if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
+  const A = accFix(await getJ(env, "acc:" + u.id, null));
+  const last = A.list.find(x => x.kind !== "fail" && devKey(x) === dk && x.br === d.br && x.ip === ip);
+  if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
+  accSeen.set(mk, now);
+  // 第一次有人用：那台就是他自己的，直接当可信
+  if (kind !== "fail" && !Object.keys(A.trust).length && !A.list.some(x => x.kind !== "fail")) A.trust[dk] = { t: now, os: d.os, auto: 1 };
+  const ok = !!A.trust[dk];
+  if (ok && kind !== "fail") Object.assign(A.trust[dk], { last: now, os: d.os });
+  A.list.unshift({ t: now, kind, ip, ...d, ...(ok ? {} : { neu: 1 }) });
+  A.list = A.list.slice(0, 40);
+  const tk = Object.keys(A.trust);
+  if (tk.length > 30) for (const k of tk.sort((a, b) => (A.trust[a].last || A.trust[a].t) - (A.trust[b].last || A.trust[b].t)).slice(0, tk.length - 30)) delete A.trust[k];
+  for (const k of Object.keys(A.nt)) if (now - A.nt[k] > 7 * 864e5) delete A.nt[k];
+  const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
+  let msg = "";
+  // 陌生设备：同一台一天最多推一次，直到你把它设成可信
+  if (!ok && kind !== "fail" && now - (A.nt[dk] || 0) > 20 * 3600e3) {
+    A.nt[dk] = now;
+    msg = `🔔 「${u.name}」的${APP_NAME}在一台陌生设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n是他们自己的：到管理页点名字下面的「📱」那一栏，把这台设成可信设备，以后就不推了。\n不是的话：${accFixHint(u)}`;
+  }
+  if (kind === "fail") {
+    const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
+    if (n === 3) msg = `⚠️ 「${u.name}」的${APP_NAME} 1 小时内输错密码 ${n} 次\n${desc}`;
+  }
+  await putJ(env, "acc:" + u.id, A);
+  if (msg) await accNotify(env, msg).catch(() => {});
+}
+// 管理页用：打开记录 + 可信设备
+function accView(A) {
+  A = accFix(A);
+  return {
+    list: A.list.map(x => ({ ...x, dk: devKey(x), ok: !!A.trust[devKey(x)] })),
+    trust: Object.entries(A.trust).map(([dk, v]) => ({ dk, os: v.os, t: v.t, last: v.last || 0, auto: !!v.auto })).sort((a, b) => (b.last || b.t) - (a.last || a.t)),
+  };
+}
+async function accTrust(env, uid, dk, on) {
+  const A = accFix(await getJ(env, "acc:" + uid, null));
+  dk = String(dk || "").slice(0, 120);
+  if (!dk) throw new Error("没选设备");
+  if (on) { const x = A.list.find(y => devKey(y) === dk); A.trust[dk] = { t: Date.now(), os: x ? x.os : dk.split("|")[0], last: x ? x.t : 0 }; delete A.nt[dk]; }
+  else delete A.trust[dk];
+  await putJ(env, "acc:" + uid, A);
+}
+function accLast(A) {
+  if (!A) return null;
+  A = accFix(A);
+  const l = A.list.find(x => x.kind !== "fail");
+  const bad = A.list.filter(x => x.neu && Date.now() - x.t < 7 * 864e5 && !A.trust[devKey(x)]).length;
+  return l ? { t: l.t, os: l.os, br: l.br, where: l.where, neu: !A.trust[devKey(l)], bad } : bad ? { bad } : null;
+}
+const DEV_HDR = "x-jz-dev", APP_NAME = "记账本";
+const accFixHint = u => "到管理页给 TA 改密码（他所有手机都要重新登录），必要时换个新链接。";
+// 推送到管理页「登录提醒」里设的地方
+async function accNotify(env, text) {
+  const cfg = await getCfg(env);
+  if (!cfg.alert) throw new Error("还没设登录提醒推送");
+  await sendPush(env, cfg, cfg.alert, "记账本登录提醒", text);
 }
 
 /* ---------- 账目存储：每人每月一个 KV（e:<uid>:<YYYY-MM>），另有月份目录 mi:<uid> ---------- */
@@ -144,10 +304,35 @@ async function putMonth(env, uid, ym, list) {
 }
 async function getSet(env, uid) {
   const s = await getJ(env, "set:" + uid, null) || {};
-  if (!Array.isArray(s.cats) || !s.cats.length) s.cats = DEF_CATS.map(([n, k]) => ({ n, k }));
+  const fresh = !Array.isArray(s.cats) || !s.cats.length;
+  if (fresh) s.cats = DEF_CATS.map(([n, k]) => ({ n, k }));
   s.rules = s.rules && typeof s.rules === "object" ? s.rules : {};
   s.budget = Number(s.budget) || 0;
+  s.cb = s.cb && typeof s.cb === "object" ? s.cb : {};
+  if (s.cv !== CATV) { if (!fresh) await upgradeCats(env, uid, s); s.cv = CATV; await putJ(env, "set:" + uid, s); }
   return s;
+}
+// 升级到鲨鱼记账那套分类：老分类改名（吃喝→餐饮、人情→礼金、话费网费→通讯、红包转账→礼金、其它收入→其它），
+// 鲨鱼有的分类都加上，你自己加的分类留着放后面；旧账和「记住的改法」跟着改名
+async function upgradeCats(env, uid, s) {
+  const to = (n, k) => OLD_MAP[k][n] || n;
+  const mine = s.cats.map(c => ({ n: to(c.n, c.k), k: c.k }));
+  const cats = DEF_CATS.map(([n, k]) => ({ n, k }));
+  for (const c of mine) if (!cats.some(x => x.n === c.n && x.k === c.k)) cats.push(c);
+  s.cats = cats;
+  for (const [kw, c] of Object.entries(s.rules)) s.rules[kw] = OLD_MAP.out[c] || OLD_MAP.in[c] || c;
+  const mi = await getJ(env, "mi:" + uid, {});
+  for (const ym of Object.keys(mi)) {
+    const list = await getMonth(env, uid, ym);
+    let ch = false;
+    for (const e of list) { const n = to(e.c, e.k === "in" ? "in" : "out"); if (n !== e.c) { e.c = n; ch = true; } }
+    if (ch) await putJ(env, `e:${uid}:${ym}`, list);
+  }
+}
+// 兜底分类：认不出时放这里（支出、收入都叫「其它」）
+function otherCat(set, k) {
+  const names = set.cats.filter(c => c.k === k).map(c => c.n);
+  return names.includes("其它") ? "其它" : names.includes("其它收入") ? "其它收入" : names[names.length - 1] || "其它";
 }
 // 把一笔账整理干净（金额用「分」存）
 function cleanEntry(e, set) {
@@ -158,7 +343,7 @@ function cleanEntry(e, set) {
   const d = /^\d{4}-\d\d-\d\d$/.test(e.d || "") ? e.d : t0.ymd;
   const t = /^\d\d:\d\d$/.test(e.t || "") ? e.t : t0.hm;
   const names = set.cats.filter(c => c.k === k).map(c => c.n);
-  const c = names.includes(e.c) ? e.c : k === "in" ? (names.includes("其它收入") ? "其它收入" : names[names.length - 1] || "其它收入") : (names.includes("其它") ? "其它" : names[names.length - 1] || "其它");
+  const c = names.includes(e.c) ? e.c : otherCat(set, k);
   const out = { id: /^[a-z0-9]{6,16}$/.test(e.id || "") ? e.id : rid(10), d, t, a, k, c, n: String(e.n || "").trim().slice(0, MAX_NAME) || c };
   const memo = String(e.m || "").trim().slice(0, MAX_MEMO);
   if (memo) out.m = memo;
@@ -169,14 +354,30 @@ function cleanEntry(e, set) {
   return out;
 }
 // 存几笔（可能跨月）
-async function saveEntries(env, uid, items) {
+// 一次存好几个月：每个月写一次，月份目录（mi）最后只写一次 —— Cloudflare KV 同一个键 1 秒内只能写 1 次，
+// 以前每个月都写一遍目录，导入一整年就会报「429 Too Many Requests」
+// touch：顺便把这几个月在目录里的笔数也对一遍（上次导入半路出错留下的，再导一次就修好）
+async function saveEntries(env, uid, items, touch = []) {
   const by = {};
   for (const e of items) (by[e.d.slice(0, 7)] = by[e.d.slice(0, 7)] || []).push(e);
-  for (const [ym, list] of Object.entries(by)) {
+  const mi = await getJ(env, "mi:" + uid, {}), mi0 = JSON.stringify(mi);
+  for (const ym of new Set([...Object.keys(by), ...touch])) {
     const cur = await getMonth(env, uid, ym);
-    for (const e of list) { const i = cur.findIndex(x => x.id === e.id); if (i >= 0) cur[i] = e; else cur.push(e); }
-    await putMonth(env, uid, ym, cur);
+    if (by[ym]) {
+      for (const e of by[ym]) { const i = cur.findIndex(x => x.id === e.id); if (i >= 0) cur[i] = e; else cur.push(e); }
+      cur.sort((a, b) => (b.d + b.t).localeCompare(a.d + a.t));
+      await putJ(env, `e:${uid}:${ym}`, cur);
+    }
+    if (cur.length) mi[ym] = cur.length; else delete mi[ym];
   }
+  if (JSON.stringify(mi) !== mi0) await putJ(env, "mi:" + uid, mi);
+}
+// 一看商家就知道分类的：比 AI 的猜测优先（你自己改出来的规则还是排最前）
+const SURE = [["买菜", /小象超市/]];
+function sureCat(name, kind, set) {
+  if (kind === "in") return null;
+  for (const [c, re] of SURE) if (re.test(String(name || "")) && set.cats.some(x => x.n === c && x.k === "out")) return c;
+  return null;
 }
 // 按你的规则 / 常见字眼分类；分不出来返回 null
 function guessCat(name, kind, set) {
@@ -186,11 +387,11 @@ function guessCat(name, kind, set) {
   // 你记住的改法：好几条都对得上，用字最多（最具体）的那条
   const hit = Object.entries(set.rules).filter(([kw, c]) => kw && s.includes(kw) && has(c)).sort((a, b) => b[0].length - a[0].length)[0];
   if (hit) {
-    // 规则是「美团 → 买菜」，但名字里除了「美团」还写了「外卖」「午饭」这种更具体的字：按那个字分（美团外卖 → 吃喝）
+    // 规则是「美团 → 买菜」，但名字里除了「美团」还写了「外卖」「午饭」这种更具体的字：按那个字分（美团外卖 → 餐饮）
     const more = byWord(s.split(hit[0]).join(" "));
     return more && more !== hit[1] ? more : hit[1];
   }
-  return byWord(s);
+  return sureCat(s, kind, set) || byWord(s);
 }
 
 /* ---------- 一句话记账：简单的自己认，复杂的交给 AI ---------- */
@@ -246,7 +447,7 @@ function quickParse(say, set) {
   if (/今天|昨天|前天|号|月|周|星期/.test(name)) return null;
   const kind = /工资|薪水|奖金|收到|收入|报销|退款/.test(name) ? "in" : "out";
   const c = guessCat(name, kind, set);
-  const e = { n: name, a: Math.round(amt * 100), k: kind, c: c || (kind === "in" ? "其它收入" : "其它"), q: c ? 0 : 1 };
+  const e = { n: name, a: Math.round(amt * 100), k: kind, c: c || otherCat(set, kind), q: c ? 0 : 1 };
   if (day) e.d = localParts(Date.now() - day * 864e5).ymd;
   if (when) e.t = when;
   return [e];
@@ -264,8 +465,9 @@ function aiPrompt(set) {
 - 中文数字要换成数字：两百一=210，三块五=3.5，一百二=120，两百零六点四五=206.45，十二块八毛五=12.85。
 - 「收到/工资/奖金/报销/别人转给我」是收入 kind=in，其它都是支出 kind=out。
 - 说了「早上/中午/晚上」但没说几点，time 用 08:00 / 12:00 / 19:00。
+- 说了在哪家店、哪个商家（比如「在小象超市买东西」），name 就写店名「小象超市」，不要只写分类名。
 - 拿不准分类就选「其它」。
-例子：「早上包子八块，打车二十三，晚上跟老婆吃火锅两百一」→ {"items":[{"name":"早餐 包子","amount":8,"kind":"out","cat":"吃喝","date":"${t.ymd}","time":"08:00"},{"name":"打车","amount":23,"kind":"out","cat":"交通","date":"${t.ymd}","time":null},{"name":"火锅","amount":210,"kind":"out","cat":"吃喝","date":"${t.ymd}","time":"19:00"}]}`;
+例子：「早上包子八块，打车二十三，晚上跟老婆吃火锅两百一」→ {"items":[{"name":"早餐 包子","amount":8,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"08:00"},{"name":"打车","amount":23,"kind":"out","cat":"交通","date":"${t.ymd}","time":null},{"name":"火锅","amount":210,"kind":"out","cat":"餐饮","date":"${t.ymd}","time":"19:00"}]}`;
 }
 function itemsFromAI(o, set, src) {
   const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
@@ -277,9 +479,11 @@ function itemsFromAI(o, set, src) {
     const name = String(x.name || "").trim().slice(0, MAX_NAME);
     let c = set.cats.some(cc => cc.n === x.cat && cc.k === k) ? x.cat : null;
     const g = guessCat(name, k, set);
+    const sure = sureCat(name, k, set);
+    if (sure) c = sure;                                                      // 小象超市这种：不管 AI 怎么猜都归买菜
     if (g && Object.keys(set.rules).some(kw => name.includes(kw))) c = g;   // 你自己的规则优先
     if (!c) c = g;
-    const e = { n: name, a: Math.round(amt * 100), k, c: c || (k === "in" ? "其它收入" : "其它"), q: c && c !== "其它" ? 0 : 1, s: src };
+    const e = { n: name, a: Math.round(amt * 100), k, c: c || otherCat(set, k), q: c && c !== "其它" ? 0 : 1, s: src };
     if (x.memo && String(x.memo).trim() !== name) e.m = String(x.memo).trim().slice(0, 40);
     if (/^\d{4}-\d\d-\d\d$/.test(x.date || "") && x.date <= localParts(Date.now()).ymd) e.d = x.date;
     if (/^\d\d:\d\d$/.test(x.time || "")) e.t = x.time;
@@ -308,11 +512,54 @@ function aiText(r) {
   if (typeof c === "string") return c;
   return r.output_text || "";
 }
+// AI 回的 JSON 常常不规范：带说明文字、代码块、<|begin_of_box|>、单引号、中文引号、注释、没加引号的键、多余逗号……
+// 先按标准解析，不行就修一修再解析；一个都解析不出来才报错（报中文，不把 JSON.parse 的英文原样甩给用户）
+function cleanAIText(t) {
+  return String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/<\|[a-z_]+\|>/gi, "").replace(/```[a-zA-Z]*/g, "");
+}
+// 从 a 开始找到配对的括号（跳过字符串里的括号）；没配上（被截断）就补上缺的括号
+function jsonSpan(t, a) {
+  const st = []; let q = "", esc = false;
+  for (let i = a; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === q) q = ""; continue; }
+    if (c === '"') q = c;
+    else if (c === "{" || c === "[") st.push(c === "{" ? "}" : "]");
+    else if (c === "}" || c === "]") { if (st.pop() !== c) return null; if (!st.length) return t.slice(a, i + 1); }
+  }
+  return st.length && st.length < 6 ? t.slice(a).replace(/[,\s]+$/, "") + st.reverse().join("") : null;
+}
+function fixJSON(t) {
+  return t
+    .replace(/[\u201c\u201d\uff02]/g, '"').replace(/[\u2018\u2019]/g, "'")          // 中文引号
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'\\])\/\/[^\n]*/g, "$1")   // 注释
+    .replace(/'((?:[^'\\\n]|\\.)*)'/g, (m, x) => JSON.stringify(x.replace(/\\'/g, "'")))     // 单引号字符串
+    .replace(/([{,]\s*)([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5]*)\s*[:：]/g, '$1"$2":')     // 没加引号的键
+    .replace(/"\s*：\s*/g, '":').replace(/([}\]"\d]|true|false|null)\s*，\s*/g, "$1,")       // 全角冒号逗号
+    .replace(/:\s*(?:[¥￥]\s*)(-?\d)/g, ":$1")                                              // 金额前带 ¥
+    .replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\b(?:None|undefined|NaN)\b/g, "null")
+    .replace(/,\s*([}\]])/g, "$1")                                                         // 多余逗号
+    .replace(/^\{\s*\{([\s\S]*)\}\s*\}$/, "{$1}");                                           // {{ ... }}
+}
+function tryJSON(t) {
+  t = cleanAIText(t);
+  let n = 0;
+  for (let a = t.search(/[\[{]/); a >= 0 && n < 30; a = t.slice(a + 1).search(/[\[{]/) < 0 ? -1 : a + 1 + t.slice(a + 1).search(/[\[{]/), n++) {
+    for (const src of [t, fixJSON(t.slice(a))]) {
+      const seg = jsonSpan(src, src === t ? a : 0);
+      if (!seg) continue;
+      for (const v of [seg, fixJSON(seg)]) {
+        try { const o = JSON.parse(v); if (o && typeof o === "object") return o; } catch {}
+      }
+    }
+  }
+  return undefined;
+}
 function pickJSON(t, who) {
-  t = String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/```json|```/g, "");
-  const a = t.search(/[\[{]/), z = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
-  if (a < 0 || z <= a) throw new Error(who + " 没给出能看懂的结果");
-  return JSON.parse(t.slice(a, z + 1));
+  const o = tryJSON(t);
+  if (o !== undefined) return o;
+  console.log(who, "回的不是 JSON:", String(t || "").slice(0, 400));
+  throw new Error(who + " 回的格式不对，没看懂");
 }
 async function chatCall(url, key, model, sys, say, extra = {}) {
   const res = await fetch(url, {
@@ -359,46 +606,96 @@ async function aiJSON(env, cfg, sys, say) {
   }
   throw new Error("AI 没理解成功（" + errText(lastErr).slice(0, 60) + "）");
 }
-// 看图：付款截图、小票。用智谱的看图模型
-async function visionItems(env, cfg, b64, mime, set) {
-  if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
+// AI 回的东西实在解析不了时，从文字里直接找金额、商家、日期、时间（只认得出一笔）
+function fieldsFromText(t) {
+  t = cleanAIText(t);
+  const g = re => (t.match(re) || [])[1];
+  const amt = g(/amount["'\u201c\u201d]?\s*[:：=]\s*["'\u201c]?\s*[-+]?[¥￥]?\s*(\d+(?:\.\d+)?)/i) || g(/(?:金额|实付|付款|支付|合计)[^\d\n]{0,8}(\d+(?:\.\d{1,2})?)/);
+  if (!amt) return undefined;
+  const str = k => (g(new RegExp(k + `["'\u201c\u201d]?\\s*[:：=]\\s*["'\u201c]?([^"'\u201d,，}\\n]{1,40})`, "i")) || "").trim().replace(/^null$/i, "");
+  const d = t.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/), tm = t.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\b/);
+  return { items: [{ name: str("name"), memo: str("memo"), amount: +amt, income: /income["']?\s*[:：]\s*true/i.test(t), date: d ? `${d[1]}-${d[2]}-${d[3]}` : null, time: tm ? `${tm[1]}:${tm[2]}` : null }] };
+}
+// 截图记账的提示词。fromText=true 时给的是 iPhone 从截图里认出来的文字（没有排版），false 时给的是图
+function shotPrompt(set, fromText) {
   const t = localParts(Date.now());
-  const prompt = `这是用户为了记账发来的截图：可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
+  const outs = set.cats.filter(c => c.k === "out").map(c => c.n).join("、");
+  return (fromText ? `下面是用户 iPhone 从一张记账截图里认出来的文字（顺序可能有点乱，没有排版）。截图` : `这是用户为了记账发来的截图：`) + `可能是付款成功页、订单页、商品详情页（准备买或刚买的东西）、外卖/打车订单或小票。
 找出这一笔花了多少钱：付款页用实付金额；商品页用页面上最醒目的售价（不是原价、划线价、优惠、补贴、免息、余额、已售数量）。
 这几乎都是「花钱」（支出）。只有图里明确写着「收款成功」「已收款」「到账」「收入」「退款成功」这类字样时，才是收到钱。
 name 只写品牌或商家的中文名，比如「优衣库」「肯德基」「滴滴出行」「盒马」，看商品图上的 logo、店铺名或收款方（UNIQLO 是优衣库，logo 被挡住一半也要认出来）。
 京东、淘宝、天猫、拼多多、抖音、美团、饿了么是购物/外卖平台，不是品牌：在这些平台买东西时，name 写店铺或商品的品牌（比如「优衣库」），实在认不出品牌才写平台名。
 memo 写买的是什么，比如「外套」「午饭」「快车」，2~8 个字。
+cat 从这些分类里选一个最合适的：${outs}（买菜、超市、生鲜一般是买菜；吃饭、外卖算餐饮；奶茶、咖啡、饮料算酒水饮料）。
 只输出 JSON：
-{"items":[{"name":"品牌或商家","memo":"买的什么","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
+{"items":[{"name":"品牌或商家","memo":"买的什么","cat":"分类","amount":金额数字,"income":false,"date":"YYYY-MM-DD，图里没有就 null","time":"HH:MM，图里没有就 null"}]}
 income 只在明确收到钱时才是 true。今天是 ${t.ymd}。一张图通常只有一笔。看不出金额就输出 {"items":[]}。`;
+}
+// 快：iPhone 自己先把截图里的字认出来，发文字过来，用文字 AI 拆（比看图快很多）
+async function textShotItems(env, cfg, ocr, set) {
+  const { o, model } = await aiJSON(env, cfg, shotPrompt(set, true), ocr);
+  return { items: await shotPost(env, cfg, o, set), model };
+}
+// 看图：付款截图、小票。用智谱的看图模型
+async function visionItems(env, cfg, b64, mime, set) {
+  if (!cfg.zhipuKey) throw new Error("截图识别要用智谱：管理员在管理页填智谱的 API Key");
+  const prompt = shotPrompt(set, false);
   const t0 = Date.now();
-  let j, model, lastErr;
-  for (const m of [...new Set([cfg.visionModel, "glm-4.6v-flash", "glm-4v-flash"].filter(Boolean))]) {
-    model = m;
-    try {
-      const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-        method: "POST", signal: AbortSignal.timeout(45000),
-        headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
-        body: JSON.stringify({ model: m, temperature: 0.1, ...(m.includes("4.6v") || m.includes("4.5v") ? { thinking: { type: "disabled" } } : {}), messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text: prompt }] }] }),
-      });
-      j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
-      if (!aiText(j)) throw new Error("智谱看图没回内容");
-      break;
-    } catch (e) { lastErr = e; j = null; }
+  let model, tok = 0;
+  const ask = async (text) => {
+    let j, lastErr;
+    for (const m of [...new Set([cfg.visionModel, "glm-4.6v-flash", "glm-4v-flash"].filter(Boolean))]) {
+      model = m;
+      try {
+        const res = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+          method: "POST", signal: AbortSignal.timeout(45000),
+          headers: { "content-type": "application/json", authorization: "Bearer " + cfg.zhipuKey },
+          body: JSON.stringify({ model: m, temperature: 0.1, ...(m.includes("4.6v") || m.includes("4.5v") ? { thinking: { type: "disabled" } } : {}), messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:${mime || "image/jpeg"};base64,${b64}` } }, { type: "text", text }] }] }),
+        });
+        j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`智谱看图 ${res.status} ${j.error?.message || j.msg || ""}`);
+        if (!aiText(j)) throw new Error("智谱看图没回内容");
+        break;
+      } catch (e) { lastErr = e; j = null; }
+    }
+    if (!j) throw lastErr;
+    tok += j.usage?.total_tokens || 0;
+    return aiText(j);
+  };
+  // 先按 JSON 解析（会自动修常见的格式毛病），还不行就从文字里直接抠金额、商家、时间
+  const read = raw => tryJSON(raw) ?? fieldsFromText(raw);
+  let raw = await ask(prompt), o = read(raw);
+  if (o === undefined) {
+    console.log("看图第一次回的不是 JSON:", String(raw).slice(0, 400));
+    raw = await ask(prompt + "\n\n注意：只输出一行合法的 JSON，键和字符串都用英文双引号，不要代码块、注释或任何解释文字。");
+    o = read(raw);
   }
-  if (!j) throw lastErr;
-  await useAdd(env, "vision", { tok: j.usage?.total_tokens || 0, model: "智谱 " + model, ms: Date.now() - t0 });
-  const o = pickJSON(aiText(j), "智谱看图");
-  const arr = Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : [];
+  await useAdd(env, "vision", { tok, model: "智谱 " + model, ms: Date.now() - t0 });
+  if (o === undefined) {
+    console.log("看图第二次还不是 JSON:", String(raw).slice(0, 400));
+    throw new Error("截图没认出来：看图的 AI 这次回的内容格式乱了。再发一次试试，老是这样就换一张截图，或者直接打字记");
+  }
+  return shotPost(env, cfg, o, set);
+}
+// 截图认出来的 JSON → 账（金额、日期整理，品牌名，分类）
+async function shotPost(env, cfg, o, set) {
+  const arr = (Array.isArray(o) ? o : Array.isArray(o?.items) ? o.items : o && typeof o === "object" && "amount" in o ? [o] : []).filter(x => x && typeof x === "object");
+  for (const x of arr) {
+    // 金额：账单页常写成 -73.82、"¥73.82"、"73.82元"，都按 73.82 算
+    if (typeof x.amount === "string") { const n = parseFloat(x.amount.replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[¥￥,，\s元]/g, "")); if (!Number.isNaN(n)) x.amount = n; }
+    if (typeof x.amount === "number") x.amount = Math.abs(x.amount);
+    const d = String(x.date || "").match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+    x.date = d ? `${d[1]}-${d[2].padStart(2, "0")}-${d[3].padStart(2, "0")}` : null;
+    const tm = String(x.time || "").match(/(\d{1,2})[:：](\d{2})/);
+    x.time = tm ? `${tm[1].padStart(2, "0")}:${tm[2]}` : null;
+  }
   for (const x of arr) {
     const nm = String(x.name || "");
     for (const [re, b] of BRANDS) if (re.test(nm)) { x.name = b; const rest = nm.replace(re, "").replace(/品牌|旗舰店|官方|[·\s]+/g, ""); if (!x.memo && rest) x.memo = rest; break; }
   }
   for (const x of arr) x.kind = x.income === true && /收款|到账|收入|退款|红包|转账|工资/.test(String(x.name || "") + " " + JSON.stringify(o)) ? "in" : "out";
   const items = itemsFromAI({ items: arr }, set, "shot");
-  // 看图拿不到分类：按商家名再分一次
+  // 按商家名再分一次（你的规则、常见商家优先）；AI 已经给了分类的就不用再问
   for (const e of items) { const g = guessCat(e.n + " " + (e.m || ""), e.k, set); if (g) { e.c = g; e.q = 0; } }
   const need = items.filter(e => e.q);
   if (need.length) {
@@ -458,8 +755,12 @@ function sumList(list) {
 function prevYM(ym) { let [y, m] = ym.split("-").map(Number); m--; if (!m) { m = 12; y--; } return `${y}-${String(m).padStart(2, "0")}`; }
 async function yearData(env, uid, y) {
   const months = [], all = [];
+  // 12 个月一起读；账本目录里没有账的月份不用读
+  const mi = await getJ(env, "mi:" + uid, {});
+  const yms = Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, "0")}`);
+  const lists = await Promise.all(yms.map(ym => mi[ym] ? getMonth(env, uid, ym) : []));
   for (let m = 1; m <= 12; m++) {
-    const ym = `${y}-${String(m).padStart(2, "0")}`, list = await getMonth(env, uid, ym);
+    const ym = yms[m - 1], list = lists[m - 1];
     const s = sumList(list);
     months.push({ ym, out: s.out, inc: s.inc, n: s.n });
     all.push(...list);
@@ -478,36 +779,60 @@ async function aiSummary(env, cfg, what, facts) {
   return String(o?.text || "").slice(0, 400);
 }
 
+/* 刚截图识别的账：记下来（一天内有效），首页先排在最上面让人核对；页面下次重新打开再回到原来的日期里 */
+// 截图、语音、说一句（打字）记的账：刚记好时排最上面加红框，方便马上核对
+const PIN_SRC = ["shot", "voice", "say", "siri"];
+async function freshMark(env, uid, add = [], move = []) {
+  const k = "fresh:" + uid;
+  let f = null;
+  try { f = JSON.parse(await env.DB.get(k) || "null"); } catch {}
+  if (!add.length && !move.some(e => f && f.ids && f.ids[e.id])) return f;
+  // 半小时内又识别了几张：并到同一批里；隔得久了就重新算一批
+  if (add.length) f = { at: Date.now(), ids: {} };   // 每次新记的只框这一次的（一句话说了几笔就框那几笔），之前框着的回到自己的日期
+  for (const e of add) f.ids[e.id] = e.d.slice(0, 7);
+  for (const e of move) if (f.ids[e.id]) f.ids[e.id] = e.d.slice(0, 7);
+  const ks = Object.keys(f.ids); if (ks.length > 60) for (const id of ks.slice(0, ks.length - 60)) delete f.ids[id];
+  try { await env.DB.put(k, JSON.stringify(f), { expirationTtl: 86400 }); } catch (err) { console.log("fresh", err && err.message); }
+  return f;
+}
+// 把记下的 id 换成账上现在的样子（改过的用改后的，删了的就不要了）
+async function freshList(env, uid, f, have = {}) {
+  if (!f || !f.ids || !Object.keys(f.ids).length) return null;
+  const yms = [...new Set(Object.values(f.ids))];
+  await Promise.all(yms.filter(ym => !have[ym]).map(async ym => { have[ym] = await getMonth(env, uid, ym); }));
+  const list = [];
+  for (const [id, ym] of Object.entries(f.ids)) { const e = (have[ym] || []).find(x => x.id === id); if (e) list.push(e); }
+  list.sort((a, b) => (b.d + b.t).localeCompare(a.d + a.t));
+  return list.length ? { at: f.at, list } : null;
+}
+
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, url) {
-  const cfg = await getCfg(env);
-  const set = await getSet(env, u.id);
+  const [cfg, set] = await Promise.all([getCfg(env), getSet(env, u.id)]);
   const now = localParts(Date.now());
   switch (act) {
     case "": {
-      const list = await getMonth(env, u.id, now.ym);
-      const prevList = await getMonth(env, u.id, prevYM(now.ym)), prev = sumList(prevList);
-      const mi = await getJ(env, "mi:" + u.id, {});
+      const [list, prevList, mi, last, fr] = await Promise.all([getMonth(env, u.id, now.ym), getMonth(env, u.id, prevYM(now.ym)), getJ(env, "mi:" + u.id, {}), getJ(env, "last:" + u.code, null), freshMark(env, u.id)]);
+      const prev = sumList(prevList);
+      const fresh = await freshList(env, u.id, fr, { [now.ym]: list, [prevYM(now.ym)]: prevList });
       // 这周（周一到今天）落在上个月的那几天，每天花了多少
       const week = [];
       for (let i = now.dow - 1; i > 0; i--) {
         const p = localParts(Date.now() - i * 864e5);
         if (p.ym !== now.ym) week.push({ d: p.ymd, out: prevList.filter(e => e.d === p.ymd && e.k === "out").reduce((a, e) => a + e.a, 0) });
       }
-      return json({ v: VERSION, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "at", cats: set.cats, rules: set.rules, budget: set.budget, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
+      return json({ v: VERSION, last: last && Date.now() - last.at < 5 * 60e3 ? last : null, fresh, name: u.name, ym: now.ym, list, prevOut: prev.out, week, theme: set.theme || "a", sort: set.sort || "time", cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, months: mi, ai: !!(cfg.dsKey || cfg.zhipuKey || env.AI), shot: !!cfg.zhipuKey, asr: cfg.zhipuKey ? "zhipu" : env.AI ? "cf" : "" });
     }
     case "month": {
       const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
-      const list = await getMonth(env, u.id, ym);
-      const prev = sumList(await getMonth(env, u.id, prevYM(ym)));
-      const sum = await getJ(env, `sum:${u.id}:${ym}`, null);
+      const [list, pl, sum] = await Promise.all([getMonth(env, u.id, ym), getMonth(env, u.id, prevYM(ym)), getJ(env, `sum:${u.id}:${ym}`, null)]);
+      const prev = sumList(pl);
       return json({ ym, list, prevOut: prev.out, prevIn: prev.inc, summary: sum });
     }
     case "year": {
       const y = Number(b.y) || now.y;
-      const d = await yearData(env, u.id, y);
-      const last = await yearData(env, u.id, y - 1);
-      return json({ ...d, lastOut: last.out, summary: await getJ(env, `sum:${u.id}:${y}`, null) });
+      const [d, last, sum] = await Promise.all([yearData(env, u.id, y), yearData(env, u.id, y - 1), getJ(env, `sum:${u.id}:${y}`, null)]);
+      return json({ ...d, lastOut: last.out, summary: sum });
     }
     case "summary": {
       if (!aiOk("m" + u.id, 4000)) return json({ error: "太快了，等几秒再试" }, 429);
@@ -520,7 +845,7 @@ async function userApi(act, b, env, u, url) {
         await putJ(env, `sum:${u.id}:${b.ym}`, r);
         return json({ summary: r });
       }
-      const y = Number(b.y) || now.y, d = await yearData(env, u.id, y), l = await yearData(env, u.id, y - 1);
+      const y = Number(b.y) || now.y, [d, l] = await Promise.all([yearData(env, u.id, y), yearData(env, u.id, y - 1)]);
       if (!d.n) return json({ error: "这一年还没有账" }, 400);
       const text = await aiSummary(env, cfg, "年度", { 年份: y, 支出元: d.out / 100, 收入元: d.inc / 100, 笔数: d.n, 每月支出元: d.months.map(m => m.out / 100), 分类支出元: Object.fromEntries(Object.entries(d.cats).map(([k, v]) => [k, v / 100])), 去年支出元: l.out / 100, 最常买的: d.topNames.map(x => `${x.n} ${x.c}次 共${x.a / 100}元`) });
       const r = { text, at: Date.now() };
@@ -533,8 +858,11 @@ async function userApi(act, b, env, u, url) {
       if (/^\d{4}$/.test(String(b.y || ""))) yms = yms.filter(x => x.startsWith(b.y + "-"));
       const q = String(b.q || "").trim().toLowerCase(), cat = String(b.c || ""), kind = b.k === "in" || b.k === "out" ? b.k : "";
       const hits = [];
-      for (const ym of yms) {
-        for (const e of await getMonth(env, u.id, ym)) {
+      // 各个月一起读（以前一个月一个月排队读，几年的账要等好几秒）；一次读 24 个月
+      const lists = [];
+      for (let i = 0; i < yms.length; i += 24) lists.push(...await Promise.all(yms.slice(i, i + 24).map(ym => getMonth(env, u.id, ym))));
+      for (const list of lists) {
+        for (const e of list) {
           if (kind && e.k !== kind) continue;
           if (cat && e.c !== cat) continue;
           if (q && !(`${e.n} ${e.m || ""} ${e.c}`.toLowerCase().includes(q))) continue;
@@ -543,6 +871,30 @@ async function userApi(act, b, env, u, url) {
       }
       const s = sumList(hits);
       return json({ total: hits.length, out: s.out, inc: s.inc, list: b.full ? hits : hits.slice(0, 300), years: [...new Set(Object.keys(mi).map(x => x.slice(0, 4)))].sort().reverse() });
+    }
+    case "replace": {
+      // 批量改名字：把账单名字里的 from 换成 to；按「全部账单」当前的年份、分类、收支筛选；先 dry 数一下，确认后再改
+      const from = String(b.from || "").trim().slice(0, MAX_NAME), to = String(b.to || "").trim().slice(0, MAX_NAME);
+      if (!from) return json({ error: "先填要找的字" }, 400);
+      if (from === to) return json({ error: "换成的和原来一样" }, 400);
+      const mi = await getJ(env, "mi:" + u.id, {});
+      let yms = Object.keys(mi).sort().reverse();
+      if (/^\d{4}$/.test(String(b.y || ""))) yms = yms.filter(x => x.startsWith(b.y + "-"));
+      const cat = String(b.c || ""), kind = b.k === "in" || b.k === "out" ? b.k : "";
+      const hit = e => e.n.includes(from) && (!kind || e.k === kind) && (!cat || e.c === cat);
+      const lists = [];
+      for (let i = 0; i < yms.length; i += 24) lists.push(...await Promise.all(yms.slice(i, i + 24).map(ym => getMonth(env, u.id, ym))));
+      let n = 0; const samples = [], names = {};
+      for (const list of lists) for (const e of list) if (hit(e)) { n++; names[e.n] = (names[e.n] || 0) + 1; }
+      for (const [k, c] of Object.entries(names).sort((a, b) => b[1] - a[1]).slice(0, 6)) samples.push({ from: k, to: (k.split(from).join(to).trim() || "").slice(0, MAX_NAME), n: c });
+      if (!b.commit) return json({ n, samples });
+      let months = 0;
+      for (let i = 0; i < yms.length; i++) {
+        const list = lists[i]; let ch = false;
+        for (const e of list) if (hit(e)) { e.n = e.n.split(from).join(to).trim().slice(0, MAX_NAME) || e.c; ch = true; }
+        if (ch) { await putJ(env, `e:${u.id}:${yms[i]}`, list); months++; }
+      }
+      return json({ ok: true, n, months, list: await getMonth(env, u.id, now.ym) });
     }
     case "parse": {
       const say = String(b.say || "").trim().slice(0, 500);
@@ -568,8 +920,21 @@ async function userApi(act, b, env, u, url) {
       return json({ items });
     }
     case "save": {
-      const items = (Array.isArray(b.items) ? b.items : []).slice(0, 50).map(e => cleanEntry(e, set));
+      let items = (Array.isArray(b.items) ? b.items : []).slice(0, 50).map(e => cleanEntry(e, set));
       if (!items.length) return json({ error: "没有要记的" }, 400);
+      // 截图识别完直接记：同一笔（金额、日期、时间、收支都一样）已经在账上，就不再记一遍
+      let dup = [];
+      if (!b.from && items.some(e => e.s === "shot")) {
+        const have = {};
+        await Promise.all([...new Set(items.map(e => e.d.slice(0, 7)))].map(async ym => { have[ym] = await getMonth(env, u.id, ym); }));
+        const keep = [];
+        for (const e of items) {
+          const same = x => x.id !== e.id && x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k;
+          if (e.s === "shot" && (have[e.d.slice(0, 7)].some(same) || keep.some(same))) dup.push(e); else keep.push(e);
+        }
+        items = keep;
+        if (!items.length) { const list = await getMonth(env, u.id, now.ym); return json({ ok: true, items, dup, list, fresh: await freshList(env, u.id, await freshMark(env, u.id), { [now.ym]: list }) }); }
+      }
       // 改了分类 → 记住：以后同样的名字就这样分
       if (Array.isArray(b.learn) && b.learn.length) await learn(env, u.id, set, items.filter(e => b.learn.includes(e.id)));
       await saveEntries(env, u.id, items);
@@ -578,39 +943,60 @@ async function userApi(act, b, env, u, url) {
         const old = await getMonth(env, u.id, b.from);
         await putMonth(env, u.id, b.from, old.filter(x => x.id !== items[0].id));
       }
-      return json({ ok: true, items, list: await getMonth(env, u.id, now.ym) });
+      // 截图认出来、刚记上的：先排在首页最上面；改了日期的跟着挪
+      const fr = b.from ? await freshMark(env, u.id, [], items) : await freshMark(env, u.id, items.filter(e => PIN_SRC.includes(e.s)));
+      const list = await getMonth(env, u.id, now.ym);
+      return json({ ok: true, items, dup, list, fresh: await freshList(env, u.id, fr, { [now.ym]: list }) });
     }
     case "del": {
-      const ym = /^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym;
-      const ids = new Set((Array.isArray(b.ids) ? b.ids : [b.id]).map(String));
-      const list = await getMonth(env, u.id, ym);
-      await putMonth(env, u.id, ym, list.filter(x => !ids.has(x.id)));
+      // groups：{ "2021-01": [id…], "2021-02": [id…] } 多选跨了好几个月，一次删完，目录只写一次
+      const groups = b.groups && typeof b.groups === "object" ? b.groups : { [/^\d{4}-\d\d$/.test(b.ym || "") ? b.ym : now.ym]: Array.isArray(b.ids) ? b.ids : [b.id] };
+      const mi = await getJ(env, "mi:" + u.id, {}), mi0 = JSON.stringify(mi);
+      for (const [ym, arr] of Object.entries(groups).slice(0, 240)) {
+        if (!/^\d{4}-\d\d$/.test(ym) || !Array.isArray(arr)) continue;
+        const ids = new Set(arr.map(String)), list = await getMonth(env, u.id, ym), left = list.filter(x => !ids.has(x.id));
+        if (left.length !== list.length) await putJ(env, `e:${u.id}:${ym}`, left);
+        if (left.length) mi[ym] = left.length; else delete mi[ym];
+      }
+      if (JSON.stringify(mi) !== mi0) await putJ(env, "mi:" + u.id, mi);
       return json({ ok: true, list: await getMonth(env, u.id, now.ym) });
     }
     case "settings": {
       if (Array.isArray(b.cats)) {
         const seen = new Set(), cats = [];
-        for (const c of b.cats.slice(0, 40)) {
+        for (const c of b.cats.slice(0, 100)) {
           const n = String(c.n || "").trim().slice(0, 8), k = c.k === "in" ? "in" : "out";
           if (!n || seen.has(k + n)) continue;
           seen.add(k + n); cats.push({ n, k });
         }
         if (!cats.some(c => c.k === "out")) cats.push({ n: "其它", k: "out" });
-        if (!cats.some(c => c.k === "in")) cats.push({ n: "其它收入", k: "in" });
+        if (!cats.some(c => c.k === "in")) cats.push({ n: "其它", k: "in" });
         // 改名：旧账也跟着改
-        if (b.rename && b.rename.from && b.rename.to) await renameCat(env, u.id, b.rename.from, b.rename.to, b.rename.k);
+        if (b.rename && b.rename.from && b.rename.to) {
+          await renameCat(env, u.id, b.rename.from, b.rename.to, b.rename.k);
+          if (b.rename.k !== "in" && set.cb[b.rename.from]) { set.cb[b.rename.to] = set.cb[b.rename.from]; delete set.cb[b.rename.from]; }
+        }
         set.cats = cats;
+        for (const n of Object.keys(set.cb)) if (!cats.some(c => c.n === n && c.k === "out")) delete set.cb[n];
       }
       if (b.rules && typeof b.rules === "object") {
         const r = {};
         for (const [k, v] of Object.entries(b.rules).slice(0, 300)) { const kk = String(k).trim().slice(0, 20); if (kk && typeof v === "string") r[kk] = v.slice(0, 8); }
         set.rules = r;
       }
-      if (["a", "b", "c"].includes(b.theme)) set.theme = b.theme;
+      if (/^[a-h]$/.test(b.theme || "")) set.theme = b.theme;
       if (["at", "time"].includes(b.sort)) set.sort = b.sort;
       if ("budget" in b) set.budget = Math.max(0, Math.min(MAX_AMT, Math.round(Number(b.budget) || 0)));
+      // 分类预算：{ 分类名: 分 }，填 0 就是不设
+      if (b.cb && typeof b.cb === "object") {
+        for (const [n, v] of Object.entries(b.cb).slice(0, 100)) {
+          if (!set.cats.some(c => c.n === n && c.k === "out")) continue;
+          const a = Math.max(0, Math.min(MAX_AMT, Math.round(Number(v) || 0)));
+          if (a) set.cb[n] = a; else delete set.cb[n];
+        }
+      }
       await putJ(env, "set:" + u.id, set);
-      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, theme: set.theme || "a", sort: set.sort || "at" });
+      return json({ ok: true, cats: set.cats, rules: set.rules, budget: set.budget, cb: set.cb, theme: set.theme || "a", sort: set.sort || "time" });
     }
     case "import": {
       const rows = Array.isArray(b.rows) ? b.rows.slice(0, 5000) : [];
@@ -658,44 +1044,81 @@ async function renameCat(env, uid, from, to, k) {
 /* ---------- 导入：网页把支付宝/微信/其它账单读成一行一行，这里去重、分类 ---------- */
 // 支付宝自带的「交易分类」直接对上我们的分类
 // 支付宝的「交易分类」、鲨鱼记账等记账软件的「类别」→ 我们的分类
-const ALI_CAT = [[/生鲜|蔬菜|买菜|肉蛋|粮油/, "买菜"], [/餐饮|美食|零食|水果|烟酒|饮料|早餐|午餐|晚餐|夜宵|外卖/, "吃喝"], [/交通|出行|加油|爱车|汽车|打车|停车/, "交通"], [/服饰|衣服|鞋|数码|电器|家电|美容|美妆|化妆|母婴|运动户外|购物|网购/, "购物"], [/日用|百货|超市|便利店|居家|家居|快递/, "日用"], [/充值|缴费|通讯|话费|网费|宽带/, "话费网费"], [/住房|物业|房产|房租|房贷|水电|维修|装修/, "住房"], [/医疗|健康|药|医院/, "医疗"], [/教育|培训|文具|孩子|学习|书籍|宝宝/, "孩子"], [/红包|亲友|人情|礼金|礼物|社交|长辈|请客|孝敬/, "人情"], [/休闲|娱乐|文化|酒店|旅行|旅游|运动|健身|游戏|电影|彩票|会员/, "娱乐"]];
-const ALI_CAT_IN = [[/工资|薪水|奖金|年终/, "工资"], [/红包|礼金|转账|亲友/, "红包转账"]];
+const ALI_CAT = [
+  [/生鲜|肉蛋|粮油|买菜/, "买菜"], [/蔬菜/, "蔬菜"], [/水果/, "水果"], [/零食/, "零食"], [/烟酒/, "烟酒"], [/饮料|酒水/, "酒水饮料"],
+  [/餐饮|美食|早餐|午餐|晚餐|夜宵|外卖/, "餐饮"], [/加油/, "加油"], [/爱车|养车|汽车/, "汽车"], [/交通|出行|打车|停车/, "交通"],
+  [/服饰|衣服|鞋|装扮/, "服饰"], [/数码/, "数码"], [/电器|家电/, "电器"], [/美容|美发|美妆|化妆|个护/, "美容"], [/母婴|亲子|孩子|宝宝/, "孩子"],
+  [/运动|健身|户外/, "运动"], [/快递|物流/, "快递"], [/居家|家居|家装/, "居家"], [/日用|百货|超市|便利店/, "日用"],
+  [/水电|燃气|生活缴费/, "水电"], [/充值|通讯|话费|网费|宽带/, "通讯"], [/维修|装修/, "维修"], [/住房|物业|房产|房租|房贷/, "住房"],
+  [/医疗|健康|药|医院/, "医疗"], [/书籍|图书/, "书籍"], [/教育|培训|文具|学习/, "学习"], [/长辈|孝敬/, "长辈"], [/礼物/, "礼物"],
+  [/社交|请客/, "社交"], [/红包|人情|礼金/, "礼金"], [/亲友/, "亲友"], [/彩票/, "彩票"], [/公益|捐赠|慈善/, "捐赠"],
+  [/酒店|旅行|旅游|景区/, "旅行"], [/休闲|娱乐|文化|游戏|电影|会员/, "娱乐"], [/办公/, "办公"], [/购物|网购|商业服务/, "购物"],
+];
+const ALI_CAT_IN = [[/工资|薪水|奖金|年终/, "工资"], [/兼职/, "兼职"], [/理财|投资|收益|利息/, "理财"], [/返现|返利|羊毛/, "薅羊毛"], [/红包|礼金|转账|亲友/, "礼金"]];
 async function importRows(env, cfg, u, set, rows, dry) {
-  const clean = [], skip = { dup: 0, bad: 0, self: 0 };
+  const clean = [], skip = { dup: 0, bad: 0, self: 0 }, made = [];
   for (const r of rows) {
     const a = Math.round(Number(r.a) * 100);
     if (!(a > 0 && a <= MAX_AMT) || !/^\d{4}-\d\d-\d\d$/.test(r.d || "")) { skip.bad++; continue; }
     if (r.skip) { skip.self++; continue; }
     const k = r.k === "in" ? "in" : "out";
     const n = String(r.n || r.m || "").trim().slice(0, MAX_NAME) || "未命名";
-    let c = set.cats.some(x => x.n === r.c && x.k === k) ? r.c : null;
+    const rc = String(r.c || "").trim().slice(0, 8);
+    let c = set.cats.some(x => x.n === rc && x.k === k) ? rc : null;
+    // 记账软件（鲨鱼记账等）导出的表：分类名原样用，这里没有的就新建一个同名分类
+    if (!c && r.nc && rc && !/^[\/\-]$/.test(rc) && set.cats.length < 100) {
+      set.cats.push({ n: rc, k }); made.push({ n: rc, k }); c = rc;
+    }
+    const keep = c && r.nc;   // 原来就分好类的，不再按名字改
     if (!c && r.ac) for (const [re, cc] of k === "in" ? ALI_CAT_IN : ALI_CAT) if (re.test(r.ac) && set.cats.some(x => x.n === cc && x.k === k)) { c = cc; break; }
-    if (!c && /红包/.test(r.ty || "") && k === "out") c = "人情";
-    if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in") c = "红包转账";
-    const g = guessCat(n + " " + (r.m || ""), k, set);
+    if (!c && /红包/.test(r.ty || "") && k === "out" && set.cats.some(x => x.n === "礼金" && x.k === "out")) c = "礼金";
+    if (!c && /红包|转账/.test((r.ty || "") + (r.ac || "")) && k === "in" && set.cats.some(x => x.n === "礼金" && x.k === "in")) c = "礼金";
+    const g = keep ? null : guessCat(n + " " + (r.m || ""), k, set);
+    if (!keep && sureCat(n, k, set)) c = sureCat(n, k, set);
     if (g && Object.keys(set.rules).some(kw => n.includes(kw))) c = g;
     if (!c) c = g;
-    clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import" });
+    clean.push({ d: r.d, t: /^\d\d:\d\d/.test(r.t || "") ? r.t.slice(0, 5) : "12:00", a, k, c, n, m: String(r.m || "").slice(0, MAX_MEMO), s: "import", ...(r.nt ? { nt: 1 } : {}) });
   }
-  // 去重：同一天、同一分钟、同金额、同收支，已经记过的跳过（包括这批文件里自己重复的）
+  // 去重：同一天、同一分钟、同金额、同收支，账本里已经有的跳过。按笔数对：账本里有 1 笔、文件里有 2 笔一样的，导入 1 笔
+  // （鲨鱼记账导出的表没有时间，同一天两笔一样的午饭都算 12:00，不能当成重复）
   const byM = {};
   for (const e of clean) (byM[e.d.slice(0, 7)] = byM[e.d.slice(0, 7)] || []).push(e);
-  const fresh = [];
+  const fresh = [], dups = [];
   for (const [ym, list] of Object.entries(byM)) {
-    const have = new Set((await getMonth(env, u.id, ym)).map(x => `${x.d} ${x.t} ${x.a} ${x.k}`));
-    for (const e of list) { const key = `${e.d} ${e.t} ${e.a} ${e.k}`; if (have.has(key)) { skip.dup++; continue; } have.add(key); fresh.push(e); }
+    // 表里没写时间的（鲨鱼记账）：同一天、同金额、同收支就算已经有了，不管账本里那笔是几点记的
+    // 每个键下面放账本里还没被「认领」的那几笔，认领一笔就拿掉一笔，这样能告诉用户是跟哪一笔重复
+    const have = new Map(), day = new Map(), add = (m, k, x) => { if (!m.has(k)) m.set(k, []); m.get(k).push(x); };
+    const take = (m, k, x) => { const a = m.get(k); if (!a) return; const i = a.indexOf(x); if (i >= 0) a.splice(i, 1); };
+    for (const x of await getMonth(env, u.id, ym)) { add(have, `${x.d} ${x.t} ${x.a} ${x.k}`, x); add(day, `${x.d} ${x.a} ${x.k}`, x); }
+    for (const e of list) {
+      const key = `${e.d} ${e.t} ${e.a} ${e.k}`, dk = `${e.d} ${e.a} ${e.k}`, nt = e.nt;
+      delete e.nt;
+      const pool = nt ? day.get(dk) : have.get(key);
+      if (pool && pool.length) {
+        const x = pool[0];
+        take(have, `${x.d} ${x.t} ${x.a} ${x.k}`, x); take(day, dk, x);
+        skip.dup++;
+        if (dups.length < 30) dups.push({ f: { d: e.d, t: nt ? "" : e.t, a: e.a, k: e.k, c: e.c || "", n: e.n, m: e.m || "" }, h: { d: x.d, t: x.t, a: x.a, k: x.k, c: x.c, n: x.n, m: x.m || "", s: x.s || "" } });
+        continue;
+      }
+      fresh.push(e);
+    }
   }
   // 还没分类的，交给 AI 按商家名分（导入时才做，预览只数一下）
   const unknown = [...new Set(fresh.filter(e => !e.c && e.k === "out").map(e => e.n))];
   if (!dry && unknown.length && (cfg.dsKey || cfg.zhipuKey || env.AI)) {
     try { const map = await aiCats(env, cfg, set, unknown); for (const e of fresh) if (!e.c && map[e.n]) e.c = map[e.n]; } catch (e) { console.log("import ai", errText(e)); }
   }
-  for (const e of fresh) if (!e.c || (unknown.includes(e.n) && /^其它/.test(e.c))) { e.c = e.c || (e.k === "in" ? "其它收入" : "其它"); e.q = 1; }
+  for (const e of fresh) if (!e.c || (unknown.includes(e.n) && /^其它/.test(e.c))) { e.c = e.c || otherCat(set, e.k); e.q = 1; }
   const s = sumList(fresh);
-  const res = { dry, read: rows.length, fresh: fresh.length, skip, out: s.out, inc: s.inc, unknown: unknown.length, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
+  // 新建的分类只算这次真要导入的账里用到的
+  const used = new Set(fresh.map(e => e.k + e.c)), newCats = made.filter(c => used.has(c.k + c.n));
+  set.cats = set.cats.filter(c => !made.some(m => m.n === c.n && m.k === c.k) || used.has(c.k + c.n));
+  const res = { dry, read: rows.length, fresh: fresh.length, skip, dups, out: s.out, inc: s.inc, unknown: unknown.length, newCats, sample: fresh.slice(0, 5).map(e => ({ ...e, c: e.c || "（导入时 AI 分）" })), from: fresh.map(e => e.d).sort()[0] || "", to: fresh.map(e => e.d).sort().pop() || "" };
   if (dry) return res;
+  if (newCats.length) await putJ(env, "set:" + u.id, set);
   const items = fresh.map(e => cleanEntry({ ...e, q: e.q }, set));
-  await saveEntries(env, u.id, items);
+  await saveEntries(env, u.id, items, Object.keys(byM));
   await useAdd(env, "import", { n: items.length });
   return res;
 }
@@ -716,21 +1139,50 @@ async function shortcutApi(req, env, code, url) {
   if (!u || !u.sk || !safeEq(key, u.sk)) return text("❌ 快捷指令的地址或密钥不对，到记账本的「快捷指令」里重新复制", 401);
   const cfg = await getCfg(env), set = await getSet(env, u.id), now = localParts(Date.now());
   const monthOut = async () => sumList(await getMonth(env, u.id, now.ym)).out;
+  // 备份：快捷指令带 backup=1，回整本账的表格（和「全部 → 导出」一样，能再导回来）
+  if (b.backup || url.searchParams.get("backup")) {
+    const mi = await getJ(env, "mi:" + u.id, {}), all = [];
+    for (const ym of Object.keys(mi).sort().reverse()) all.push(...await getMonth(env, u.id, ym));
+    const q = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+    const rows = [["日期", "时间", "收支", "分类", "名称", "金额", "备注"]].concat(all.map(e => [e.d, e.t || "", e.k === "in" ? "收入" : "支出", e.c, e.n, (e.a / 100).toFixed(2), e.m || ""]));
+    const csv = "\uFEFF" + rows.map(r => r.map(x => q(String(x))).join(",")).join("\r\n");
+    const name = `记账本备份_${now.ymd}.csv`;
+    return new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, "cache-control": "no-store", "x-jz-quiet": "1" } });
+  }
   // 截图
   let img = String(b.image || ""), mime = String(b.mime || "image/jpeg");
+  // 快捷指令里「从图像中提取文本」认出来的字，键 ocr（也认 text）
+  const ocr = String(b.ocr || b.text || "").replace(/[ \t]+/g, " ").trim().slice(0, 4000);
   if (file) { const buf = new Uint8Array(await file.arrayBuffer()); mime = file.type || mime; let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000)); img = btoa(s); }
-  if (img) {
+  if (img || ocr.length >= 4) {
     img = img.replace(/^data:[^,]+,/, "").replace(/\s/g, "");
     if (img.length > 8e6) return text("图片太大了，快捷指令里先「调整图像大小」到宽 1000 再发");
-    const hash = (await sha256(img)).slice(0, 24);
+    const hash = (await sha256(img || "ocr:" + ocr.replace(/\s/g, ""))).slice(0, 24);
     if (await env.DB.get(`shot:${u.id}:${hash}`)) return text("这张图已经记过了");
     if (!aiOk("s" + u.id, 3000)) return text("太快了，等几秒再试");
-    const items = await visionItems(env, cfg, img, mime, set);
+    let items = [], firstErr;
+    if (ocr.length >= 4) {
+      try { items = (await textShotItems(env, cfg, ocr, set)).items; } catch (e) { firstErr = e; console.log("文字截图", errText(e)); }
+    }
+    if (!items.length && img) items = await visionItems(env, cfg, img, mime, set);   // 文字没认出来，再用看图兜底
+    else if (!items.length && firstErr) throw firstErr;
     if (!items.length) return text("图里没认出金额，换一张清楚点的");
     const saved = items.map(e => cleanEntry({ ...e, s: "shot" }, set));
-    await saveEntries(env, u.id, saved);
-    await env.DB.put(`shot:${u.id}:${hash}`, "1", { expirationTtl: 60 * 864e5 });
-    return text(`✓ 记好了：${saved.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}\n这个月已花 ¥${yuan(await monthOut())}`);
+    // 同一笔（金额、日期、时间、收支都一样）已经在账上，就不再记一遍（截图换了一张、裁了一下也认得出来）
+    const have = {};
+    const fresh = [], dup = [];
+    for (const e of saved) {
+      const ym = e.d.slice(0, 7);
+      if (!have[ym]) have[ym] = await getMonth(env, u.id, ym);
+      if (have[ym].some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k) || fresh.some(x => x.a === e.a && x.d === e.d && x.t === e.t && x.k === e.k)) dup.push(e); else fresh.push(e);
+    }
+    if (fresh.length) { await saveEntries(env, u.id, fresh); await freshMark(env, u.id, fresh); }
+    // 记住这张图，60 天内再发同一张就直接说记过了（KV 的过期时间单位是秒）
+    try { await env.DB.put(`shot:${u.id}:${hash}`, "1", { expirationTtl: 60 * 86400 }); } catch (err) { console.log("shot mark", err && err.message); }
+    if (!fresh.length) return text(`这笔已经记过了：${dup.map(e => `${e.n} ¥${yuan(e.a)}`).join("；")}`);
+    let msg = `✓ 记好了：${fresh.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}`;
+    if (dup.length) msg += `\n（${dup.map(e => `${e.n} ¥${yuan(e.a)}`).join("；")} 之前记过，没再记）`;
+    return text(`${msg}\n这个月已花 ¥${yuan(await monthOut())}`);
   }
   if (!say) return text("没听到内容。说一句，比如：午饭 25");
   // 问账
@@ -747,10 +1199,21 @@ async function shortcutApi(req, env, code, url) {
   const { items } = await parseSay(env, cfg, say, set, "siri");
   const saved = items.map(e => cleanEntry(e, set));
   await saveEntries(env, u.id, saved);
+  await freshMark(env, u.id, saved);
   return text(`✓ 记好了：${saved.map(e => `${e.c} · ${e.n} ¥${yuan(e.a)}`).join("；")}\n这个月已花 ¥${yuan(await monthOut())}`);
 }
 
 /* ---------- 管理接口：只管用户、推送、AI；看不到任何人的账 ---------- */
+// 推送方式（月报、登录提醒共用）：type 空 = 不推；Bark/PushPlus 不重填就沿用原来的
+function pushOf(b, cfg, old) {
+  const t = b.type;
+  if (!t) return null;
+  if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return { error: "先选企业微信应用" }; const user = String(b.user || "").trim().replace(/[,，、\s]+/g, "|").slice(0, 200); return { type: t, app: b.app, user: user || "@all" }; }
+  if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return { error: "先选一个群机器人" }; return { type: t, bot: b.bot }; }
+  if (t === "bark") { const x = String(b.url || "").trim(); if (!x && old && old.type === t) return old; if (!/^https:\/\/[^\s]+$/.test(x)) return { error: "Bark 地址要以 https:// 开头" }; return { type: t, url: x }; }
+  if (t === "pushplus") { const x = String(b.token || "").trim(); if (!x && old && old.type === t) return old; if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return { error: "PushPlus token 不对" }; return { type: t, token: x }; }
+  return { error: "不认识的推送方式" };
+}
 async function adminApi(act, b, env) {
   const users = await getUsers(env);
   const saveUsers = () => putJ(env, "users", users);
@@ -759,10 +1222,16 @@ async function adminApi(act, b, env) {
   switch (act) {
     case "state": {
       const counts = {};
-      for (const u of users) { const mi = await getJ(env, "mi:" + u.id, {}); counts[u.id] = Object.values(mi).reduce((a, n) => a + n, 0); }
+      const lastAcc = {}, locks = {};
+      for (const u of users) {
+        const [mi, A, lk] = await Promise.all([getJ(env, "mi:" + u.id, {}), getJ(env, "acc:" + u.id, null), lockOf(env, u.id)]);
+        counts[u.id] = Object.values(mi).reduce((a, n) => a + n, 0);
+        lastAcc[u.id] = accLast(A); locks[u.id] = lk;
+      }
       return json({
         version: VERSION,
-        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false })),
+        users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, count: counts[u.id] || 0, push: pubPush(u.push), report: u.report !== false, last: lastAcc[u.id] || null, lock: locks[u.id] || null })),
+        alert: pubPush(cfg.alert),
         apps: cfg.apps.map(a => ({ id: a.id, name: a.name, corpid: a.corpid, agentid: a.agentid, secret: a.secret ? "已填写" : "" })),
         bots: cfg.bots.map(x => ({ id: x.id, name: x.name, key: botKey(x.url), used: users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === x.id).map(u => u.name) })),
         ai: { bound: !!env.AI, hasDs: !!cfg.dsKey, hasZhipu: !!cfg.zhipuKey, dsModel: cfg.dsModel || "", zhipuModel: cfg.zhipuModel || "", visionModel: cfg.visionModel || "", first: cfg.aiFirst || "" },
@@ -790,28 +1259,53 @@ async function adminApi(act, b, env) {
       if (pw.length < 4) return json({ error: "密码至少 4 位" }, 400);
       u.salt = rid(16); u.ph = await hashPass(u.salt, pw); u.ver = (u.ver || 0) + 1;
       await saveUsers();
+      await delK(env, "lk:" + u.id);   // 重设了密码就顺便解锁
       return json({ ok: true });
     }
+    case "unlock": { const u = findU(); await delK(env, "lk:" + u.id); return json({ ok: true }); }
     case "relink": { const u = findU(); u.code = rid(10, true); u.ver = (u.ver || 0) + 1; delete u.sk; await saveUsers(); return json({ ok: true }); }
     case "deluser": {
       const u = findU();
       const mi = await getJ(env, "mi:" + u.id, {});
       for (const ym of Object.keys(mi)) await delK(env, `e:${u.id}:${ym}`);
-      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id);
+      await delK(env, "mi:" + u.id); await delK(env, "set:" + u.id); await delK(env, "fresh:" + u.id); await delK(env, "acc:" + u.id); await delK(env, "lk:" + u.id);
       users.splice(users.indexOf(u), 1);
       await saveUsers();
       return json({ ok: true });
     }
     case "push": {
-      const u = findU(), t = b.type;
-      if (!t) delete u.push;
-      else if (t === "wxapp") { if (!cfg.apps.some(a => a.id === b.app)) return json({ error: "先选企业微信应用" }, 400); const user = String(b.user || "").trim().replace(/[,，、\s]+/g, "|").slice(0, 200); u.push = { type: t, app: b.app, user: user || "@all" }; }
-      else if (t === "wxbot") { if (!cfg.bots.some(x => x.id === b.bot)) return json({ error: "先选一个群机器人" }, 400); u.push = { type: t, bot: b.bot }; }
-      else if (t === "bark") { const x = String(b.url || "").trim(); if (!/^https:\/\/[^\s]+$/.test(x)) return json({ error: "Bark 地址要以 https:// 开头" }, 400); u.push = { type: t, url: x }; }
-      else if (t === "pushplus") { const x = String(b.token || "").trim(); if (!/^[A-Za-z0-9]{16,64}$/.test(x)) return json({ error: "PushPlus token 不对" }, 400); u.push = { type: t, token: x }; }
-      else return json({ error: "不认识的推送方式" }, 400);
+      const u = findU(), p = pushOf(b, cfg, u.push);
+      if (p && p.error) return json(p, 400);
+      if (p) u.push = p; else delete u.push;
       u.report = b.report !== false;
       await saveUsers();
+      return json({ ok: true });
+    }
+    case "alert": {
+      const p = pushOf(b, cfg, cfg.alert);
+      if (p && p.error) return json(p, 400);
+      if (p) cfg.alert = p; else delete cfg.alert;
+      await putJ(env, "cfg", cfg);
+      return json({ ok: true });
+    }
+    case "alerttest": {
+      if (!cfg.alert) return json({ error: "还没设登录提醒推送" }, 400);
+      await sendPush(env, cfg, cfg.alert, "记账本登录提醒", "🔔 记账本登录提醒测试：以后有人在陌生设备上打开记账本、或连续输错密码，会推到这里。");
+      return json({ ok: true });
+    }
+    case "access": {
+      const u = findU();
+      return json({ ok: true, ...accView(await getJ(env, "acc:" + u.id, null)) });
+    }
+    case "trust": {
+      const u = findU();
+      await accTrust(env, u.id, b.dk, !!b.on);
+      return json({ ok: true });
+    }
+    case "accclear": {
+      const u = findU(), A = accFix(await getJ(env, "acc:" + u.id, null));
+      A.list = [];
+      await putJ(env, "acc:" + u.id, A);
       return json({ ok: true });
     }
     case "pushtest": {
@@ -853,6 +1347,7 @@ async function adminApi(act, b, env) {
     case "delbot": {
       const used = users.filter(u => u.push && u.push.type === "wxbot" && u.push.bot === b.id);
       if (used.length) return json({ error: `还有人用这个机器人收月报：${used.map(u => u.name).join("、")}，先给他们换掉` }, 400);
+      if (cfg.alert && cfg.alert.type === "wxbot" && cfg.alert.bot === b.id) return json({ error: "登录提醒在用这个机器人，先在「登录提醒」里换掉" }, 400);
       cfg.bots = cfg.bots.filter(x => x.id !== b.id);
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
@@ -865,6 +1360,7 @@ async function adminApi(act, b, env) {
     }
     case "delapp": {
       if (users.some(u => u.push && u.push.app === b.id)) return json({ error: "还有人用这个应用收月报，先给他们换掉" }, 400);
+      if (cfg.alert && cfg.alert.app === b.id) return json({ error: "登录提醒在用这个应用，先在「登录提醒」里换掉" }, 400);
       cfg.apps = cfg.apps.filter(a => a.id !== b.id);
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
@@ -921,7 +1417,7 @@ async function runDaily(env, sched) {
   if (now.d !== 1) return;
   const key = "rep:" + now.ym;
   if (await env.DB.get(key)) return;
-  await env.DB.put(key, "1", { expirationTtl: 40 * 864e5 });
+  await env.DB.put(key, "1", { expirationTtl: 40 * 86400 });
   const cfg = await getCfg(env), users = await getUsers(env), log = [];
   for (const u of users) {
     if (!u.push || u.report === false) continue;
@@ -1086,19 +1582,44 @@ function safeEq(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) r |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return r === 0;
 }
-async function checkLock(env, ip) {
-  const f = await getJ(env, "fail:" + ip, null);
-  if (f && f.until > Date.now()) return `密码错太多次了，${Math.ceil((f.until - Date.now()) / 60000)} 分钟后再试`;
+/* 密码输错：管理页（"a"）和每个人的账本分开记，按网络地址分开，一个锁了不影响别的。
+   错 5 次锁一会儿：第一次 1 分钟，第二次 5 分钟，之后 15 分钟；1 小时没再输错就从头算 */
+const LOCK_MIN = [1, 5, 15];
+function minLeft(ms) { return Math.max(1, Math.ceil(ms / 60000)); }
+async function getLocks(env, scope) {
+  const L = await getJ(env, "lk:" + scope, null) || {}, now = Date.now();
+  for (const [ip, f] of Object.entries(L)) if (!(f.until > now) && now - (f.t || 0) > 3600e3) delete L[ip];
+  return L;
+}
+async function checkLock(env, scope, ip) {
+  const f = (await getLocks(env, scope))[ip];
+  if (f && f.until > Date.now()) return `密码错太多次了，${minLeft(f.until - Date.now())} 分钟后再试`;
   return null;
 }
-async function addFail(env, ip) {
-  const f = (await getJ(env, "fail:" + ip, null)) || { n: 0 };
-  f.n++;
-  if (f.n >= 5) { f.until = Date.now() + 15 * 60e3; f.n = 0; }
-  await putJ(env, "fail:" + ip, f, { expirationTtl: 3600 });
-  return f.until ? "密码错了 5 次，锁定 15 分钟" : `密码不对（还能试 ${5 - f.n} 次）`;
+async function addFail(env, scope, ip, noLock) {
+  const L = await getLocks(env, scope), now = Date.now();
+  const f = L[ip] = L[ip] || { n: 0, lv: 0 };
+  f.n++; f.t = now;
+  let msg = noLock ? "密码不对" : `密码不对（还能试 ${5 - f.n} 次）`;
+  if (f.n >= 5) {
+    if (noLock) { f.n = 0; msg = "密码不对"; }
+    else { const m = LOCK_MIN[Math.min(f.lv, LOCK_MIN.length - 1)]; f.until = now + m * 60e3; f.lv++; f.n = 0; msg = `密码错了 5 次，先等 ${m} 分钟再试`; }
+  }
+  await putJ(env, "lk:" + scope, L, { expirationTtl: 86400 });
+  return msg;
 }
-async function clearFail(env, ip) { if (await env.DB.get("fail:" + ip)) await delK(env, "fail:" + ip); }
+async function clearFail(env, scope, ip) {
+  const L = await getJ(env, "lk:" + scope, null);
+  if (!L || !L[ip]) return;
+  delete L[ip];
+  if (Object.keys(L).length) await putJ(env, "lk:" + scope, L, { expirationTtl: 86400 }); else await delK(env, "lk:" + scope);
+}
+// 管理页用：这个人的账本现在锁着没有（最晚解锁的那个）
+async function lockOf(env, uid) {
+  const L = await getLocks(env, uid), now = Date.now();
+  const until = Math.max(0, ...Object.values(L).map(f => f.until || 0));
+  return until > now ? { until, min: minLeft(until - now) } : null;
+}
 function getCookie(req, name) {
   const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
   return m ? m[1] : "";
@@ -1126,17 +1647,17 @@ async function getCfg(env) {
 async function getUsers(env) { return getJ(env, "users", []); }
 // KV 写完后最多要等 60 秒各处才读得到新值；刚写过的先从内存里读
 const recent = new Map();
-// KV 刚写进去的数据，别的节点可能要过几十秒才读得到（快捷指令刚加的，打开网页却看不到）。
+// KV 刚写进去的数据，别的节点可能要过几十秒才读得到（快捷指令刚记的，打开网页却看不到）。
 // 所以写的时候同时放一份到本机房共享的缓存里，读的时候先看这里。
 let CHOST = "";
 const CTTL = 75;
 const ckey = k => new Request(`https://${CHOST}/__kv/${encodeURIComponent(k)}`);
 async function cGet(k) {
-  if (!CHOST || typeof caches === "undefined") return undefined;
+  if (!CHOST || typeof caches === "undefined" || !caches.default) return undefined;
   try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const s = await r.text(); return s === "\u0000" ? null : s; } catch { return undefined; }
 }
 async function cPut(k, s) {
-  if (!CHOST || typeof caches === "undefined") return;
+  if (!CHOST || typeof caches === "undefined" || !caches.default) return;
   try { await caches.default.put(ckey(k), new Response(s == null ? "\u0000" : s, { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "text/plain; charset=utf-8" } })); } catch {}
 }
 async function getJ(env, k, def) {
@@ -1149,7 +1670,11 @@ async function getJ(env, k, def) {
 }
 async function putJ(env, k, v, opt) {
   const s = JSON.stringify(v);
-  await env.DB.put(k, s, opt);
+  // 同一个键写太快会被 KV 拦（429），等一下再写，最多试 5 次
+  for (let i = 0; ; i++) {
+    try { await env.DB.put(k, s, opt); break; }
+    catch (e) { if (i >= 4 || !/429|Too Many/i.test(String(e?.message || e))) throw e; await new Promise(r => setTimeout(r, 1100 * (i + 1))); }
+  }
   recent.set(k, { s, t: Date.now() });
   await cPut(k, s);
 }

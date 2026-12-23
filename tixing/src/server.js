@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.2";
+const VERSION = "7.8";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -222,11 +222,11 @@ async function route(req, env, ctx) {
   return json({ error: "找不到" }, 404);
 }
 
-/* ---------- 打开记录：什么设备、在哪、什么网络 ---------- */
+/* ---------- 登录设备：什么设备、在哪、什么网络；陌生设备打开就推送给你 ---------- */
 function devOf(req) {
   const ua = String(req.headers.get("user-agent") || "");
   let hint = {};
-  try { hint = JSON.parse(decodeURIComponent(req.headers.get("x-tx-dev") || "{}")) || {}; } catch {}
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get(DEV_HDR) || "{}")) || {}; } catch {}
   let os = "未知设备", m;
   if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
     // 按屏幕大小猜大概是哪款 iPhone
@@ -252,31 +252,86 @@ function devOf(req) {
   const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
   return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
 }
+// 可信设备按「哪种设备 + 屏幕大小」认：系统升级、换浏览器（Safari / 主屏幕图标）、换网络都还算同一台
+function devKey(d) { return String(d.os || "").replace(/\s·\s(iOS|iPadOS|Android)\s[\d.]+$/, "") + "|" + String(d.scr || "").replace(/@.*$/, ""); }
+// 旧的记录里没有「可信设备」：只把最常用的那台（和用过 3 次以上的）当可信，偶尔冒出来的设备不算，到管理页自己决定
+function accFix(A) {
+  A = A && typeof A === "object" ? A : {};
+  if (!Array.isArray(A.list)) A.list = [];
+  if (!A.nt || typeof A.nt !== "object") A.nt = {};
+  if (!A.trust || typeof A.trust !== "object") {
+    A.trust = {};
+    const n = {}, info = {};
+    for (const x of A.list) if (x.kind !== "fail") { const k = devKey(x); n[k] = (n[k] || 0) + 1; info[k] = info[k] ? { ...info[k], t: x.t } : { t: x.t, os: x.os, last: x.t }; }
+    const ks = Object.keys(n).sort((a, b) => n[b] - n[a]);
+    ks.forEach((k, i) => { if (i === 0 || n[k] >= 3) A.trust[k] = { ...info[k], auto: 1 }; });
+  }
+  delete A.devs;
+  return A;
+}
 const accSeen = new Map();
 async function track(env, u, req, ip, kind) {
-  const d = devOf(req), key = `${d.os}|${d.br}|${d.scr}`, now = Date.now();
-  // 同一台设备、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
-  const mk = u.id + "|" + key + "|" + ip;
+  const d = devOf(req), dk = devKey(d), now = Date.now();
+  // 同一台设备、同一个浏览器、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + dk + "|" + d.br + "|" + ip;
   if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
-  const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
-  const last = A.list.find(x => x.key === key && x.ip === ip);
+  const A = accFix(await getJ(env, "acc:" + u.id, null));
+  const last = A.list.find(x => x.kind !== "fail" && devKey(x) === dk && x.br === d.br && x.ip === ip);
   if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
   accSeen.set(mk, now);
-  const isNew = !A.devs[key];
-  A.devs[key] = A.devs[key] || now;
-  const ks = Object.keys(A.devs);
-  if (ks.length > 30) for (const k of ks.sort((a, b) => A.devs[a] - A.devs[b]).slice(0, ks.length - 30)) delete A.devs[k];
-  A.list.unshift({ t: now, kind, key, ip, ...d, ...(isNew && ks.length > 1 ? { neu: 1 } : {}) });
+  // 第一次有人用：那台就是他自己的，直接当可信
+  if (kind !== "fail" && !Object.keys(A.trust).length && !A.list.some(x => x.kind !== "fail")) A.trust[dk] = { t: now, os: d.os, auto: 1 };
+  const ok = !!A.trust[dk];
+  if (ok && kind !== "fail") Object.assign(A.trust[dk], { last: now, os: d.os });
+  A.list.unshift({ t: now, kind, ip, ...d, ...(ok ? {} : { neu: 1 }) });
   A.list = A.list.slice(0, 40);
-  await putJ(env, "acc:" + u.id, A);
-  const cfg = await getCfg(env);
-  if (cfg.watch === false) return;
+  const tk = Object.keys(A.trust);
+  if (tk.length > 30) for (const k of tk.sort((a, b) => (A.trust[a].last || A.trust[a].t) - (A.trust[b].last || A.trust[b].t)).slice(0, tk.length - 30)) delete A.trust[k];
+  for (const k of Object.keys(A.nt)) if (now - A.nt[k] > 7 * 864e5) delete A.nt[k];
   const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
-  if (isNew && ks.length > 1) await notifyAdmin(env, cfg, `🔔 「${u.name}」的提醒页面在一台新设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n不是他们自己的话，到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`).catch(() => {});
+  let msg = "";
+  // 陌生设备：同一台一天最多推一次，直到你把它设成可信
+  if (!ok && kind !== "fail" && now - (A.nt[dk] || 0) > 20 * 3600e3) {
+    A.nt[dk] = now;
+    msg = `🔔 「${u.name}」的${APP_NAME}在一台陌生设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n是他们自己的：到管理页点名字下面的「📱」那一栏，把这台设成可信设备，以后就不推了。\n不是的话：${accFixHint(u)}`;
+  }
   if (kind === "fail") {
     const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
-    if (n === 3) await notifyAdmin(env, cfg, `⚠️ 「${u.name}」的提醒页面 1 小时内输错密码 ${n} 次\n${desc}`).catch(() => {});
+    if (n === 3) msg = `⚠️ 「${u.name}」的${APP_NAME} 1 小时内输错密码 ${n} 次\n${desc}`;
   }
+  await putJ(env, "acc:" + u.id, A);
+  if (msg) await accNotify(env, msg).catch(() => {});
+}
+// 管理页用：打开记录 + 可信设备
+function accView(A) {
+  A = accFix(A);
+  return {
+    list: A.list.map(x => ({ ...x, dk: devKey(x), ok: !!A.trust[devKey(x)] })),
+    trust: Object.entries(A.trust).map(([dk, v]) => ({ dk, os: v.os, t: v.t, last: v.last || 0, auto: !!v.auto })).sort((a, b) => (b.last || b.t) - (a.last || a.t)),
+  };
+}
+async function accTrust(env, uid, dk, on) {
+  const A = accFix(await getJ(env, "acc:" + uid, null));
+  dk = String(dk || "").slice(0, 120);
+  if (!dk) throw new Error("没选设备");
+  if (on) { const x = A.list.find(y => devKey(y) === dk); A.trust[dk] = { t: Date.now(), os: x ? x.os : dk.split("|")[0], last: x ? x.t : 0 }; delete A.nt[dk]; }
+  else delete A.trust[dk];
+  await putJ(env, "acc:" + uid, A);
+}
+function accLast(A) {
+  if (!A) return null;
+  A = accFix(A);
+  const l = A.list.find(x => x.kind !== "fail");
+  const bad = A.list.filter(x => x.neu && Date.now() - x.t < 7 * 864e5 && !A.trust[devKey(x)]).length;
+  return l ? { t: l.t, os: l.os, br: l.br, where: l.where, neu: !A.trust[devKey(l)], bad } : bad ? { bad } : null;
+}
+const DEV_HDR = "x-tx-dev", APP_NAME = "提醒页面";
+const accFixHint = u => `到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`;
+// 推给你：管理页「有新设备打开…通知我」关了就不推
+async function accNotify(env, text) {
+  const cfg = await getCfg(env);
+  if (cfg.watch === false) return;
+  await notifyAdmin(env, cfg, text);
 }
 
 /* ---------- 快捷指令 / Siri ---------- */
@@ -347,6 +402,220 @@ async function shortcutApi(req, env, code, url) {
   return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}${more}`);
 }
 
+/* ---------- App 原生提醒页用的数据：每条提醒算好下次时间和要显示的字（和网页上一模一样的算法） ---------- */
+const TXVIEW = (() => {
+  const WK = "一二三四五六日";
+  const DAY = 864e5;
+  const LM = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
+  const LD = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+  const everyName = n => n === 2 ? "隔一天" : `每 ${n} 天`;
+  const ICONS = [
+    [/眼药|喝水|补水/, "💧", "blue"], [/药|降压|血糖|胰岛素/, "💊", "orange"], [/费|缴|还款|房租|账单/, "⚡", "yellow"],
+    [/生日|寿/, "🎂", "pink"], [/电话|视频|打给/, "📞", "green"], [/医院|复查|体检|看病|医生|挂号/, "🏥", "purple"],
+    [/饭|做菜|煮/, "🍚", "orange"], [/睡|午休/, "🌙", "purple"], [/走路|运动|锻炼|散步|跑步/, "🚶", "green"],
+    [/接|送|孩子|学校|放学/, "🎒", "blue"], [/祭|拜|烧香|上坟|清明/, "🕯️", "yellow"], [/节|过年|春节|中秋|端午/, "🏮", "pink"],
+  ];
+  function midnight(ms) { return ms - ((ms + 8 * 3600e3) % DAY); }
+  function nextRun(r, from) {
+    from = from || Date.now();
+    if (!r.times || !r.times.length) return null;
+    const base = midnight(from);
+    const times = [...r.times].sort();
+    for (let i = 0; i < 800; i++) {
+      const dm = base + i * DAY, p = localParts(dm);
+      if (!leadOf(r, p)) continue;
+      for (const t of times) {
+        const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
+        if (ms > from) return ms;
+      }
+    }
+    return null;
+  }
+  function nextRun(r, from) {
+    from = from || Date.now();
+    if (!r.times || !r.times.length) return null;
+    const base = midnight(from);
+    const times = [...r.times].sort();
+    for (let i = 0; i < 800; i++) {
+      const dm = base + i * DAY, p = localParts(dm);
+      if (!leadOf(r, p)) continue;
+      for (const t of times) {
+        const ms = dm + (+t.slice(0, 2)) * 3600e3 + (+t.slice(3)) * 60e3;
+        if (ms > from) return ms;
+      }
+    }
+    return null;
+  }
+  function relDay(ms) {
+    const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);
+    if (d === 0) return "今天";
+    if (d === 1) return "明天";
+    if (d === 2) return "后天";
+    return `${p.m}月${p.d}日 周${WK[p.dow - 1]}`;
+  }
+  function leftText(ms) {
+    const m = Math.round((ms - Date.now()) / 60e3);
+    if (m < 60) return `还有 ${Math.max(1, m)} 分钟`;
+    if (m < 48 * 60) return `还有 ${Math.round(m / 60)} 小时`;
+    return `还有 ${Math.round(m / 1440)} 天`;
+  }
+  function datesText(dates) {
+    const now = localParts(Date.now());
+    const out = [];
+    let lastYM = "";
+    for (const s of [...dates].sort()) {
+      const [y, m, d] = s.split("-").map(Number), ym = y + "-" + m;
+      out.push(ym === lastYM ? `${d}日` : `${y !== now.y ? y + "年" : ""}${m}月${d}日`);
+      lastYM = ym;
+    }
+    return out.join("、");
+  }
+  function modeText(r) {
+    const pre = ["monthly", "yearly", "dates"].includes(r.mode) && r.pre > 0 ? ` · 提前${r.pre}天` : "";
+    return modeText0(r) + pre;
+  }
+  function modeText0(r) {
+    switch (r.mode) {
+      case "daily": return "每天";
+      case "workday": return "工作日（周一到周五）";
+      case "weekly": return r.days.length === 7 ? "每天" : "每周" + r.days.map(d => WK[d - 1]).join("、");
+      case "monthly": return "每月 " + r.mdays.join("、") + " 号";
+      case "every": return everyName(r.every | 0);
+      case "dates": return r.dcal === "lunar" ? lunarDatesText(r.dates) : datesText(r.dates);
+      case "yearly": return r.ycal === "lunar" ? `每年农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `每年 ${r.ym}月${r.yd}日`;
+      case "plan": {
+        const a = planVal(r.plan, localParts(Date.now()).ymd), b = planVal(r.plan, localParts(Date.now() + DAY).ymd);
+        if (a || b) return `✨ 规律 · 今天 ${a || "不提醒"} · 明天 ${b || "不提醒"}`;
+        for (let d = 2; d < 400; d++) { const p = localParts(Date.now() + d * DAY), v = planVal(r.plan, p.ymd); if (v) return `✨ 规律 · 下次 ${p.m}月${p.d}日 ${v}`; }
+        return "✨ 规律 · 已经没有要提醒的了";
+      }
+    }
+    return "";
+  }
+  function lunarDatesText(dates) {
+    const out = [];
+    let lastM = "";
+    for (const s of [...dates].sort()) {
+      const [y, m, d] = s.split("-").map(Number), L = lunarOf(y, m, d);
+      if (!L) continue;
+      const n = lunarName(L), key = L.y + n.m;
+      out.push(key === lastM ? n.d : n.m + n.d);
+      lastM = key;
+    }
+    return out.length ? "农历" + out.join("、") : "";
+  }
+  function relNext(ms) {
+    const d = Math.round((midnight(ms) - midnight(Date.now())) / DAY), p = localParts(ms);
+    if (d === 0) return `今天 · ${leftText(ms).replace("还有 ", "")}后`;
+    if (d === 1) return `明天 ${p.hm}`;
+    if (d === 2) return `后天 ${p.hm}`;
+    return d < 60 ? `${p.m}月${p.d}日 · ${d} 天后` : `${p.y !== localParts(Date.now()).y ? p.y + "年" : ""}${p.m}月${p.d}日`;
+  }
+  function nextDay(r, from) {
+    const base = midnight(from || Date.now());
+    for (let i = 0; i < 800; i++) { const p = localParts(base + i * DAY); if (dayMatch(r, p)) return { i, p }; }
+    return null;
+  }
+  function ageAt(r, p) {
+    if (!r.byear) return 0;
+    const L = r.ycal === "lunar" ? lunarOf(p.y, p.m, p.d) : null;
+    return (L ? L.y : p.y) - r.byear;
+  }
+  function bdayDate(r) { return r.ycal === "lunar" ? `农历${LM[r.ym - 1]}月${LD[r.yd - 1]}` : `${r.ym}月${r.yd}日`; }
+
+  const KEYS = ["blue", "orange", "yellow", "pink", "green", "purple"];
+  function look(r, i) {
+    const t = (r.name || "") + " " + (r.text || "");
+    for (const [re, e, c] of ICONS) if (re.test(t)) return { e, c };
+    return { e: "🔔", c: KEYS[i % KEYS.length] };
+  }
+  // 编辑时的预览：照网页版的「收到的是」算好给 App 显示；规律提醒再给接下来几天的内容
+  function preview(E, now) {
+    const rr = { ...E, pre: E.pre | 0, times: Array.isArray(E.times) ? E.times : [] };
+    const thisY = localParts(now).y;
+    const md = p => `${p.y !== thisY ? p.y + "年" : ""}${p.m}月${p.d}日`;
+    const head = p => `${p.ymd} ${p.hm}:00 星期${WK[p.dow - 1]}`;
+    const txt = E.text || E.name || "";
+    const res = { title: "", lines: [], same: false, lead: "", at: 0 };
+    const out = [];
+    let from = now, ev = null;
+    const cap = Math.min(31, (rr.pre | 0) + 1) * Math.max(1, rr.times.length);
+    for (let n = 0; n < cap; n++) {
+      const nx = nextRun(rr, from);
+      if (!nx) break;
+      const p = localParts(nx), L = leadOf(rr, p) || { k: 0, q: p };
+      if (ev && L.q.ymd !== ev) break;
+      ev = L.q.ymd;
+      out.push({ nx, p, L, body: renderText(txt, L.q, p.hm, L.k, rr) });
+      if (!(rr.pre > 0)) break;
+      from = nx;
+    }
+    if (out.length) res.at = out[0].nx;
+    if (!out.length) {
+      const p = localParts(now);
+      res.title = "收到的是";
+      res.lines = [{ head: "", body: renderText(txt, p, p.hm, 0, rr) || "（还没写内容）" }];
+    } else if (out.length === 1 && !(rr.pre > 0)) {
+      const x = out[0];
+      res.title = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== thisY ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
+      res.lines = [{ head: x.body ? head(x.p) : "", body: x.body || "（还没写内容）" }];
+    } else {
+      const q = out[0].L.q, Lq = lunarOf(q.y, q.m, q.d), ln = Lq ? lunarName(Lq) : null;
+      const skipped = out[0].L.k < (rr.pre | 0) ? "（今天已经在提前的日子里了，前面几天的不会补发）" : "";
+      res.title = `下一次正日子：${md(q)}${ln ? "（农历" + ln.m + ln.d + "）" : ""}，会收到 ${out.length} 条${skipped}`;
+      res.lines = out.map(x => ({ head: `${md(x.p)} ${x.p.hm}`, body: x.body || "（还没写内容）" }));
+      res.same = out.length > 1 && out.every(x => x.body === out[0].body);
+      if (res.same) res.lead = leadText(txt);
+    }
+    if (E.mode === "plan" && E.plan) {
+      const pl = E.plan, p0 = localParts(now), days = [];
+      const byMon = Array.isArray(pl.mon) && pl.mon.length && !(Array.isArray(pl.wk) && pl.wk.length === 7);
+      if (byMon) { for (let d = 0; d < 400 && days.length < 8; d++) { const p = localParts(now + d * DAY), v = planVal(pl, p.ymd); if (v) days.push({ p, v }); } }
+      else for (let d = 0; d < 14; d++) { const p = localParts(now + d * DAY); days.push({ p, v: planVal(pl, p.ymd) }); }
+      const lab = p => p.ymd === p0.ymd ? "今天" : `${p.y !== p0.y ? p.y + "/" : ""}${p.m}/${p.d} 周${WK[p.dow - 1]}`;
+      res.planDesc = planDesc(pl);
+      res.planDays = days.map(x => ({ label: lab(x.p), v: x.v || "" }));
+      res.planEmpty = !days.some(x => x.v);
+    }
+    return res;
+  }
+  function view(rs, now) {
+    const tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
+    const all = rs.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
+    const nxt = all.filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
+    let next = "";
+    if (nxt) {
+      const r = nxt.r, p = localParts(nxt.nx), ld = leadOf(r, p);
+      const what = r.kind === "bday" ? (r.who || "") + "生日" : r.name || (r.text || "").slice(0, 12);
+      if (ld && ld.k > 0) {
+        const q = ld.q, day = `${q.y !== tp.y ? q.y + "年" : ""}${q.m}月${q.d}日`, when = p.m === q.m && p.y === q.y ? `${p.d}日` : `${p.m}月${p.d}日`;
+        next = `${what} ${day} · ${when} ${p.hm} ${ld.k === (r.pre | 0) ? "开始提醒" : "提醒"}`;
+      } else next = `${relDay(nxt.nx)} ${p.hm} ${what} · ${leftText(nxt.nx).replace("还有 ", "")}后`;
+    }
+    const items = all.map(({ r, nx }, i) => {
+      const off = r.on === false;
+      if (r.kind === "bday") {
+        const nd = nextDay(r, now), age = nd ? ageAt(r, nd.p) : 0;
+        return { id: r.id, bday: true, off, past: false, nx: nx || 0, emoji: "🎂", color: "pink",
+          title: (r.who || r.name) + (r.who ? "的生日" : ""),
+          when: [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : ""].filter(Boolean).join(" · ") + (off ? " · 已暂停" : ""),
+          big: !nd ? "" : nd.i === 0 ? "就是今天 🎉" : nd.i === 1 ? "明天" : nd.i === 2 ? "后天" : `还有 ${nd.i} 天`,
+          small: nd ? `${nd.p.y !== tp.y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日` : "", soon: !!nd && nd.i < 3, order: nd ? nd.i : 9e9 };
+      }
+      const past = !off && !nx, lk = look(r, i);
+      const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
+      const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
+      const when = modeText(r) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly", "every"].includes(r.mode) || dd === 0 ? " · " + rel : "");
+      const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
+      return { id: r.id, bday: false, off, past, nx: nx || 0, emoji: lk.e, color: lk.c, title: r.name || (r.text || "").slice(0, 40), when,
+        big: t0, small: others.length ? (others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间") : "", soon: false, order: nx || 9e15 };
+    });
+    return { today: `${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}`, next, nextId: nxt ? nxt.r.id : "", items };
+  }
+  view.preview = preview;
+  return view;
+})();
+
 /* ---------- 用户接口 ---------- */
 async function userApi(act, b, env, u, admin) {
   const key = "r:" + u.id;
@@ -359,6 +628,17 @@ async function userApi(act, b, env, u, admin) {
     const canSync = admin && (u.sync || !all.some(x => x.sync));
     const others = canSync ? all.filter(x => x.id !== u.id).map(x => ({ id: x.id, name: x.name, ch: x.ch.map(c => ({ id: c.id, name: c.name })) })) : undefined;
     return json({ name: u.name, admin, now: Date.now(), channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: planOK(u), asr: cfg.zhipuKey ? "zhipu" : "", others, v: VERSION, me: !!u.sync });
+  }
+  // App 原生提醒页：原始数据 + 算好的显示（下次时间、说明文字、图标）
+  if (act === "view") {
+    const rs = await getJ(env, key, []);
+    return json({ name: u.name, admin, channels: u.ch.map(pubCh), reminders: rs, air: !!u.air, plan: planOK(u), lastTo: u.lastTo || [], v: VERSION, ...TXVIEW(rs, Date.now()) });
+  }
+  // App 编辑页的预览（不保存）
+  if (act === "preview") {
+    const E = b.r && typeof b.r === "object" ? b.r : {};
+    try { return json({ ok: true, ...TXVIEW.preview(E, Date.now()) }); }
+    catch (e) { return json({ ok: true, title: "收到的是", lines: [{ head: "", body: String(E.text || E.name || "（还没写内容）") }] }); }
   }
   if (act === "save") {
     const rs = await getJ(env, key, []);
@@ -424,6 +704,54 @@ async function userApi(act, b, env, u, admin) {
     await putJ(env, key, rs);
     return json({ ok: true, reminders: rs, report });
   }
+  /* 一键搬家：把这一页的提醒和生日导出成一段码，到另一边（线上 ⇄ 路由器）导入 */
+  if (act === "export") {
+    if (!admin) return json({ error: "只有管理员能导出" }, 403);
+    const rs = await getJ(env, key, []);
+    const o = { v: 1, from: u.name, at: Date.now(), air: !!u.air, plan: !!u.plan, me: !!u.sync, ch: u.ch.map(c => ({ id: c.id, name: c.name })),
+      rs: rs.map(r => { const x = { ...r }; delete x.synced; delete x.src; delete x.at; return x; }) };
+    const nb = rs.filter(r => r.kind === "bday").length;
+    return json({ ok: true, code: "ABOTX1:" + btoa(unescape(encodeURIComponent(JSON.stringify(o)))), rem: rs.length - nb, bday: nb });
+  }
+  if (act === "import") {
+    if (!admin) return json({ error: "只有管理员能导入" }, 403);
+    const m = String(b.code || "").replace(/\s/g, "").match(/ABOTX1:([A-Za-z0-9+/=]+)/);
+    if (!m) return json({ error: "这不是提醒的导出码（应该以 ABOTX1: 开头），回去重新复制一遍" }, 400);
+    let o;
+    try { o = JSON.parse(decodeURIComponent(escape(atob(m[1])))); } catch { return json({ error: "导出码不完整，回去重新复制一遍" }, 400); }
+    if (!Array.isArray(o.rs)) return json({ error: "导出码里没有提醒" }, 400);
+    if (!u.ch.length) return json({ error: "这个用户还没有推送方式，先在管理页给 TA 加一个再导入" }, 400);
+    const report = [];
+    // 管理员导入时，顺便把「家里空气」「AI 规律」「这是我自己的页面」也带过来
+    const users = await getUsers(env), me = users.find(x => x.id === u.id);
+    if (me) {
+      let ch = false;
+      if (o.air && !me.air) { me.air = u.air = true; ch = true; report.push("打开了「家里空气」"); }
+      if (o.plan && !me.plan && !me.sync) { me.plan = u.plan = true; ch = true; report.push("打开了「AI 规律提醒」"); }
+      if (o.me && !me.sync && !users.some(x => x.sync)) { me.sync = u.sync = true; ch = true; report.push("标成了「这是我自己的页面」"); }
+      if (ch) await putJ(env, "users", users);
+    }
+    const chName = new Map((o.ch || []).map(c => [c.id, c.name]));
+    const mapTo = to => {
+      const out = [];
+      for (const id of Array.isArray(to) ? to : []) { const c = u.ch.find(x => x.name === chName.get(id)); if (c) out.push(c.id); }
+      return out.length ? [...new Set(out)] : [u.ch[0].id];
+    };
+    const sig = r => JSON.stringify([r.kind || "", r.who || "", r.name, r.text, r.times, r.mode, r.days, r.mdays, r.dates, r.dcal || "", r.ycal || "", r.ym || 0, r.yd || 0, r.every || 0, r.from || "", r.pre || 0, r.byear || 0, r.plan || null]);
+    const rs = await getJ(env, key, []), have = new Set(rs.map(sig));
+    let add = 0, dup = 0, full = 0, bad = 0;
+    for (const r0 of o.rs.slice(0, 200)) {
+      let r;
+      try { r = cleanRem({ ...r0, id: "", to: mapTo(r0.to) }, u); } catch { bad++; continue; }
+      if (have.has(sig(r))) { dup++; continue; }
+      if (rs.length >= MAX_REM) { full++; continue; }
+      r.on = r0.on !== false;
+      rs.push(r); have.add(sig(r)); add++;
+    }
+    if (add) await putJ(env, key, rs);
+    report.unshift(`新加了 ${add} 条` + (dup ? `，${dup} 条这边已经有了，跳过` : "") + (full ? `，${full} 条没加（已经满 ${MAX_REM} 条）` : "") + (bad ? `，${bad} 条格式不对没加` : ""));
+    return json({ ok: true, reminders: rs, report, air: !!u.air });
+  }
   if (act === "air") {
     if (!u.air) return json({ error: "没开家里空气" }, 403);
     const cfg = await getCfg(env);
@@ -441,6 +769,15 @@ async function userApi(act, b, env, u, admin) {
     const rs = (await getJ(env, key, [])).filter(x => !ids.has(x.id));
     await putJ(env, key, rs);
     return json({ ok: true, reminders: rs });
+  }
+  if (act === "onmany") {
+    const ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(String));
+    if (!ids.size) return json({ error: "先选要改的" }, 400);
+    const on = !!b.on, rs = await getJ(env, key, []);
+    let n = 0;
+    for (const r of rs) if (ids.has(r.id) && (r.on !== false) !== on) { r.on = on; n++; }
+    if (n) await putJ(env, key, rs);
+    return json({ ok: true, n, reminders: rs });
   }
   if (act === "del" || act === "toggle") {
     const rs = await getJ(env, key, []);
@@ -599,9 +936,8 @@ async function adminApi(act, b, env, ip) {
       const lastAcc = {};
       for (const u of users) {
         const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n;
-        const A = await getJ(env, "acc:" + u.id, null);
-        const l = A && A.list.find(x => x.kind !== "fail");
-        if (l) lastAcc[u.id] = { t: l.t, os: l.os, br: l.br, where: l.where };
+        const l = accLast(await getJ(env, "acc:" + u.id, null));
+        if (l) lastAcc[u.id] = l;
       }
       const today = localParts(Date.now()).ymd;
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
@@ -733,12 +1069,17 @@ async function adminApi(act, b, env, ip) {
     }
     case "access": {
       const u = findU();
-      const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
-      return json({ ok: true, list: A.list, devs: Object.keys(A.devs).length });
+      return json({ ok: true, ...accView(await getJ(env, "acc:" + u.id, null)) });
+    }
+    case "trust": {
+      const u = findU();
+      await accTrust(env, u.id, b.dk, !!b.on);
+      return json({ ok: true });
     }
     case "accclear": {
-      const u = findU();
-      await putJ(env, "acc:" + u.id, { list: [], devs: {} });
+      const u = findU(), A = accFix(await getJ(env, "acc:" + u.id, null));
+      A.list = [];
+      await putJ(env, "acc:" + u.id, A);
       return json({ ok: true });
     }
     case "watch": {
@@ -1782,11 +2123,11 @@ let CHOST = "";
 const CTTL = 75;
 const ckey = k => new Request(`https://${CHOST}/__kv/${encodeURIComponent(k)}`);
 async function cGet(k) {
-  if (!CHOST || typeof caches === "undefined") return undefined;
+  if (!CHOST || typeof caches === "undefined" || !caches.default) return undefined;
   try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const s = await r.text(); return s === "\u0000" ? null : s; } catch { return undefined; }
 }
 async function cPut(k, s) {
-  if (!CHOST || typeof caches === "undefined") return;
+  if (!CHOST || typeof caches === "undefined" || !caches.default) return;
   try { await caches.default.put(ckey(k), new Response(s == null ? "\u0000" : s, { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "text/plain; charset=utf-8" } })); } catch {}
 }
 async function getJ(env, k, def) {

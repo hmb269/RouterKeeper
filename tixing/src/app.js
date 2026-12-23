@@ -279,16 +279,20 @@ function renderList() {
   const rs = all.filter(x => (x.r.kind === "bday") === (TAB === "bday"));
   rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
   const next = [...all].filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
+  // 框住刚加的那条（这台设备上最近一次新出现的）；还没加过就框下一条要发的
+  if (window.__seen) { const nw = S.reminders.filter(r => !window.__seen.has(r.id)); if (nw.length) store("tx_new_" + CODE, nw[nw.length - 1].id); }
+  window.__seen = new Set(S.reminders.map(r => r.id));
+  const lastNew = store("tx_new_" + CODE), MARK = lastNew && S.reminders.some(r => r.id === lastNew) ? lastNew : next && next.r.id;
   const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
   app.innerHTML = `
     ${homeTip()}
-    <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<a class="admlink" href="/admin" title="管理页">⚙︎</a>` : ""}</div>
+    <div class="kicker krow"><span>${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}</span>${S.admin ? `<span class="krr"><a class="xflink" id="xfer" href="#">⇅ 导出导入</a><a class="admlink" href="/admin" title="管理页">⚙︎</a></span>` : ""}</div>
     <h1>${esc(S.name)}的提醒</h1>
     ${S.air ? `<div class="aircard" id="air">${airHtml()}</div>` : ""}
     ${next ? nextCard(next) : ""}
     <div class="tabs"><button data-tab="rem" class="${TAB === "rem" ? "on" : ""}">⏰ 提醒 ${nr}</button><button data-tab="bday" class="${TAB === "bday" ? "on" : ""}">🎂 生日 ${nb}</button></div>
     ${rs.length ? (SEL ? `<div class="lhd"><span>已选 ${[...SEL].filter(id => rs.some(x => x.r.id === id)).length} 条</span><button class="link" id="selall">${rs.every(x => SEL.has(x.r.id)) ? "全不选" : "全选"}</button></div>`
-      : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">${canSync() && TAB === "bday" ? "多选 · 同步" : "多选删除"}</button></div>`) : ""}
+      : `<div class="lhd"><span>向左滑可以删除，点开可以修改</span><button class="link" id="selm">${canSync() && TAB === "bday" ? "多选 · 同步" : "多选"}</button></div>`) : ""}
     ${TAB === "bday" ? (rs.length ? rs.map(x => bdayCard(x, now)).join("") : `<div class="empty card"><div style="font-size:44px">🎂</div>还没有生日<br>加上后，到日子前几天会每天提醒</div>`) :
     rs.length ? rs.map(({ r, nx }, i) => {
       const off = r.on === false, past = !off && !nx, lk = lookOf(r, i);
@@ -296,7 +300,7 @@ function renderList() {
       const rel = !nx ? "" : dd <= 2 ? relNext(nx) : r.mode === "yearly" ? relNext(nx) + (dd < 100 ? ` · ${dd} 天后` : "") : `${dd} 天后`;
       const when = esc(modeText(r)) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly", "every"].includes(r.mode) || dd === 0 ? " · " + rel : "");
       const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
-      const isNext = next && next.r === r;
+      const isNext = r.id === MARK;
       return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
         <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""}">
           <div class="ico" style="background:linear-gradient(135deg,#fff,${lk.c[0]})">${lk.e}</div>
@@ -304,7 +308,7 @@ function renderList() {
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
-    ${SEL ? `<div class="selbar"><button id="selx">取消</button>${canSync() && TAB === "bday" ? `<button id="sels" class="sync">同步给…</button>` : ""}<button id="seld" class="danger">删除${canSync() && TAB === "bday" ? "" : "选中"}（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
+    ${SEL ? `<div class="selbar">${canSync() && TAB === "bday" ? `<button id="sels" class="sync">同步给…</button>` : ""}<button id="selx">取消</button><button id="selon" class="onb">打开</button><button id="seloff">关闭</button><button id="seld" class="danger">删除（${[...SEL].filter(id => rs.some(x => x.r.id === id)).length}）</button></div>`
       : `<div class="dock"><button id="mic" class="mic" aria-label="说话">🎤</button><textarea id="say" rows="1" maxlength="300" placeholder="${TAB === "bday" ? "说一句，加个生日" : "说一句，或打字加提醒"}"></textarea><button id="aigo"></button></div>`}`;
   const ac = $("#air");
   if (ac) ac.onclick = () => loadAir(true);
@@ -319,6 +323,17 @@ function renderList() {
     if (!confirm(`删除选中的 ${ids.length} 条？删了找不回来。`)) return;
     try { const j = await api(UB + "/delmany", { ids }); S.reminders = j.reminders; SEL = null; renderList(); toast(`已删除 ${ids.length} 条`); } catch (e) { fail(e); }
   };
+  const setMany = async on => {
+    const ids = [...SEL].filter(id => rs.some(x => x.r.id === id));
+    if (!ids.length) return toast(on ? "先点选要打开的" : "先点选要关闭的");
+    try {
+      const j = await api(UB + "/onmany", { ids, on });
+      S.reminders = j.reminders; SEL = null; renderList();
+      toast(j.n ? (on ? `已打开 ${j.n} 条` : `已关闭 ${j.n} 条`) : (on ? "选中的本来就都开着" : "选中的本来就都关着"));
+    } catch (e) { fail(e); }
+  };
+  if ($("#selon")) $("#selon").onclick = () => setMany(true);
+  if ($("#seloff")) $("#seloff").onclick = () => setMany(false);
   if ($("#sels")) $("#sels").onclick = () => {
     const ids = [...SEL].filter(id => rs.some(x => x.r.id === id));
     if (!ids.length) return toast("先点选要同步的生日");
@@ -336,6 +351,8 @@ function renderList() {
     $("#aigo").onclick = () => (REC || say.value.trim() ? runAI() : TAB === "bday" ? openBday(null) : openEdit(null));
     $("#mic").onclick = () => (REC ? stopRec() : startRec());
   }
+  const xf = $("#xfer");
+  if (xf) xf.onclick = e => { e.preventDefault(); xferSheet(); };
   const tx = $("#tipx");
   if (tx) tx.onclick = () => { store("tx_tip", "1"); renderList(); };
   app.querySelectorAll(".rw").forEach(rw => {
@@ -599,6 +616,37 @@ function nextCard(next) {
   return `<div class="nextcard">下一条：<b>${relDay(next.nx)} ${p.hm} ${what}</b> · ${leftText(next.nx).replace("还有 ", "")}后</div>`;
 }
 function canSync() { return !!(S && S.admin && S.others && S.others.length); }
+// 一键搬家：线上 ⇄ 路由器（路由管家里的提醒页）互相导出导入
+async function xferSheet() {
+  let ex;
+  try { ex = await api(UB + "/export", {}); } catch (e) { return fail(e); }
+  sheet("导出 / 导入", `<div class="f"><div class="lbl">① 导出这一页</div>
+      <div class="help" style="margin:0 0 8px">共 ${ex.rem} 条提醒、${ex.bday} 个生日。复制下面这段码，到另一边（线上网页或路由管家里的提醒）的同一个按钮里导入。</div>
+      <textarea class="field" id="xcode" readonly style="min-height:70px;font-size:12px;font-family:ui-monospace,Menlo,monospace">${esc(ex.code)}</textarea>
+      <button class="btn pri" id="xcopy">复制导出码</button></div>
+    <div class="f" style="margin-top:22px"><div class="lbl">② 导入到这一页</div>
+      <div class="help" style="margin:0 0 8px">把另一边复制的导出码粘贴进来。已经有的会跳过，不会重复；推给谁按名字对上，对不上的推给这一页的第一个推送方式。</div>
+      <textarea class="field" id="xin" placeholder="在这里长按粘贴，以 ABOTX1: 开头" style="min-height:70px;font-size:12px"></textarea>
+      <div class="row2"><button class="btn out" id="xpaste">从剪贴板粘贴</button><button class="btn pri" id="ximp">导入</button></div></div>`, (m, close) => {
+    const q = s => m.querySelector(s);
+    q("#xcopy").onclick = () => copy(ex.code, "导出码");
+    q("#xpaste").onclick = async () => {
+      try { const t = await navigator.clipboard.readText(); if (t) q("#xin").value = t; else toast("剪贴板是空的", true); }
+      catch { toast("读不到剪贴板，在框里长按粘贴", true); }
+    };
+    q("#ximp").onclick = async () => {
+      const code = q("#xin").value.trim();
+      if (!code) return toast("先粘贴导出码", true);
+      q("#ximp").disabled = true;
+      try {
+        const j = await api(UB + "/import", { code });
+        S.reminders = j.reminders; S.air = j.air; close(); renderList();
+        if (S.air && !AIR) loadAir(true);
+        toast("✅ 导入好了\n" + j.report.join("\n"));
+      } catch (e) { fail(e); q("#ximp").disabled = false; }
+    };
+  });
+}
 function syncSheet(ids) {
   const picked = S.reminders.filter(r => ids.includes(r.id));
   const names = picked.map(r => (r.who || r.name) + "的生日").join("、");
@@ -1019,7 +1067,7 @@ function renderAdmin() {
       <div class="uhd"><div class="av" style="background:${c[1]}">${esc([...u.name][0] || "?")}</div><b>${esc(u.name)}</b><span style="color:${c[1]}">${u.count} 条提醒</span></div>
       <div class="lk"><code>${esc(linkOf(u))}</code><button data-copy="${u.id}">复制</button></div>
       <div class="sm">${u.hasPass ? "密码已设置" : "<b style='color:var(--bad)'>没设密码，知道链接就能打开</b>"} · 把链接发给他们，添加到主屏幕就像个 App</div>
-      <button class="accrow" data-acc="${u.id}">📱 ${u.last ? `最近打开：${esc(u.last.os.split(" · ")[0])} · ${esc(u.last.br)} · ${esc(u.last.where)} · ${agoText(u.last.t)}` : "还没有打开记录"}<span>›</span></button>
+      <button class="accrow" data-acc="${u.id}"><span class="acctx">📱 ${u.last && u.last.t ? `最近打开：${esc(u.last.os.split(" · ")[0])} · ${esc(u.last.br)} · ${esc(u.last.where)} · ${agoText(u.last.t)}` : "还没有打开记录"}${u.last && u.last.bad ? `<span class="accbad">⚠️ ${u.last.bad} 次陌生设备</span>` : ""}</span><span>›</span></button>
       <div class="chl"><div class="lbl" style="margin-top:4px">他们能推给</div>
         ${u.ch.length ? u.ch.map(ch => `<div class="chrow" data-u="${u.id}" data-c="${ch.id}"><div class="n">${esc(ch.name)}</div><div class="t">${esc(ch.label)}</div></div>`).join("") : `<div class="sm">还没有，点「加推送对象」</div>`}</div>
       <div class="acts"><button data-addch="${u.id}">加推送对象</button><button data-view="${u.id}">看他们的提醒</button><button data-pass="${u.id}">${u.hasPass ? "换密码" : "设密码"}</button><button data-more="${u.id}">更多</button></div>
@@ -1189,10 +1237,12 @@ async function copy(s, what) {
 async function shortcutSheet(u, reset) {
   let j;
   try { j = await api("/api/admin/shortcut", { id: u.id, reset: !!reset }); } catch (e) { return fail(e); }
-  const url = location.origin + "/api/s/" + j.code;
+  const url = location.origin + "/api/s/" + j.code, back = `webapp://${location.host}/u/${j.code}#refresh`;   // webapp:// 后面直接接域名，不能带 https://
   sheet(`${esc(u.name)} 的快捷指令 / Siri`, `<div class="help" style="margin:-4px 0 10px">在 iPhone「快捷指令」App 里建一个，以后说「嘿 Siri，加提醒」，说一句话就加好；问「今天有什么提醒」也会念给你听。</div>
     <div class="lbl">地址</div><div class="lk"><code>${esc(url)}</code><button id="cpu">复制</button></div>
     <div class="lbl" style="margin-top:10px">密钥（相当于密码，别发到群里）</div><div class="lk"><code>${esc(j.key)}</code><button id="cpk">复制</button></div>
+    <div class="lbl" style="margin-top:10px">打开链接（加完跳回提醒页面并刷新）</div><div class="lk"><code>${esc(back)}</code><button id="cpb">复制</button></div>
+    <div class="help" style="margin-top:6px">要先在 Safari 里把这个人的提醒页面「添加到主屏幕」，打开链接才会跳到桌面上的那个图标。自己手打的话注意：<b>webapp://</b> 后面直接接域名，<b>不要再写 https://</b>，不然 iPhone 会打开别的主屏幕网页（比如记账本）。</div>
     <div class="scsteps">
       <b>在 iPhone 上这样建：</b>
       <ol>
@@ -1203,13 +1253,15 @@ async function shortcutSheet(u, reset) {
           <li>点「显示更多」：方法选 <b>POST</b>，请求体选 <b>JSON</b></li>
           <li>点「添加新字段」→「文本」，键填 <b>key</b>，值粘贴上面的<b>密钥</b></li>
           <li>再加一个「文本」字段，键填 <b>say</b>，值点一下，选上面的「<b>听写的文本</b>」</li></ul></li>
-        <li>最后搜「<b>显示结果</b>」加进来（想让 Siri 念出来就换成「<b>朗读文本</b>」）。</li>
+        <li>再搜「<b>显示结果</b>」加进来（想让 Siri 念出来就换成「<b>朗读文本</b>」）。</li>
+        <li>想加完自动打开提醒页面：最后搜「<b>打开 URL</b>」加进来，粘贴上面的<b>打开链接</b>（带 #refresh 的那个），新加的提醒会马上出现。不想跳过去就不加这步。</li>
       </ol>
       <b>想问今天有什么提醒：</b>再建一个叫「今天的提醒」的快捷指令，不要「听写文本」，say 字段直接填「今天有什么提醒」，其余一样。
     </div>
     <button class="btn out" id="scr">换一个新密钥（旧的快捷指令会失效）</button>`, (m, close) => {
     m.querySelector("#cpu").onclick = () => copy(url, "地址");
     m.querySelector("#cpk").onclick = () => copy(j.key, "密钥");
+    m.querySelector("#cpb").onclick = () => copy(back, "打开链接");
     m.querySelector("#scr").onclick = () => confirm("换了以后，之前建的快捷指令要把密钥改成新的才能用。确定？") && (close(), shortcutSheet(u, true));
   });
 }
@@ -1274,17 +1326,25 @@ async function accSheet(u) {
   let j;
   try { j = await api("/api/admin/access", { id: u.id }); } catch (e) { return fail(e); }
   const K = { open: "打开", login: "登录", fail: "❌ 密码错" };
-  const rows = j.list.map(x => { const q = localParts(x.t); return `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
-      <div class="acct">${q.m}月${q.d}日 ${q.hm} · ${K[x.kind] || x.kind}${x.neu ? ` <span class="sytag">新设备</span>` : ""}</div>
+  const rows = j.list.map((x, i) => { const q = localParts(x.t); return `<div class="acci ${x.kind === "fail" ? "bad" : ""}">
+      <div class="acct">${q.m}月${q.d}日 ${q.hm} · ${K[x.kind] || x.kind}${x.ok ? "" : ' <span class="acctag">陌生设备</span>'}</div>
       <div class="accd">${esc(x.os)} · ${esc(x.br)}${x.scr ? " · 屏幕 " + esc(x.scr) : ""}</div>
-      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div></div>`; }).join("");
-  sheet(`${esc(u.name)} 的打开记录`, `<div class="help" style="margin:-4px 0 10px">同一台设备、同一个网络 6 小时内只记一次。你用管理员身份打开不算。共见过 ${j.devs} 台设备。</div>
+      <div class="accw">${esc(x.where)}${x.net ? " · " + esc(x.net) : ""} · ${esc(x.ip)}</div>
+      ${x.ok || j.list.findIndex(y => y.dk === x.dk) !== i ? "" : `<button class="acclink" data-tr="${i}">是他们的，设为可信设备</button>`}</div>`; }).join("");
+  const trs = j.trust.map((x, i) => `<div class="acci accrw"><div><div class="accd">${esc(x.os)}</div><div class="accw">屏幕 ${esc(x.dk.split("|")[1] || "不知道")}${x.last ? " · 最近 " + agoText(x.last) : ""}${x.auto ? " · 自动加的（他们最常用的）" : ""}</div></div><button class="acclink" data-un="${i}">移除</button></div>`).join("");
+  sheet(`${esc(u.name)} 的登录设备`, `
+    <div class="help" style="margin:-4px 0 6px"><b>可信设备（${j.trust.length}）</b>：这些设备打开不推送。按「哪种设备 + 屏幕大小」认，系统升级、换浏览器、换网络都还算同一台；同型号的两台手机分不出来。</div>
+    ${trs || '<div class="ckbox">还没有。他们下次打开时，那台会自动当成可信设备。</div>'}
+    <div class="help" style="margin:14px 0 6px"><b>最近打开</b>：不在可信设备里的会标「陌生设备」并推送给你，同一台一天最多推一次。同一台设备、同一个网络 6 小时内只记一次；你用管理员身份打开不算。</div>
     ${rows || `<div class="ckbox">还没有记录。新版本部署之后，他们再打开时才会开始记。</div>`}
-    <label class="who" style="cursor:pointer;margin-top:12px"><input type="checkbox" id="watch" ${A.watch ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">有新设备打开、或连续输错密码时通知我</div><div class="h">所有用户通用</div></div></label>
-    ${j.list.length ? `<button class="btn out" id="accc">清空 ${esc(u.name)} 的记录</button>` : ""}`, (m, close) => {
-    m.querySelector("#watch").onchange = e => act("watch", { on: e.target.checked }, e.target.checked ? "已打开：新设备会通知你" : "已关闭新设备通知");
+    <label class="who" style="cursor:pointer;margin-top:12px"><input type="checkbox" id="watch" ${A.watch ? "checked" : ""} style="width:22px;height:22px"><div><div class="n">陌生设备打开、或连续输错密码时通知我</div><div class="h">所有用户通用</div></div></label>
+    ${j.list.length ? `<button class="btn out" id="accc">清空 ${esc(u.name)} 的打开记录（可信设备留着）</button>` : ""}`, (m, close) => {
+    const again = () => { close(); accSheet(u); };
+    m.querySelector("#watch").onchange = e => act("watch", { on: e.target.checked }, e.target.checked ? "已打开：陌生设备会通知你" : "已关闭陌生设备通知");
+    m.querySelectorAll("[data-tr]").forEach(b => b.onclick = async () => { const x = j.list[+b.dataset.tr]; if (await act("trust", { id: u.id, dk: x.dk, on: true }, "已设为可信，这台以后不推了")) again(); });
+    m.querySelectorAll("[data-un]").forEach(b => b.onclick = async () => { const x = j.trust[+b.dataset.un]; if (!confirm(`把「${x.os}」从可信设备里移除？以后它再打开会通知你。`)) return; if (await act("trust", { id: u.id, dk: x.dk, on: false }, "已移除")) again(); });
     const c = m.querySelector("#accc");
-    if (c) c.onclick = () => confirm("清空后，下次打开的设备都会当成新设备通知你。确定？") && act("accclear", { id: u.id }, "已清空", close);
+    if (c) c.onclick = () => confirm("清空打开记录？可信设备不会删。") && act("accclear", { id: u.id }, "已清空", close);
   });
 }
 function moreSheet(u) {
