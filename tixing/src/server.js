@@ -2,13 +2,14 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.1";
+const VERSION = "7.2";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
   async fetch(req, env, ctx) {
     try {
       if (!env.DB) return text("还没绑定 KV：到 Worker 的「设置 → 绑定」添加 KV 命名空间，变量名填 DB", 500);
+      try { CHOST = new URL(req.url).host; } catch {}
       return await route(req, env, ctx);
     } catch (e) {
       return json({ error: errText(e) }, 500);
@@ -1775,9 +1776,24 @@ async function getUsers(env) {
 }
 // KV 写完后最多要等 60 秒各处才读得到新值；刚写过的先从内存里读，免得改完一刷新又变回旧的
 const recent = new Map();
+// KV 刚写进去的数据，别的节点可能要过几十秒才读得到（快捷指令刚加的，打开网页却看不到）。
+// 所以写的时候同时放一份到本机房共享的缓存里，读的时候先看这里。
+let CHOST = "";
+const CTTL = 75;
+const ckey = k => new Request(`https://${CHOST}/__kv/${encodeURIComponent(k)}`);
+async function cGet(k) {
+  if (!CHOST || typeof caches === "undefined") return undefined;
+  try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const s = await r.text(); return s === "\u0000" ? null : s; } catch { return undefined; }
+}
+async function cPut(k, s) {
+  if (!CHOST || typeof caches === "undefined") return;
+  try { await caches.default.put(ckey(k), new Response(s == null ? "\u0000" : s, { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "text/plain; charset=utf-8" } })); } catch {}
+}
 async function getJ(env, k, def) {
   const m = recent.get(k);
   if (m && Date.now() - m.t < 65000) return m.s == null ? def : JSON.parse(m.s);
+  const c = await cGet(k);
+  if (c !== undefined) { try { return c == null ? def : JSON.parse(c); } catch {} }
   const v = await env.DB.get(k, "json");
   return v ?? def;
 }
@@ -1785,10 +1801,12 @@ async function putJ(env, k, v, opt) {
   const s = JSON.stringify(v);
   await env.DB.put(k, s, opt);
   recent.set(k, { s, t: Date.now() });
+  await cPut(k, s);
 }
 async function delK(env, k) {
   await env.DB.delete(k);
   recent.set(k, { s: null, t: Date.now() });
+  await cPut(k, null);
 }
 function rid(n, mixed) {
   const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";

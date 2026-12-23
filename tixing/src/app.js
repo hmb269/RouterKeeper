@@ -162,7 +162,7 @@ setInterval(pollOnce, 15000);
 let BURST = [];
 function burst() {
   BURST.forEach(clearTimeout);
-  BURST = [2000, 5000, 9000, 14000].map(t => setTimeout(pollOnce, t));
+  BURST = [2000, 5000, 9000, 14000, 22000, 35000, 50000, 70000].map(t => setTimeout(pollOnce, t));
 }
 addEventListener("blur", burst);
 addEventListener("focus", burst);
@@ -172,7 +172,7 @@ addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
 function hashRefresh() {
   if (!/^#refresh/i.test(location.hash)) return;
   history.replaceState(null, "", location.pathname + location.search);
-  if (MODE === "user" && S) { LASTLOAD = Date.now(); userLoad(true, true); }
+  if (MODE === "user" && S) { LASTLOAD = Date.now(); userLoad(true, true); burst(); }
 }
 addEventListener("hashchange", hashRefresh);
 addEventListener("load", () => { if (/^#refresh/i.test(location.hash)) history.replaceState(null, "", location.pathname + location.search); });
