@@ -3,7 +3,7 @@ import { connect as CF_CONNECT } from "cloudflare:sockets";
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.8";
+const VERSION = "7.9";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -1850,12 +1850,12 @@ function quickParse(say, u) {
   if (ev0) { d.mode = "every"; d.every = ev0.n; d.from = ev0.from; used.push(...ev0.used); }
   else if (!hasRange && (m = s.match(/每天|天天|每日|每晚|每早/))) { d.mode = "daily"; used.push(m[0]); }
   else if ((m = s.match(/(?:每个?)?工作日/))) { d.mode = "workday"; used.push(m[0]); }
-  else if ((m = s.match(/每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:[、和跟及与]?(?:周|星期|礼拜)?[一二三四五六日天1-7])*)(?:到(?:周|星期|礼拜)?([一二三四五六日天1-7]))?/))) {
+  else if ((m = s.match(/每(?:[1一]?个)?(?:周|星期|礼拜)的?([一二三四五六日天1-7](?:[、和跟及与]?(?:周|星期|礼拜)?[一二三四五六日天1-7])*)(?:到(?:周|星期|礼拜)?([一二三四五六日天1-7]))?/))) {
     const set = new Set([...m[1].matchAll(/[一二三四五六日天1-7]/g)].map(x => W[x[0]]));
     if (m[2]) for (let i = W[m[1].slice(-1)]; i <= W[m[2]]; i++) set.add(i);
     d.mode = "weekly"; d.days = [...set].sort((a, b) => a - b); used.push(m[0]);
-  } else if ((m = s.match(/每(?:个)?月(\d{1,2}(?:[、和]\d{1,2})*)[号日]/))) {
-    d.mode = "monthly"; d.mdays = [...new Set(m[1].split(/[、和]/).map(Number))].filter(n => n >= 1 && n <= 31).sort((a, b) => a - b); used.push(m[0]);
+  } else if ((m = s.match(/每(?:[1一]?个)?月(?:的)?((?:\d{1,2}[号日]?[、和跟及])*\d{1,2})[号日]/))) {
+    d.mode = "monthly"; d.mdays = [...new Set(m[1].split(/[^\d]+/).filter(Boolean).map(Number))].filter(n => n >= 1 && n <= 31).sort((a, b) => a - b); used.push(m[0]);
   } else {
     const od = oneOffDates(s);
     if (!od) return null;
@@ -1884,7 +1884,8 @@ function quickParse(say, u) {
   // 只说了时间没说做什么（比如「给我调一个明天九点钟的提醒」）：就当闹钟
   if (!rest) { d.name = "闹钟"; d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒"; return d; }
   // 剩下的话里还有时间、数字之类，说明没认全（比如「五点，是早上的」），交给 AI
-  if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的/.test(rest)) return null;
+  // 「每个月」「每周」这类说重复的字还剩着，说明重复规律没认出来（只当成了某一天），交给 AI
+  if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的|每|个月|星期|礼拜/.test(rest)) return null;
   d.name = rest.slice(0, 12); d.text = "⏰ " + rest;
   return d;
 }
@@ -2040,7 +2041,7 @@ function aiHints(d, say) {
     if (set.size && set.size < 7) { d.mode = "weekly"; d.days = [...set].sort((a, b) => a - b); }
   }
   if (/工作日/.test(s) && d.mode === "daily") d.mode = "workday";
-  const mm = s.match(/每(?:个)?月(\d{1,2})(?:号|日)/);
+  const mm = s.match(/每(?:一?个)?月(?:的)?(\d{1,2})(?:号|日)(?![和、跟及]\d)/);
   if (mm && +mm[1] >= 1 && +mm[1] <= 31 && d.mode !== "monthly") { d.mode = "monthly"; d.mdays = [+mm[1]]; }
   return d;
 }
