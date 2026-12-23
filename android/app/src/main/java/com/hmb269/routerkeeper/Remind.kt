@@ -141,6 +141,7 @@ object BundledTixing {
 data class TxItem(
     val id: String, val bday: Boolean, val off: Boolean, val past: Boolean, val emoji: String, val color: String,
     val title: String, val whenText: String, val big: String, val small: String, val soon: Boolean, val order: Double,
+    val by: String = "",   // 这条是谁认的：ai / quick（程序）/ hand（手填）/ 空（老提醒没记录）
 ) {
     val tint: Color get() = TxLook.color(color)
 
@@ -148,6 +149,7 @@ data class TxItem(
         fun from(d: JSONObject) = TxItem(
             d.str("id"), d.bool("bday"), d.bool("off"), d.bool("past"), d.str("emoji", "🔔"), d.str("color", "blue"),
             d.str("title"), d.str("when"), d.str("big"), d.str("small"), d.bool("soon"), d.dbl("order") ?: 9e15,
+            d.str("by"),
         )
     }
 }
@@ -801,7 +803,10 @@ private fun TxRow(
                     contentAlignment = Alignment.Center,
                 ) { Text(it.emoji, fontSize = 22.sp) }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(it.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(it.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        TxByBadge(it.by)
+                    }
                     Text(it.whenText, fontSize = 12.sp, color = if (dim) RK.dim else it.tint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -964,3 +969,19 @@ fun RemindXferScreen() {
     }
 }
 
+
+
+/** 提醒后面的小标志：AI 认的 / 程序认的 / 手动填的（方便排查） */
+@Composable
+fun TxByBadge(by: String) {
+    val (label, fg, bg) = when (by) {
+        "ai" -> Triple("AI", Color.White, Color(0xFF8B5CF6))
+        "quick" -> Triple("程序", Color(0xFF4A5370), Color(0x33999999))
+        "hand" -> Triple("手填", Color(0xFFB7791F), Color(0x2EFFA500))
+        else -> return
+    }
+    Text(
+        label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(5.dp)).background(bg).padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}

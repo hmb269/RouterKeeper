@@ -272,6 +272,19 @@ function relNext(ms) {
   if (d === 2) return `后天 ${p.hm}`;
   return d < 60 ? `${p.m}月${p.d}日 · ${d} 天后` : `${p.y !== localParts(Date.now()).y ? p.y + "年" : ""}${p.m}月${p.d}日`;
 }
+// 列表上的小标志：这条是 AI 认的、程序认的，还是手动填的（方便排查）
+function byBadge(r) {
+  if (r.by === "ai") return `<span class="byb ai">AI</span>`;
+  if (r.by === "quick") return `<span class="byb qk">程序</span>`;
+  if (r.by === "hand") return `<span class="byb hd">手填</span>`;
+  return "";
+}
+function byText(r) {
+  if (r.by === "ai") return `这条是 AI 理解加的${r.byM ? "（" + r.byM + "）" : ""}`;
+  if (r.by === "quick") return "这条是程序直接认的，没用 AI";
+  if (r.by === "hand") return "这条是手动填的";
+  return "";
+}
 function renderList() {
   const now = Date.now(), tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
   const TAB = CURTAB;
@@ -304,7 +317,7 @@ function renderList() {
       return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
         <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""}">
           <div class="ico" style="background:linear-gradient(135deg,#fff,${lk.c[0]})">${lk.e}</div>
-          <div class="mid"><div class="title">${esc(r.name || r.text.slice(0, 40))}</div><div class="when" style="color:${lk.c[1]}">${when}</div></div>
+          <div class="mid"><div class="title"><span class="tt">${esc(r.name || r.text.slice(0, 40))}</span>${byBadge(r)}</div><div class="when" style="color:${lk.c[1]}">${when}</div></div>
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
           <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
     }).join("") : `<div class="empty card"><div style="font-size:44px">🔔</div>还没有提醒<br>点下面的按钮加一条</div>`}
@@ -599,7 +612,7 @@ function bdayCard({ r }, now) {
   return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
     <div class="rem ${off ? "off" : ""}">
       <div class="ico" style="background:linear-gradient(135deg,#fff,${c[0]})">🎂</div>
-      <div class="mid"><div class="title">${esc(r.who || r.name)}${r.who ? "的生日" : ""}</div><div class="when" style="color:${c[1]}">${esc(sub)}${off ? " · 已暂停" : ""}</div></div>
+      <div class="mid"><div class="title"><span class="tt">${esc(r.who || r.name)}${r.who ? "的生日" : ""}</span>${byBadge(r)}</div><div class="when" style="color:${c[1]}">${esc(sub)}${off ? " · 已暂停" : ""}</div></div>
       <div class="tm"><div class="time" style="font-size:${nd && nd.i < 3 ? 20 : 18}px">${left}</div>${nd ? `<div class="more">${nd.p.y !== localParts(now).y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日</div>` : ""}</div>
       <button class="sw ${!off ? "on" : ""}" data-sw="${r.id}" aria-label="开关"></button></div></div>`;
 }
@@ -898,7 +911,8 @@ function bindPlan() {
 function renderEdit() {
   const y = window.scrollY, BD = E.kind === "bday";
   app.innerHTML = `
-    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.fromAi ? "✨ AI 帮你填好了" : BD ? (E.isNew ? "加一个生日" : "改生日") : E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
+    <div class="bar"><button class="link" id="cancel">取消</button><div class="ttl">${E.fromAi ? (E.by === "quick" ? "程序帮你填好了" : "✨ AI 帮你填好了") : BD ? (E.isNew ? "加一个生日" : "改生日") : E.isNew ? "加一条提醒" : "改提醒"}</div><span style="width:34px"></span></div>
+    ${byText(E) ? `<div class="bysrc">${byBadge(E)} ${esc(byText(E))}</div>` : ""}
     ${BD ? `<div class="card"><div class="lbl">谁的生日</div><input id="who" class="plain" maxlength="20" placeholder="比如：妈妈" value="${esc(E.who || "")}"></div>`
       : `<div class="card"><div class="lbl">名字</div><input id="nm" class="plain" maxlength="60" placeholder="比如：早上吃药" value="${esc(E.name)}"></div>`}
     <div class="card"><div class="lbl">几点发</div>
@@ -1100,9 +1114,11 @@ function renderAdmin() {
         ${A.ai.hasZhipu ? "✅" : "⚪"} 智谱${A.ai.hasZhipu ? " 已填（glm-4-flash 免费；语音转文字也用它，按分钟收费）" : " 没填"}<br>
         ${A.ai.hasDs ? "✅" : "⚪"} DeepSeek${A.ai.hasDs ? ` 已填 <span id="dsbal">· 余额查询中…</span>` : " 没填（要充值才能用，很便宜）"}</div>
       ${aiUseHtml(A.usage)}
-      <div class="f"><div class="lbl">优先用哪个</div><select class="field" id="aif">
-        ${[["", "自动（智谱 → DeepSeek → Cloudflare）"], ["zhipu", "智谱优先"], ["deepseek", "DeepSeek 优先"], ["cf", "Cloudflare 优先"]].map(([v, t]) => `<option value="${v}" ${A.ai.first === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-        <div class="help">选的那个不行时，会自动换下一个有 Key 的</div></div>
+      <div class="f"><label class="chk"><input type="checkbox" id="aiall" ${A.ai.all ? "checked" : ""}> <b>全部交给 AI</b></label>
+        <div class="sm">打开：每句话都让 AI 理解，不用程序快速识别。会慢一两秒，每句都用一点 AI 额度。<br>关掉：简单的话程序直接认（不到 1 秒、不花钱），认不准的才交给 AI。<br>每条提醒后面有小标志：<span class="byb ai">AI</span> AI 认的　<span class="byb qk">程序</span> 程序认的　<span class="byb hd">手填</span> 手动填的</div></div>
+      <div class="f"><div class="lbl">AI 先用哪个，再用哪个</div>
+        <div class="row3">${[0, 1, 2].map(i => `<div><div class="sub3">${["第一", "第二", "第三"][i]}</div><select class="field" id="aio${i}">${[["", "不用"], ["deepseek", "DeepSeek"], ["zhipu", "智谱"], ["cf", "Cloudflare"]].map(([v, t]) => `<option value="${v}" ${(A.ai.order || [])[i] === v ? "selected" : ""}>${t}</option>`).join("")}</select></div>`).join("")}</div>
+        <div class="sm">按第一、第二、第三的顺序试，前一个出错或超时就换下一个；选「不用」的不会用到。没填 Key 的会跳过。规律提醒也按这个顺序。</div></div>
       <div class="f"><div class="lbl">智谱 API Key</div><input class="field" id="zk" type="password" placeholder="${A.ai.hasZhipu ? "已填写，不改就留空" : "open.bigmodel.cn 控制台 → API Keys"}" autocomplete="new-password">
         ${A.ai.hasZhipu ? `<label class="help"><input type="checkbox" id="zclr"> 删掉智谱 Key</label>` : ""}</div>
       <div class="f"><div class="lbl">DeepSeek API Key</div><input class="field" id="dk" type="password" placeholder="${A.ai.hasDs ? "已填写，不改就留空" : "platform.deepseek.com → API Keys"}" autocomplete="new-password">
@@ -1166,7 +1182,9 @@ function renderAdmin() {
     try { const j = await api("/api/admin/rktest", {}); const n = j.now || {}; alert(n.online ? `取到了：CO₂ ${n.co2}  PM2.5 ${n.pm25}  温度 ${n.temp}°  湿度 ${n.hum}%  TVOC ${n.tvoc}` : j.host ? "路由器回应了，但大金传感器连不上" : "路由器回应了，但路由管家里没填空气传感器"); } catch (err) { fail(err); }
     e.target.disabled = false; e.target.textContent = "取一次试试";
   };
-  $("#ais").onclick = () => act("ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked, first: $("#aif").value }, "保存好了");
+  const aiForm = () => ({ model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked,
+    all: $("#aiall").checked, order: [0, 1, 2].map(i => $("#aio" + i).value).filter(Boolean) });
+  $("#ais").onclick = () => { const f = aiForm(); if (!f.order.length) return toast("至少选一个 AI，三个不能全是「不用」", true); act("ai", f, "保存好了"); };
   if ($("#dsbal")) api("/api/admin/dsbal", {}).then(j => { $("#dsbal").textContent = `· 余额 ${j.bal.total} 元${Number(j.bal.granted) > 0 ? `（含赠送 ${j.bal.granted}）` : ""}${j.bal.ok ? "" : " · 不能用了，要充值"}`; }).catch(e => { $("#dsbal").textContent = "· 余额查不到：" + e.message; });
   $("#ait").onclick = async e => {
     const say = prompt("说一句话试试（简单的句子程序自己就认了，不会用到 AI，所以默认是一句带农历的）：", "明年农历三月二十早上8点提醒我吃蛋糕");
@@ -1174,7 +1192,7 @@ function renderAdmin() {
     e.target.disabled = true; e.target.textContent = "AI 正在理解…";
     try {
       // 先把这里填的 Key、优先顺序存起来，再试（以前要先点保存才会用新填的 Key）
-      await api("/api/admin/ai", { model: $("#aim").value, zhipuKey: $("#zk").value, zhipuModel: $("#zm").value, clearZhipu: $("#zclr")?.checked, dsKey: $("#dk").value, dsModel: $("#dm").value, clearDs: $("#dclr")?.checked, first: $("#aif").value });
+      await api("/api/admin/ai", aiForm());
       const j = await api("/api/admin/aitest", { say });
       const d = j.draft;
       alert((j.trace || []).join("\n") + `\n\n理解成：${d.kind === "bday" ? (d.who || "") + "的生日" : d.name}，${d.mode}${d.dates && d.dates.length ? " " + d.dates.join("、") : ""}${d.ym ? ` ${d.ycal === "lunar" ? "农历" : ""}${d.ym}月${d.yd}日` : ""} ${(d.times || []).join(" ")}`);

@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.9";
+const VERSION = "8.0";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -376,12 +376,14 @@ async function shortcutApi(req, env, code, url) {
     }
     return text(out.join("\n\n"));
   }
-  if (!quickParse(say, u) && !aiOk("s" + u.id, 2500)) return text("太快了，等两秒再说一次", 429);
   const cfg = await getCfg(env);
-  if (!quickParse(say, u) && !env.AI && !cfg.zhipuKey && !cfg.dsKey) return text("没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
+  const quick = !cfg.aiAll && quickParse(say, u);
+  if (!quick && !aiOk("s" + u.id, 2500)) return text("太快了，等两秒再说一次", 429);
+  if (!quick && !env.AI && !cfg.zhipuKey && !cfg.dsKey) return text(cfg.aiAll ? "管理页设了「全部交给 AI」，但 AI 一个都没开（没填 Key）" : "没听懂这句。AI 没开，换个简单点的说法，比如：明天早上 8 点吃药");
   const isPlan = planOK(u) && isPlanSay(say);
   if (!planOK(u) && isPlanSay(say)) return text("没加上：这句话是「规律提醒」（今天几颗、明天几颗轮着来这种），普通提醒做不了。要先让管理员在管理页 → 这个用户的「更多」里勾上「可以用 ✨ AI 规律提醒」");
-  const { draft } = isPlan ? await planParse(env, cfg, say) : await aiParse(env, cfg, say, u);
+  const { draft: draft0, model } = isPlan ? await planParse(env, cfg, say) : await aiParse(env, cfg, say, u);
+  const draft = byTag(draft0, model);
   // 推给谁：话里说了就用说的；没说就用上次在网页上选的；再没有就第一个
   const ok = id => u.ch.some(c => c.id === id);
   let to = (draft.to || []).filter(ok);
@@ -600,7 +602,7 @@ const TXVIEW = (() => {
           title: (r.who || r.name) + (r.who ? "的生日" : ""),
           when: [bdayDate(r), age > 0 ? `${age}岁` : "", r.pre > 0 ? `提前${r.pre}天` : ""].filter(Boolean).join(" · ") + (off ? " · 已暂停" : ""),
           big: !nd ? "" : nd.i === 0 ? "就是今天 🎉" : nd.i === 1 ? "明天" : nd.i === 2 ? "后天" : `还有 ${nd.i} 天`,
-          small: nd ? `${nd.p.y !== tp.y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日` : "", soon: !!nd && nd.i < 3, order: nd ? nd.i : 9e9 };
+          small: nd ? `${nd.p.y !== tp.y ? nd.p.y + "年" : ""}${nd.p.m}月${nd.p.d}日` : "", soon: !!nd && nd.i < 3, order: nd ? nd.i : 9e9, by: r.by || "", byM: r.byM || "" };
       }
       const past = !off && !nx, lk = look(r, i);
       const dd = nx ? Math.round((midnight(nx) - midnight(now)) / DAY) : 0;
@@ -608,7 +610,7 @@ const TXVIEW = (() => {
       const when = modeText(r) + (off ? " · 已暂停" : past ? " · 已过期" : ["dates", "yearly", "monthly", "weekly", "every"].includes(r.mode) || dd === 0 ? " · " + rel : "");
       const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
       return { id: r.id, bday: false, off, past, nx: nx || 0, emoji: lk.e, color: lk.c, title: r.name || (r.text || "").slice(0, 40), when,
-        big: t0, small: others.length ? (others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间") : "", soon: false, order: nx || 9e15 };
+        big: t0, small: others.length ? (others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间") : "", soon: false, order: nx || 9e15, by: r.by || "", byM: r.byM || "" };
     });
     return { today: `${tp.m}月${tp.d}日 星期${WK[tp.dow - 1]}${ln ? ` · 农历${ln.m}${ln.d}` : ""}`, next, nextId: nxt ? nxt.r.id : "", items };
   }
@@ -644,8 +646,10 @@ async function userApi(act, b, env, u, admin) {
     const rs = await getJ(env, key, []);
     const r = cleanRem(b.r || {}, u);
     const i = rs.findIndex(x => x.id === r.id);
+    if (i < 0 && !r.by) r.by = "hand";
     if (i >= 0) {
-      rs[i] = { ...r, at: rs[i].at, ...(rs[i].synced ? { synced: rs[i].synced } : {}), ...(rs[i].src ? { src: rs[i].src } : {}) };
+      rs[i] = { ...r, at: rs[i].at, ...(rs[i].synced ? { synced: rs[i].synced } : {}), ...(rs[i].src ? { src: rs[i].src } : {}),
+        ...(!r.by && rs[i].by ? { by: rs[i].by, ...(rs[i].byM ? { byM: rs[i].byM } : {}) } : {}) };   // 改过的也保留原来是谁认的
     } else {
       if (rs.length >= MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
       rs.push(r);
@@ -789,17 +793,17 @@ async function userApi(act, b, env, u, admin) {
   }
   if (act === "ai") {
     const say = String(b.say || "").trim().slice(0, 300);
-    if (!quickParse(say, u) && !aiOk(u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
-    if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
     const cfg = await getCfg(env);
+    if ((cfg.aiAll || !quickParse(say, u)) && !aiOk(u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
+    if (!say) return json({ error: "先说一句话，比如：每天早上 8 点提醒吃药" }, 400);
     if (!planOK(u) && isPlanSay(say)) return json({ error: "这句话是「规律提醒」（今天几颗、明天几颗轮着来这种），普通提醒做不了。要先让管理员在管理页 → 这个用户的「更多」里勾上「可以用 ✨ AI 规律提醒」" }, 403);
     if (planOK(u) && (b.plan || isPlanSay(say))) {
       if (!aiOk("p" + u.id, 2500)) return json({ error: "太快了，等两秒再试" }, 429);
       const { draft, model } = await planParse(env, cfg, say);
-      return json({ ok: true, draft, model });
+      return json({ ok: true, draft: byTag(draft, model), model });
     }
     const { draft, model } = await aiParse(env, cfg, say, u);
-    return json({ ok: true, draft, model });
+    return json({ ok: true, draft: byTag(draft, model), model });
   }
   if (act === "voice") {
     if (!aiOk("v" + u.id, 2500)) return json({ error: "太快了，等两秒再说" }, 429);
@@ -885,6 +889,8 @@ function cleanRem(r, u) {
     ...(["monthly", "yearly", "dates"].includes(mode) && (r.pre | 0) > 0 ? { pre: Math.min(30, r.pre | 0) } : {}),
     ...(Number(r.byear) >= 1900 && Number(r.byear) <= 2100 ? { byear: Number(r.byear) } : {}),
     ...(bday ? { kind: "bday", who: t(r.who).slice(0, 20) } : {}),
+    // 这条是谁认出来的：ai = AI，quick = 程序快速识别，hand = 手动填的（列表上显示个小标志，方便排查）
+    ...(["ai", "quick", "hand"].includes(r.by) ? { by: r.by, ...(r.by === "ai" && t(r.byM) ? { byM: t(r.byM).slice(0, 50) } : {}) } : {}),
     to, on: r.on !== false, at: Date.now(),
   };
 }
@@ -950,7 +956,7 @@ async function adminApi(act, b, env, ip) {
         check: await getJ(env, "check", null),
         checkCfg: { time: cfg.check?.time || "08:30", weekly: cfg.check?.weekly !== false, off: !!cfg.check?.off },
         notifyMe: (users.find(u => u.sync) || {}).name || "",
-        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "", hasDs: !!cfg.dsKey, dsModel: cfg.dsModel || "", first: cfg.aiFirst || "" },
+        ai: { bound: !!env.AI, model: cfg.aiModel || "", last: aiLast, hasZhipu: !!cfg.zhipuKey, zhipuModel: cfg.zhipuModel || "", hasDs: !!cfg.dsKey, dsModel: cfg.dsModel || "", first: cfg.aiFirst || "", all: !!cfg.aiAll, order: aiOrderOf(cfg, { zhipu: 1, deepseek: 1, cf: 1 }, false) },
         usage: useSum(await getJ(env, "usage", { days: {} })),
         watch: cfg.watch !== false,
         users: users.map(u => ({ id: u.id, name: u.name, code: u.code, hasPass: !!u.ph, air: !!u.air, plan: planOK(u), sync: !!u.sync, count: counts[u.id] || 0, last: lastAcc[u.id] || null, ch: u.ch.map(c => adminCh(c, cfg)) })),
@@ -1037,6 +1043,8 @@ async function adminApi(act, b, env, ip) {
       if (b.clearDs) delete cfg.dsKey; else if (b.dsKey) cfg.dsKey = String(b.dsKey).trim().slice(0, 200);
       cfg.dsModel = String(b.dsModel || "").trim().slice(0, 60);
       cfg.aiFirst = ["zhipu", "deepseek", "cf"].includes(b.first) ? b.first : "";
+      if (Array.isArray(b.order)) { cfg.aiOrder = [...new Set(b.order.filter(x => AI_WHO.includes(x)))]; if (cfg.aiOrder.length) cfg.aiFirst = cfg.aiOrder[0]; }
+      if ("all" in b) cfg.aiAll = !!b.all;
       await putJ(env, "cfg", cfg);
       return json({ ok: true });
     }
@@ -1889,16 +1897,30 @@ function quickParse(say, u) {
   return d;
 }
 
+// 管理页排的 AI 顺序（第一、第二、第三，选「不用」的不用）；没排过就按老规矩
+const AI_WHO = ["zhipu", "deepseek", "cf"];
+function aiOrderOf(cfg, have, plan) {
+  const ord = Array.isArray(cfg.aiOrder) ? cfg.aiOrder.filter(x => AI_WHO.includes(x)) : [];
+  let list = ord.length ? ord : plan ? ["deepseek", cfg.aiFirst, "zhipu", "cf"] : [cfg.aiFirst, "zhipu", "deepseek", "cf"];
+  list = [...new Set(list.filter(x => x && have[x]))];
+  return list.length ? list : AI_WHO.filter(x => have[x]);   // 排的那几家都没 Key 时，用有 Key 的
+}
+// 给草稿记上是谁认的
+function byTag(d, model) {
+  if (d && typeof d === "object") { const q = /快速/.test(model || ""); d.by = q ? "quick" : "ai"; if (!q) d.byM = String(model || "").replace("@cf/", "").slice(0, 50); }
+  return d;
+}
 async function aiParse(env, cfg, say, u, trace) {
   say = normDay(say);
-  const q = quickParse(say, u);
+  const q = cfg.aiAll ? null : quickParse(say, u);
+  if (cfg.aiAll && trace) trace.push("管理页设了「全部交给 AI」，不用程序快速识别");
   if (q) { aiLast = "快速识别（不用 AI）"; if (trace) trace.push("这句话简单，程序自己就认了，没用 AI"); await useAdd(env, "quick", { model: "快速识别（不用 AI）" }); return { draft: q, model: "快速识别" }; }
   if (!env.AI && !cfg.zhipuKey && !cfg.dsKey) throw new Error("还没开 AI：管理员要在 Worker 的「设置 → 绑定」里添加「Workers AI」（变量名 AI），或者在管理页填智谱 / DeepSeek 的 API Key");
   const sys = aiPrompt(u);
   let lastErr;
   // 先用管理页选的那家，再试别的有 Key 的，Cloudflare 兜底
   const have = { zhipu: !!cfg.zhipuKey, deepseek: !!cfg.dsKey, cf: !!env.AI };
-  const order = [...new Set([cfg.aiFirst, "zhipu", "deepseek", "cf"].filter(x => x && have[x]))];
+  const order = aiOrderOf(cfg, have, false);
   for (const who of order) {
     const t0 = Date.now();
     if (who === "zhipu" || who === "deepseek") {
@@ -2295,7 +2317,7 @@ C. 按每月（mon）：列表，每条是 {"days":[几号…],"v":"内容"} 或
 async function planParse(env, cfg, say) {
   const sys = planPrompt();
   const have = { deepseek: !!cfg.dsKey, zhipu: !!cfg.zhipuKey, cf: !!env.AI };
-  const order = [...new Set(["deepseek", cfg.aiFirst, "zhipu", "cf"].filter(x => x && have[x]))];   // 规律提醒先用 DeepSeek
+  const order = aiOrderOf(cfg, have, true);   // 没在管理页排过顺序时，规律提醒先用 DeepSeek
   if (!order.length) throw new Error("还没开 AI：管理员要在管理页填 DeepSeek 或智谱的 Key");
   let lastErr;
   for (const who of order) {

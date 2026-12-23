@@ -49,6 +49,7 @@ struct TxItem: Identifiable, Equatable {
     var small: String
     var soon: Bool
     var order: Double
+    var by: String      // 这条是谁认的：ai / quick（程序）/ hand（手填）/ 空（老提醒没记录）
 
     init(_ d: [String: Any]) {
         id = d["id"] as? String ?? ""
@@ -63,6 +64,7 @@ struct TxItem: Identifiable, Equatable {
         small = d["small"] as? String ?? ""
         soon = d["soon"] as? Bool ?? false
         order = (d["order"] as? NSNumber)?.doubleValue ?? 9e15
+        by = d["by"] as? String ?? ""
     }
 
     var tint: Color { TxLook.color(color) }
@@ -655,7 +657,10 @@ struct RemindNativeView: View {
                 .frame(width: 44, height: 44)
                 .background(LinearGradient(colors: [it.tint.opacity(0.55), it.tint.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
             VStack(alignment: .leading, spacing: 3) {
-                Text(it.title).font(.body.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(it.title).font(.body.weight(.semibold)).lineLimit(1)
+                    TxByBadge(by: it.by)
+                }
                 Text(it.when).font(.caption).foregroundStyle(it.off || it.past ? Color.secondary : it.tint).lineLimit(2)
             }
             Spacer(minLength: 4)
@@ -1839,4 +1844,31 @@ final class TxSpeech: ObservableObject {
     }
 
     func stop() { sr.stop() }
+}
+
+
+/// 提醒后面的小标志：AI 认的 / 程序认的 / 手动填的（方便排查）
+struct TxByBadge: View {
+    var by: String
+    var body: some View {
+        switch by {
+        case "ai":
+            Text("AI").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(LinearGradient(colors: [Color(red: 0.48, green: 0.36, blue: 0.98), Color(red: 0.75, green: 0.34, blue: 0.88)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 5))
+                .fixedSize()
+        case "quick":
+            Text("程序").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Color.gray.opacity(0.22), in: RoundedRectangle(cornerRadius: 5))
+                .fixedSize()
+        case "hand":
+            Text("手填").font(.system(size: 10, weight: .bold)).foregroundStyle(Color(red: 0.85, green: 0.55, blue: 0.1))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 5))
+                .fixedSize()
+        default:
+            EmptyView()
+        }
+    }
 }
