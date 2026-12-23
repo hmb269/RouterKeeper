@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "7.2";
+const VERSION = "7.1";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -221,11 +221,11 @@ async function route(req, env, ctx) {
   return json({ error: "找不到" }, 404);
 }
 
-/* ---------- 登录设备：什么设备、在哪、什么网络；陌生设备打开就推送给你 ---------- */
+/* ---------- 打开记录：什么设备、在哪、什么网络 ---------- */
 function devOf(req) {
   const ua = String(req.headers.get("user-agent") || "");
   let hint = {};
-  try { hint = JSON.parse(decodeURIComponent(req.headers.get(DEV_HDR) || "{}")) || {}; } catch {}
+  try { hint = JSON.parse(decodeURIComponent(req.headers.get("x-tx-dev") || "{}")) || {}; } catch {}
   let os = "未知设备", m;
   if ((m = ua.match(/iPhone OS (\d+)_?(\d+)?/))) {
     // 按屏幕大小猜大概是哪款 iPhone
@@ -251,86 +251,31 @@ function devOf(req) {
   const where = [cf.country && cf.country !== "CN" ? cf.country : "", cf.region || "", cf.city && cf.city !== cf.region ? cf.city : ""].filter(Boolean).join(" ");
   return { os, br, scr: String(hint.s || "").slice(0, 20), where: where || "未知地区", net: String(cf.asOrganization || "").slice(0, 40) };
 }
-// 可信设备按「哪种设备 + 屏幕大小」认：系统升级、换浏览器（Safari / 主屏幕图标）、换网络都还算同一台
-function devKey(d) { return String(d.os || "").replace(/\s·\s(iOS|iPadOS|Android)\s[\d.]+$/, "") + "|" + String(d.scr || "").replace(/@.*$/, ""); }
-// 旧的记录里没有「可信设备」：只把最常用的那台（和用过 3 次以上的）当可信，偶尔冒出来的设备不算，到管理页自己决定
-function accFix(A) {
-  A = A && typeof A === "object" ? A : {};
-  if (!Array.isArray(A.list)) A.list = [];
-  if (!A.nt || typeof A.nt !== "object") A.nt = {};
-  if (!A.trust || typeof A.trust !== "object") {
-    A.trust = {};
-    const n = {}, info = {};
-    for (const x of A.list) if (x.kind !== "fail") { const k = devKey(x); n[k] = (n[k] || 0) + 1; info[k] = info[k] ? { ...info[k], t: x.t } : { t: x.t, os: x.os, last: x.t }; }
-    const ks = Object.keys(n).sort((a, b) => n[b] - n[a]);
-    ks.forEach((k, i) => { if (i === 0 || n[k] >= 3) A.trust[k] = { ...info[k], auto: 1 }; });
-  }
-  delete A.devs;
-  return A;
-}
 const accSeen = new Map();
 async function track(env, u, req, ip, kind) {
-  const d = devOf(req), dk = devKey(d), now = Date.now();
-  // 同一台设备、同一个浏览器、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
-  const mk = u.id + "|" + dk + "|" + d.br + "|" + ip;
+  const d = devOf(req), key = `${d.os}|${d.br}|${d.scr}`, now = Date.now();
+  // 同一台设备、同一个网络，6 小时内只记一次（KV 每天免费写入有限）
+  const mk = u.id + "|" + key + "|" + ip;
   if (kind === "open" && now - (accSeen.get(mk) || 0) < 6 * 3600e3) return;
-  const A = accFix(await getJ(env, "acc:" + u.id, null));
-  const last = A.list.find(x => x.kind !== "fail" && devKey(x) === dk && x.br === d.br && x.ip === ip);
+  const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
+  const last = A.list.find(x => x.key === key && x.ip === ip);
   if (kind === "open" && last && now - last.t < 6 * 3600e3) { accSeen.set(mk, last.t); return; }
   accSeen.set(mk, now);
-  // 第一次有人用：那台就是他自己的，直接当可信
-  if (kind !== "fail" && !Object.keys(A.trust).length && !A.list.some(x => x.kind !== "fail")) A.trust[dk] = { t: now, os: d.os, auto: 1 };
-  const ok = !!A.trust[dk];
-  if (ok && kind !== "fail") Object.assign(A.trust[dk], { last: now, os: d.os });
-  A.list.unshift({ t: now, kind, ip, ...d, ...(ok ? {} : { neu: 1 }) });
+  const isNew = !A.devs[key];
+  A.devs[key] = A.devs[key] || now;
+  const ks = Object.keys(A.devs);
+  if (ks.length > 30) for (const k of ks.sort((a, b) => A.devs[a] - A.devs[b]).slice(0, ks.length - 30)) delete A.devs[k];
+  A.list.unshift({ t: now, kind, key, ip, ...d, ...(isNew && ks.length > 1 ? { neu: 1 } : {}) });
   A.list = A.list.slice(0, 40);
-  const tk = Object.keys(A.trust);
-  if (tk.length > 30) for (const k of tk.sort((a, b) => (A.trust[a].last || A.trust[a].t) - (A.trust[b].last || A.trust[b].t)).slice(0, tk.length - 30)) delete A.trust[k];
-  for (const k of Object.keys(A.nt)) if (now - A.nt[k] > 7 * 864e5) delete A.nt[k];
-  const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
-  let msg = "";
-  // 陌生设备：同一台一天最多推一次，直到你把它设成可信
-  if (!ok && kind !== "fail" && now - (A.nt[dk] || 0) > 20 * 3600e3) {
-    A.nt[dk] = now;
-    msg = `🔔 「${u.name}」的${APP_NAME}在一台陌生设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n是他们自己的：到管理页点名字下面的「📱」那一栏，把这台设成可信设备，以后就不推了。\n不是的话：${accFixHint(u)}`;
-  }
-  if (kind === "fail") {
-    const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
-    if (n === 3) msg = `⚠️ 「${u.name}」的${APP_NAME} 1 小时内输错密码 ${n} 次\n${desc}`;
-  }
   await putJ(env, "acc:" + u.id, A);
-  if (msg) await accNotify(env, msg).catch(() => {});
-}
-// 管理页用：打开记录 + 可信设备
-function accView(A) {
-  A = accFix(A);
-  return {
-    list: A.list.map(x => ({ ...x, dk: devKey(x), ok: !!A.trust[devKey(x)] })),
-    trust: Object.entries(A.trust).map(([dk, v]) => ({ dk, os: v.os, t: v.t, last: v.last || 0, auto: !!v.auto })).sort((a, b) => (b.last || b.t) - (a.last || a.t)),
-  };
-}
-async function accTrust(env, uid, dk, on) {
-  const A = accFix(await getJ(env, "acc:" + uid, null));
-  dk = String(dk || "").slice(0, 120);
-  if (!dk) throw new Error("没选设备");
-  if (on) { const x = A.list.find(y => devKey(y) === dk); A.trust[dk] = { t: Date.now(), os: x ? x.os : dk.split("|")[0], last: x ? x.t : 0 }; delete A.nt[dk]; }
-  else delete A.trust[dk];
-  await putJ(env, "acc:" + uid, A);
-}
-function accLast(A) {
-  if (!A) return null;
-  A = accFix(A);
-  const l = A.list.find(x => x.kind !== "fail");
-  const bad = A.list.filter(x => x.neu && Date.now() - x.t < 7 * 864e5 && !A.trust[devKey(x)]).length;
-  return l ? { t: l.t, os: l.os, br: l.br, where: l.where, neu: !A.trust[devKey(l)], bad } : bad ? { bad } : null;
-}
-const DEV_HDR = "x-tx-dev", APP_NAME = "提醒页面";
-const accFixHint = u => `到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`;
-// 推给你：管理页「有新设备打开…通知我」关了就不推
-async function accNotify(env, text) {
   const cfg = await getCfg(env);
   if (cfg.watch === false) return;
-  await notifyAdmin(env, cfg, text);
+  const desc = `${d.os} · ${d.br}${d.scr ? " · 屏幕 " + d.scr : ""}\n地点：${d.where}${d.net ? "（" + d.net + "）" : ""}\nIP：${ip}`;
+  if (isNew && ks.length > 1) await notifyAdmin(env, cfg, `🔔 「${u.name}」的提醒页面在一台新设备上${kind === "login" ? "登录了" : "打开了"}\n${desc}\n\n不是他们自己的话，到管理页给 TA 换个新链接${u.ph ? "、改密码" : ""}。`).catch(() => {});
+  if (kind === "fail") {
+    const n = A.list.filter(x => x.kind === "fail" && now - x.t < 3600e3).length;
+    if (n === 3) await notifyAdmin(env, cfg, `⚠️ 「${u.name}」的提醒页面 1 小时内输错密码 ${n} 次\n${desc}`).catch(() => {});
+  }
 }
 
 /* ---------- 快捷指令 / Siri ---------- */
@@ -653,8 +598,9 @@ async function adminApi(act, b, env, ip) {
       const lastAcc = {};
       for (const u of users) {
         const n = (await getJ(env, "r:" + u.id, [])).length; counts[u.id] = n; total += n;
-        const l = accLast(await getJ(env, "acc:" + u.id, null));
-        if (l) lastAcc[u.id] = l;
+        const A = await getJ(env, "acc:" + u.id, null);
+        const l = A && A.list.find(x => x.kind !== "fail");
+        if (l) lastAcc[u.id] = { t: l.t, os: l.os, br: l.br, where: l.where };
       }
       const today = localParts(Date.now()).ymd;
       const sentToday = log.filter(x => !x.test && x.ok && localParts(x.t).ymd === today).length;
@@ -786,17 +732,12 @@ async function adminApi(act, b, env, ip) {
     }
     case "access": {
       const u = findU();
-      return json({ ok: true, ...accView(await getJ(env, "acc:" + u.id, null)) });
-    }
-    case "trust": {
-      const u = findU();
-      await accTrust(env, u.id, b.dk, !!b.on);
-      return json({ ok: true });
+      const A = await getJ(env, "acc:" + u.id, { list: [], devs: {} });
+      return json({ ok: true, list: A.list, devs: Object.keys(A.devs).length });
     }
     case "accclear": {
-      const u = findU(), A = accFix(await getJ(env, "acc:" + u.id, null));
-      A.list = [];
-      await putJ(env, "acc:" + u.id, A);
+      const u = findU();
+      await putJ(env, "acc:" + u.id, { list: [], devs: {} });
       return json({ ok: true });
     }
     case "watch": {
@@ -1370,13 +1311,15 @@ JSON 字段：
 - text 里可以用这些占位符，发送时会自动换掉：{倒数} = 今天/明天/后天/3天后（离正日子还有几天）；{几岁} = 几岁（要填 age）；{农历} = 农历日期；{月日} = 正日子的几月几日。
 - to：推给谁，从这些名字里选（可多选，没提就给空数组）：${chs}
 
-规则：生日、忌日、节日这种每年都有的，用 yearly；说「农历」「阴历」就用 lunar。「明天」「下周三」「25号到27号」这种具体日子用 dates。
+规则：用户说话时会改口，比如「两点，不是，是下午两点」「8点，说错了，9点」「改成…」，只取改过之后的说法，被否定的时间、日子都不要；name 和 text 只写要做的事，不要把「不是」「改成」这些话写进去。
+生日、忌日、节日这种每年都有的，用 yearly；说「农历」「阴历」就用 lunar。「明天」「下周三」「25号到27号」这种具体日子用 dates。
 例子：
 「每周三早上9点提醒我看NBA」→ {"name":"看NBA","text":"今天有NBA，记得看","times":["09:00"],"mode":"weekly","days":[3],"to":[]}
 「每天早上8点和晚上8点提醒吃降压药」→ {"name":"吃降压药","text":"记得吃降压药哦","times":["08:00","20:00"],"mode":"daily","to":[]}
 「每年农历三月十二早上九点提醒妈妈生日」→ {"name":"妈妈生日","text":"今天是妈妈生日，记得打电话祝福","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":3,"yd":12,"to":[]}
 「妈妈每年农历12月9日生日，提前三天每天早上9点提醒，是60岁生日」→ {"kind":"bday","who":"妈妈","name":"妈妈生日","text":"{倒数}是{谁}{几岁}生日啵 🎂","times":["09:00"],"mode":"yearly","ycal":"lunar","ym":12,"yd":9,"pre":3,"age":60,"to":[]}
 「隔一天晚上8点提醒我泡脚」→ {"name":"泡脚","text":"该泡脚啦","times":["20:00"],"mode":"every","every":2,"from":"${localParts(now).ymd}","to":[]}
+「每个月15号上午8点，上午两点，不是上午两点，是下午两点，提醒我信用卡还款」→ {"name":"信用卡还款","text":"今天记得还信用卡哦","times":["08:00","14:00"],"mode":"monthly","mdays":[15],"to":[]}
 「每个月10号上午10点交电费」→ {"name":"交电费","text":"今天记得交电费","times":["10:00"],"mode":"monthly","mdays":[10],"to":[]}`;
 }
 function aiText(r) {
@@ -1532,6 +1475,8 @@ function quickParse(say, u) {
   const rel = /([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)\s*(?:以后|之后|后)|过\s*([0-9一二两三四五六七八九十]+)\s*(?:个)?(天|周|星期|礼拜)/g;
   const ev0 = everyOf(s);
   const sb = ev0 ? ev0.used.reduce((a, x) => a.split(x).join(" "), s) : s;
+  // 说话时改口（「两点，不是，是下午两点」「改成」「说错了」）：程序认不准，交给 AI
+  if (/不是|不对|说错|错了|改成|改为|改到|应该是|更正|纠正|哦不|噢不|重说|我是说|我的意思是/.test(s)) return null;
   if (!s || /农历|阴历|生日|忌日|寿|如果|要是|假如|除了|除非|提前|之前|之后|以后|以前|每隔|隔[一二两三1-9]?天|单周|双周|最后一|倒数|节假|节日|周末|法定|直到|截止|过年|春节|中秋|端午|元旦|清明|重阳|冬至|腊八|元宵|七夕/.test(sb.replace(rel, ""))) return null;
   s = s.replace(/[一二两三四五六七八九十廿]+(?=[点时号日月]|个月)/g, t => { const n = cnNum(t); return isNaN(n) ? t : String(n); });
   // 「三月十八」后面没说「号」的日子也转成数字
@@ -1694,8 +1639,22 @@ function lunarToSolar(ly, lm, ld) {
   }
   return null;
 }
+// 「不是上午两点」里被否定的时间，AI 万一留下了，去掉
+function negTimes(s) {
+  const out = new Set();
+  for (const m of s.matchAll(/不是(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)?([0-9一二两三四五六七八九十]+)(?:[:：](\d{1,2})|点(?:钟)?(半|\d{1,2}分?)?)/g)) {
+    let h = CNUM(m[2]), mi = m[3] ? +m[3] : m[4] === "半" ? 30 : m[4] ? parseInt(m[4]) : 0;
+    if (/下午|傍晚|晚上|夜里/.test(m[1] || "") && h < 12) h += 12;
+    if (m[1] === "中午" && h < 11) h += 12;
+    if (h >= 0 && h < 24 && mi >= 0 && mi < 60) out.add(String(h).padStart(2, "0") + ":" + String(mi).padStart(2, "0"));
+  }
+  return out;
+}
 function aiHints(d, say) {
   const s = String(say).replace(/\s/g, "");
+  const neg = negTimes(s);
+  if (neg.size && Array.isArray(d.times)) { const t = d.times.filter(x => !neg.has(x)); if (t.length) d.times = t; }
+  if (/不是|改成|说错/.test(d.name || "")) d.name = String(d.name).replace(/不是|改成|说错了?|[，,\s]+/g, "").slice(0, 12) || d.name;
   const W = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7, 七: 7, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7 };
   // 「隔一天」「每三天」：AI 弄错了也改回「每隔几天」
   if (d.kind !== "bday" && !/农历|阴历|每(?:个)?月|每年|每周|每星期/.test(s)) {
