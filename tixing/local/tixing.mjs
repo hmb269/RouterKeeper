@@ -1,11 +1,11 @@
-// 定时提醒 · 路由器版（由 tixing/local/build.py 从线上 worker.js 8.4 生成，不要手改）
+// 定时提醒 · 路由器版（由 tixing/local/build.py 从线上 worker.js 8.5 生成，不要手改）
 // 路由器上用 node host.mjs 运行
 const CF_CONNECT = null;   // 路由器版：MQTT 直连由 host.mjs 提供（globalThis.__sockets）
 // 定时提醒 — Cloudflare Worker
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "8.4";
+const VERSION = "8.5";
 const LOCAL_BUILD = true;
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
@@ -1893,16 +1893,20 @@ function quickParse(say, u) {
   // 「给我调一个」「帮我搞个」「定个」「来一条」这类开头的客套话去掉（语音常把「定」听成「调」）
   rest = rest.split(" ").map(w => w
     .replace(/^(给我|帮我|替我|麻烦你?|你)[\u4e00-\u9fa5]{1,2}?(一)?(个|下|条|次)(的)?/, "")
-    .replace(/^(给我|帮我|替我)?(定|设置|设|订|弄|加|建|调|搞|整|来|安排|添|记)(一)?(个|条|下)(的)?/, "")
+    .replace(/^(给我|帮我|替我)?(定|设置|设|订|弄|加|建|新建|创建|调|搞|整|来|安排|添|记|写|做|开)(一)?(个|条|下)(的)?/, "")
     .replace(/^(给我|帮我|替我)$/, "")
-    .replace(/的?(闹钟|提醒|闹铃)$/, "")).join(" ").replace(/\s+/g, " ").trim();
+    .replace(/^的?(闹钟|闹铃)/, "")
+    .replace(/的?(闹钟|提醒|闹铃)$/, "")
+    .replace(/^的(?=.)/, ""))
+    .filter(w => !/^(的|了|吧|啊|呀|哦)$/.test(w)).join(" ").replace(/\s+/g, " ").trim();
   rest = rest.replace(/^(我要|我|要|在|去(?!趟|一趟))/, "").trim();
   rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
   // 只说了时间没说做什么（比如「给我调一个明天九点钟的提醒」）：就当闹钟
   if (!rest) { d.name = "闹钟"; d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒"; return d; }
   // 剩下的话里还有时间、数字之类，说明没认全（比如「五点，是早上的」），交给 AI
   // 「每个月」「每周」这类说重复的字还剩着，说明重复规律没认出来（只当成了某一天），交给 AI
-  if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的|每|个月|星期|礼拜/.test(rest)) return null;
+  // 还剩着「写一个」「定个」这类客套话，说明没去干净，交给 AI
+  if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的|每|个月|星期|礼拜/.test(rest) || /(^|\s)(帮我|给我)?(写|定|设|建|加|弄|搞|来|做|调)(一)?(个|条)/.test(rest)) return null;
   d.name = rest.slice(0, 12); d.text = "⏰ " + rest;
   return d;
 }
