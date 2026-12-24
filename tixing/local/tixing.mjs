@@ -1,11 +1,11 @@
-// 定时提醒 · 路由器版（由 tixing/local/build.py 从线上 worker.js 8.5 生成，不要手改）
+// 定时提醒 · 路由器版（由 tixing/local/build.py 从线上 worker.js 8.6 生成，不要手改）
 // 路由器上用 node host.mjs 运行
 const CF_CONNECT = null;   // 路由器版：MQTT 直连由 host.mjs 提供（globalThis.__sockets）
 // 定时提醒 — Cloudflare Worker
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "8.5";
+const VERSION = "8.6";
 const LOCAL_BUILD = true;
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
@@ -1899,15 +1899,20 @@ function quickParse(say, u) {
     .replace(/的?(闹钟|提醒|闹铃)$/, "")
     .replace(/^的(?=.)/, ""))
     .filter(w => !/^(的|了|吧|啊|呀|哦)$/.test(w)).join(" ").replace(/\s+/g, " ").trim();
+  // 内容用的说法（留着「去」：「去超市买菜」），标题再去掉「去」更短
+  const act = rest.replace(/^(我要|我|要|在)/, "").replace(/^(我|的|了|，|、)+|(的|了|，|、|吧|啊|呀|哦)+$/g, "").replace(/\s+/g, "").trim();
   rest = rest.replace(/^(我要|我|要|在|去(?!趟|一趟))/, "").trim();
-  rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、)+$/g, "").trim();
+  rest = rest.replace(/^(我|的|了|，|、)+|(的|了|，|、|吧|啊|呀|哦)+$/g, "").trim();
   // 只说了时间没说做什么（比如「给我调一个明天九点钟的提醒」）：就当闹钟
   if (!rest) { d.name = "闹钟"; d.text = "⏰ 时间到啦，这是你定的 {时间} 的提醒"; return d; }
   // 剩下的话里还有时间、数字之类，说明没认全（比如「五点，是早上的」），交给 AI
   // 「每个月」「每周」这类说重复的字还剩着，说明重复规律没认出来（只当成了某一天），交给 AI
   // 还剩着「写一个」「定个」这类客套话，说明没去干净，交给 AI
   if (!rest || rest.length > 40 || /早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|夜里|点|号|\d|是.*的|每|个月|星期|礼拜/.test(rest) || /(^|\s)(帮我|给我)?(写|定|设|建|加|弄|搞|来|做|调)(一)?(个|条)/.test(rest)) return null;
-  d.name = rest.slice(0, 12); d.text = "⏰ " + rest;
+  d.name = rest.slice(0, 12);
+  // 像人说话：重复的「到时间吃药了哦」，某一天的「今天记得去超市买菜哦」
+  const what = act || rest.replace(/\s+/g, "");
+  d.text = d.mode === "dates" ? `今天记得${what}哦` : `到时间${what}了哦`;
   return d;
 }
 
