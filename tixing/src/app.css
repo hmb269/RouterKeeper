@@ -319,3 +319,4 @@ html,body{overscroll-behavior-y:contain}
 /* 新加的提醒：红框闪 6 下，之后保持红框 */
 .rem.newb{box-shadow:0 0 0 3px #F04438,0 10px 30px rgba(240,68,56,.25);animation:newb 1s ease-in-out 6}
 @keyframes newb{0%,100%{box-shadow:0 0 0 3px #F04438,0 10px 30px rgba(240,68,56,.3)}50%{box-shadow:0 0 0 3px rgba(240,68,56,.3),0 10px 30px rgba(240,68,56,0)}}
+.plb{margin-top:2px;white-space:pre-wrap}

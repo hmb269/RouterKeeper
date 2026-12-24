@@ -322,9 +322,11 @@ function renderList() {
   const known = readKnown();
   if (!known) saveKnown();   // 第一次用：现有的都不算新
   else for (const r of S.reminders) if (!known.has(r.id)) FRESH.add(r.id);
+  // 只框最新加的那一条（加了好几条时，其他的照常按时间排）
+  const NEWEST = S.reminders.filter(r => FRESH.has(r.id)).reduce((a, r) => !a || (r.at || 0) >= (a.at || 0) ? r : a, null)?.id;
   const all = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
   const rs = all.filter(x => (x.r.kind === "bday") === (TAB === "bday"));
-  rs.sort((a, b) => FRESH.has(b.r.id) - FRESH.has(a.r.id) || (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
+  rs.sort((a, b) => (b.r.id === NEWEST) - (a.r.id === NEWEST) || (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
   const next = [...all].filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
   const MARK = next && next.r.id;   // 白框：下一条要发的
   const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
@@ -346,7 +348,7 @@ function renderList() {
       const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
       const isNext = r.id === MARK;
       return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
-        <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""} ${FRESH.has(r.id) ? "newb" : ""}">
+        <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""} ${r.id === NEWEST ? "newb" : ""}">
           <div class="ico" style="background:linear-gradient(135deg,#fff,${lk.c[0]})">${lk.e}</div>
           <div class="mid"><div class="title"><span class="tt">${esc(r.name || r.text.slice(0, 40))}</span>${byBadge(r)}</div><div class="when" style="color:${lk.c[1]}">${when}</div></div>
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
@@ -754,7 +756,20 @@ function preview() {
   const rr = { ...E, pre: E.pre | 0 };
   const out = [];
   let from = Date.now(), ev = null;
-  const cap = Math.min(31, (rr.pre | 0) + 1) * Math.max(1, (E.times || []).length);
+  // 选了几个日期、或者一天几个时间（又没设提前）：接下来每一次都列出来，最多 12 条
+  const nT = Math.max(1, (E.times || []).length);
+  const multi = !(rr.pre > 0) && (E.mode === "dates" || nT > 1);
+  const want = E.mode === "dates" ? Math.max(1, (E.dates || []).length) * nT : nT;
+  if (multi) {
+    for (let n = 0; n < Math.min(12, want); n++) {
+      const nx = nextRun(rr, from);
+      if (!nx) break;
+      const p = localParts(nx);
+      out.push({ nx, p, L: { k: 0, q: p }, body: renderText(E.text || E.name, p, p.hm, 0, rr) });
+      from = nx;
+    }
+  }
+  const cap = multi ? 0 : Math.min(31, (rr.pre | 0) + 1) * nT;
   for (let n = 0; n < cap; n++) {
     const nx = nextRun(rr, from);
     if (!nx) break;
@@ -777,6 +792,11 @@ function preview() {
     const x = out[0];
     const k = E.mode === "dates" ? `${x.p.d} 号那天收到的是` : `${relDay(x.nx).replace(/^(\d+月\d+日)/, (x.p.y !== thisY ? x.p.y + "年" : "") + "$1")} ${x.p.hm} 收到的是`;
     return `<div class="k">${esc(k)}</div><div class="v">${esc(x.body ? head(x) + "\n" + x.body : "（还没写内容）")}</div>`;
+  }
+  if (multi) {
+    const more = want > out.length && out.length === 12 ? "（只列前 12 条）" : "";
+    return `<div class="k">接下来会收到 ${out.length} 条${more}</div>` +
+      out.map(x => `<div class="v pl"><b>${md(x.p)} ${x.p.hm} 星期${WK[x.p.dow - 1]}</b><div class="plb">${esc(x.body || "（还没写内容）")}</div></div>`).join("");
   }
   const q = out[0].L.q, Lq = lunarOf(q.y, q.m, q.d), ln = Lq ? lunarName(Lq) : null;
   const skipped = out[0].L.k < (rr.pre | 0) ? `（今天已经在提前的日子里了，前面几天的不会补发）` : "";
