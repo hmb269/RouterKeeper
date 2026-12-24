@@ -195,7 +195,11 @@ addEventListener("pageshow", e => { if (e.persisted) backRefresh(); });
 function hashRefresh() {
   if (!/^#refresh/i.test(location.hash)) return;
   history.replaceState(null, "", location.pathname + location.search);
-  if (MODE === "user" && S) { LASTLOAD = Date.now(); userLoad(true, true); burst(); }
+  if (MODE === "user" && S) {
+    // 从快捷指令跳回来：不管停在哪个页面（改提醒、多选、弹窗），都回到列表看刚加的
+    E = null; SEL = null; document.querySelectorAll(".mask").forEach(m => m.remove());
+    LASTLOAD = Date.now(); userLoad(false, true); burst();
+  }
 }
 addEventListener("hashchange", hashRefresh);
 addEventListener("load", () => { if (/^#refresh/i.test(location.hash)) history.replaceState(null, "", location.pathname + location.search); });

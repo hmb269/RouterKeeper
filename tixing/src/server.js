@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "8.3";
+const VERSION = "8.4";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -390,10 +390,10 @@ async function shortcutApi(req, env, code, url) {
   let to = (draft.to || []).filter(ok);
   if (!to.length) to = (u.lastTo || []).filter(ok);
   if (!to.length && u.ch[0]) to = [u.ch[0].id];
-  let r;
-  try { r = cleanRem({ ...draft, to }, u); } catch (e) { return text(`没加上：${errText(e)}\n听到的是：${say}`); }
-  if (rs.length >= MAX_REM) return text(`没加上：最多 ${MAX_REM} 条提醒，先删掉几条`);
-  rs.push(r);
+  let r, extra = [];
+  try { r = cleanRem({ ...draft, to }, u); extra = (draft.more || []).slice(0, 6).map(x => cleanRem({ ...x, id: "", to }, u)); } catch (e) { return text(`没加上：${errText(e)}\n听到的是：${say}`); }
+  if (rs.length + 1 + extra.length > MAX_REM) return text(`没加上：最多 ${MAX_REM} 条提醒，先删掉几条`);
+  rs.push(r, ...extra);
   await putJ(env, rkey, rs);
   const chn = to.map(id => (u.ch.find(c => c.id === id) || {}).name).filter(Boolean).join("、");
   let more = "";
@@ -402,6 +402,7 @@ async function shortcutApi(req, env, code, url) {
     for (let d = 0; d < 6; d++) { const p = localParts(now + d * 864e5), v = planVal(r.plan, p.ymd); if (v) ds.push(`${d === 0 ? "今天" : d === 1 ? "明天" : p.m + "月" + p.d + "日"} ${v}`); }
     more = "\n接下来：" + ds.join("，");
   }
+  if (extra.length) return text(`✅ 加好了 ${extra.length + 1} 条：${[r, ...extra].map(remDesc).join("；")}${chn ? "，推给" + chn : ""}`);
   return text(`✅ 加好了：${remDesc(r)}${chn ? "，推给" + chn : ""}${more}`);
 }
 
@@ -652,8 +653,10 @@ async function userApi(act, b, env, u, admin) {
       rs[i] = { ...r, at: rs[i].at, ...(rs[i].synced ? { synced: rs[i].synced } : {}), ...(rs[i].src ? { src: rs[i].src } : {}),
         ...(!r.by && rs[i].by ? { by: rs[i].by, ...(rs[i].byM ? { byM: rs[i].byM } : {}) } : {}) };   // 改过的也保留原来是谁认的
     } else {
-      if (rs.length >= MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
-      rs.push(r);
+      // 一句话拆成了几条（每天时间不一样）：几条一起加
+      const extra = Array.isArray(b.r && b.r.more) ? b.r.more.slice(0, 6).map(x => { try { return cleanRem({ ...x, id: "", to: r.to, on: r.on }, u); } catch { return null; } }).filter(Boolean) : [];
+      if (rs.length + 1 + extra.length > MAX_REM) return json({ error: `最多 ${MAX_REM} 条提醒` }, 400);
+      rs.push(r, ...extra);
     }
     await putJ(env, key, rs);
     // 记住这次推给谁，快捷指令加提醒时默认用这个
@@ -1908,10 +1911,59 @@ function aiOrderOf(cfg, have, plan) {
 }
 // 给草稿记上是谁认的
 function byTag(d, model) {
-  if (d && typeof d === "object") { const q = /快速/.test(model || ""); d.by = q ? "quick" : "ai"; if (!q) d.byM = String(model || "").replace("@cf/", "").slice(0, 50); }
+  if (d && typeof d === "object") {
+    const q = /快速/.test(model || ""); d.by = q ? "quick" : "ai"; if (!q) d.byM = String(model || "").replace("@cf/", "").slice(0, 50);
+    if (Array.isArray(d.more)) d.more.forEach(x => { x.by = d.by; if (d.byM) x.byM = d.byM; });
+  }
   return d;
 }
+// 「明天早上5点，后天早上8点」：每天各有各的时间 → 拆成几条（只放在第一条的 more 里），不要每天都发全部时间
+const DAYTOK = /(大后天|后天|明天|今天|([0-9一二两三四五六七八九十]+)月([0-9一二两三四五六七八九十]+)[号日]?|([0-9一二两三四五六七八九十]+)[号日])/g;
+function timesIn(seg) {
+  const out = [];
+  for (const m of seg.matchAll(/(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)?([0-9一二两三四五六七八九十]+)(?:[:：](\d{2})|点(?:钟)?(半|[0-9一二三四五六七八九十]+分?)?)/g)) {
+    let h = CNUM(m[2]), mi = m[3] ? +m[3] : m[4] === "半" ? 30 : m[4] ? CNUM(String(m[4]).replace("分", "")) : 0;
+    if (/下午|傍晚|晚上|夜里/.test(m[1] || "") && h < 12) h += 12;
+    if (m[1] === "中午" && h < 11) h += 12;
+    if (!(h >= 0 && h < 24 && mi >= 0 && mi < 60)) return null;
+    out.push(String(h).padStart(2, "0") + ":" + String(mi).padStart(2, "0"));
+  }
+  return [...new Set(out)].sort();
+}
+function pairSplit(d, say) {
+  if (!d || d.mode !== "dates" || !Array.isArray(d.dates) || d.dates.length < 2 || !Array.isArray(d.times) || d.times.length < 2) return d;
+  const s = String(say).replace(/\s/g, "");
+  const toks = [...s.matchAll(DAYTOK)];
+  if (toks.length < 2) return d;
+  const now = Date.now(), tp = localParts(now), p2 = n => String(n).padStart(2, "0");
+  const segs = toks.map((m, i) => {
+    const seg = s.slice(m.index + m[0].length, i + 1 < toks.length ? toks[i + 1].index : s.length);
+    let ymd = null;
+    const rel = { 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[m[1]];
+    if (rel != null) ymd = localParts(now + rel * 864e5).ymd;
+    else if (m[2]) { const mo = CNUM(m[2]), da = CNUM(m[3]); let y = tp.y; if (mo * 100 + da < tp.m * 100 + tp.d) y++; ymd = `${y}-${p2(mo)}-${p2(da)}`; }
+    else if (m[4]) { const da = CNUM(m[4]); let y = tp.y, mo = tp.m; if (da < tp.d) { mo++; if (mo > 12) { mo = 1; y++; } } ymd = `${y}-${p2(mo)}-${p2(da)}`; }
+    return { ymd, times: timesIn(seg) };
+  });
+  if (segs.some(x => !x.ymd || !x.times || !x.times.length)) return d;
+  if (segs.every(x => x.times.join() === segs[0].times.join())) return d;   // 每天时间都一样，不用拆
+  const D = new Set(d.dates), T = new Set(d.times);
+  if (!segs.every(x => D.has(x.ymd) && x.times.every(t => T.has(t)))) return d;   // 对不上就别乱拆
+  const by = new Map();
+  for (const x of segs) by.set(x.ymd, [...new Set([...(by.get(x.ymd) || []), ...x.times])].sort());
+  const parts = [...by].map(([ymd, times]) => ({ ...d, dates: [ymd], times }));
+  if (parts.length < 2) return d;
+  const first = parts[0];
+  first.more = parts.slice(1);
+  return first;
+}
 async function aiParse(env, cfg, say, u, trace) {
+  const r = await aiParse0(env, cfg, say, u, trace);
+  r.draft = pairSplit(r.draft, normDay(say));
+  if (r.draft && r.draft.more && trace) trace.push(`每天时间不一样，拆成了 ${r.draft.more.length + 1} 条`);
+  return r;
+}
+async function aiParse0(env, cfg, say, u, trace) {
   say = normDay(say);
   const q = cfg.aiAll ? null : quickParse(say, u);
   if (cfg.aiAll && trace) trace.push("管理页设了「全部交给 AI」，不用程序快速识别");
