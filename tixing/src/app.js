@@ -308,17 +308,25 @@ function byText(r) {
   if (r.by === "hand") return "这条是手动填的";
   return "";
 }
+// 新加的提醒：这次打开排在最上面、红框闪烁；离开页面再进来，就按时间排回原位
+// （「新」= 这台手机上次离开页面时还没有的，网页加的、快捷指令加的、别的手机加的都算）
+const FRESH = new Set(), KNOWN_KEY = "tx_known_" + (window.CODE || "");
+function readKnown() { try { const a = JSON.parse(localStorage.getItem(KNOWN_KEY) || "null"); return Array.isArray(a) ? new Set(a) : null; } catch { return null; } }
+function saveKnown() { if (!S || !Array.isArray(S.reminders)) return; try { localStorage.setItem(KNOWN_KEY, JSON.stringify(S.reminders.map(r => r.id))); } catch {} }
+function settleFresh() { if (MODE !== "user" || !S || !Array.isArray(S.reminders)) return; saveKnown(); FRESH.clear(); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) settleFresh(); });
+addEventListener("pagehide", settleFresh);
 function renderList() {
   const now = Date.now(), tp = localParts(now), L = lunarOf(tp.y, tp.m, tp.d), ln = L ? lunarName(L) : null;
   const TAB = CURTAB;
+  const known = readKnown();
+  if (!known) saveKnown();   // 第一次用：现有的都不算新
+  else for (const r of S.reminders) if (!known.has(r.id)) FRESH.add(r.id);
   const all = S.reminders.map(r => ({ r, nx: r.on !== false ? nextRun(r, now) : null }));
   const rs = all.filter(x => (x.r.kind === "bday") === (TAB === "bday"));
-  rs.sort((a, b) => (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
+  rs.sort((a, b) => FRESH.has(b.r.id) - FRESH.has(a.r.id) || (a.r.on === false) - (b.r.on === false) || (a.nx ?? 9e15) - (b.nx ?? 9e15));
   const next = [...all].filter(x => x.nx).sort((a, b) => a.nx - b.nx)[0];
-  // 框住刚加的那条（这台设备上最近一次新出现的）；还没加过就框下一条要发的
-  if (window.__seen) { const nw = S.reminders.filter(r => !window.__seen.has(r.id)); if (nw.length) store("tx_new_" + CODE, nw[nw.length - 1].id); }
-  window.__seen = new Set(S.reminders.map(r => r.id));
-  const lastNew = store("tx_new_" + CODE), MARK = lastNew && S.reminders.some(r => r.id === lastNew) ? lastNew : next && next.r.id;
+  const MARK = next && next.r.id;   // 白框：下一条要发的
   const nb = all.filter(x => x.r.kind === "bday").length, nr = all.length - nb;
   app.innerHTML = `
     ${homeTip()}
@@ -338,7 +346,7 @@ function renderList() {
       const t0 = nx ? localParts(nx).hm : r.times[0], others = r.times.filter(t => t !== t0);
       const isNext = r.id === MARK;
       return `<div class="rw" data-id="${r.id}"><button class="rdel" data-del="${r.id}">删除</button>
-        <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""}">
+        <div class="rem ${off || past ? "off" : ""} ${isNext ? "nx" : ""} ${FRESH.has(r.id) ? "newb" : ""}">
           <div class="ico" style="background:linear-gradient(135deg,#fff,${lk.c[0]})">${lk.e}</div>
           <div class="mid"><div class="title"><span class="tt">${esc(r.name || r.text.slice(0, 40))}</span>${byBadge(r)}</div><div class="when" style="color:${lk.c[1]}">${when}</div></div>
           <div class="tm"><div class="time">${t0}</div>${others.length ? `<div class="more">${others.length === 1 ? "+" + others[0] : "+" + others.length + " 个时间"}</div>` : ""}</div>
@@ -377,7 +385,7 @@ function renderList() {
   };
   if (SEL) app.querySelectorAll(".rw").forEach(rw => { if (SEL.has(rw.dataset.id)) rw.querySelector(".rem").classList.add("picked"); });
   app.querySelectorAll("[data-tab]").forEach(b => (b.onclick = () => { CURTAB = b.dataset.tab === "bday" ? "bday" : "rem"; if (SEL) SEL = new Set(); renderList(); }));
-  if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); } window.__hl = null; }
+  if (window.__hl) { const el = app.querySelector(`.rw[data-id="${window.__hl}"] .rem`); if (el) el.scrollIntoView({ block: "center" }); window.__hl = null; }
   const say = $("#say");
   if (say) {
     say.value = store("tx_say") || "";
