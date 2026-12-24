@@ -201,16 +201,40 @@ function showLast(j) {
   toast("快捷指令：" + String(L.msg).replace(/\n这个月已花[\s\S]*$/, ""), !L.ok);
   return true;
 }
+/* ---------- 页面存在手机里（Service Worker），下次打开更快 ---------- */
+async function dropShell() { try { if (window.caches) for (const k of await caches.keys()) if (/-shell$/.test(k)) await caches.delete(k); } catch {} }
+// 服务器换了新版本：先扔掉手机里存的旧页面再刷新（15 秒内只刷一次，免得来回刷）
+function freshReload() {
+  try { const t = Number(sessionStorage.getItem("fr") || 0); if (Date.now() - t < 15000) return false; sessionStorage.setItem("fr", String(Date.now())); } catch {}
+  dropShell().finally(() => location.reload());
+  return true;
+}
+if (MODE === "user" && "serviceWorker" in navigator) {
+  if (window.SWON) navigator.serviceWorker.register("/sw.js", { scope: "/u/" }).catch(() => {});
+  else { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); dropShell(); }
+}
+const LAST_KEY = "jz_last_" + (window.CODE || "");
+function saveLast(j) { try { localStorage.setItem(LAST_KEY, JSON.stringify(j)); } catch {} }
+function readLast() { try { const c = JSON.parse(localStorage.getItem(LAST_KEY) || "null"); return c && c.v === window.APPV ? c : null; } catch { return null; } }
+function dropLast() { try { localStorage.removeItem(LAST_KEY); } catch {} }
 async function userLoad(quiet) {
-  let j;
-  try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
-  if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
+  let j, fromLast = false;
+  // 刚打开：先画出上次的账（存在手机里的），新的拿回来再换上
+  if (!quiet && !S) { const c = readLast(); if (c) { try { S = c; PINAT = 0; fromLast = true; render(); } catch { S = null; fromLast = false; } } }
+  try { j = await api(UB); } catch (e) {
+    if (e.login) dropLast();
+    if (fromLast && !e.login) { toast("网络不通，先显示上次的账", true); return; }
+    return quiet ? null : fail(e);
+  }
+  if (j.v && window.APPV && j.v !== window.APPV && freshReload()) return;
+  saveLast(j);
+  if (fromLast) S = null;   // 上次的只是先给你看看，不拿来比较
   // 别的地方（快捷指令、另一台手机）记了账：存着的月报、年报、全部账单都作废
   const sig = x => x ? JSON.stringify(x.months || {}) + "|" + (x.list || []).map(e => e.id + e.a + e.c + e.d).join(",") : "";
   if (S && sig(S) !== sig(j)) dropCache();
   S = j;
   pinSync();
-  if (quiet && busy()) { showLast(j); return; }
+  if ((quiet || fromLast) && busy()) { showLast(j); return; }
   render();
   showLast(j);
 }
@@ -1391,7 +1415,7 @@ function renderSet() {
   $("#gpw").onclick = () => sheet("改密码", `<input class="field" id="np" type="password" placeholder="新密码，至少 4 位" autocomplete="new-password"><button class="btn pri" id="ok">保存</button><div class="help" style="margin-top:8px">改了以后，别的手机上要用新密码重新登录。</div>`, (m, close) => {
     m.querySelector("#ok").onclick = async () => { try { await api(UB + "/pass", { pass: m.querySelector("#np").value }); close(); toast("密码已改"); } catch (e) { fail(e); } };
   });
-  $("#glo").onclick = async () => { if (!confirm("退出登录？")) return; await api("/api/ulogout", {}).catch(() => {}); location.reload(); };
+  $("#glo").onclick = async () => { if (!confirm("退出登录？")) return; await api("/api/ulogout", {}).catch(() => {}); dropLast(); location.reload(); };
 }
 
 /* ---------- 导入账单 ---------- */
@@ -1673,7 +1697,7 @@ async function pollOnce() {
   if (MODE !== "user" || document.hidden || !S || busy()) return;
   let j;
   try { j = await api(UB + "?poll=1"); } catch { return; }
-  if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
+  if (j.v && window.APPV && j.v !== window.APPV && freshReload()) return;
   const said = showLast(j);
   // 快捷指令截图记的账：服务器标了「刚识别」，就算这个月的账没变（记到了别的月份）也要重画，排到最上面加红框
   const frAt = x => x && x.fresh && x.fresh.at || 0;

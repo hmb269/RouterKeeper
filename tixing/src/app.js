@@ -120,13 +120,36 @@ function modeText0(r) {
 
 /* ======================= 用户页 ======================= */
 const UB = "/api/u/" + CODE;
+/* ---------- 页面存在手机里（Service Worker），下次打开更快 ---------- */
+async function dropShell() { try { if (window.caches) for (const k of await caches.keys()) if (/-shell$/.test(k)) await caches.delete(k); } catch {} }
+// 服务器换了新版本：先扔掉手机里存的旧页面再刷新（15 秒内只刷一次，免得来回刷）
+function freshReload() {
+  try { const t = Number(sessionStorage.getItem("fr") || 0); if (Date.now() - t < 15000) return false; sessionStorage.setItem("fr", String(Date.now())); } catch {}
+  dropShell().finally(() => location.reload());
+  return true;
+}
+if (MODE === "user" && "serviceWorker" in navigator) {
+  if (window.SWON) navigator.serviceWorker.register("/sw.js", { scope: "/u/" }).catch(() => {});
+  else { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); dropShell(); }
+}
+const LAST_KEY = "tx_last_" + (window.CODE || "");
+function saveLast(j) { try { localStorage.setItem(LAST_KEY, JSON.stringify(j)); } catch {} }
+function readLast() { try { const c = JSON.parse(localStorage.getItem(LAST_KEY) || "null"); return c && c.v === window.APPV ? c : null; } catch { return null; } }
+function dropLast() { try { localStorage.removeItem(LAST_KEY); } catch {} }
 async function userLoad(quiet, noAir) {
-  let j;
-  try { j = await api(UB); } catch (e) { return quiet ? null : fail(e); }
+  let j, fromLast = false;
+  // 刚打开：先画出上次的提醒（存在手机里的），新的拿回来再换上
+  if (!quiet && !S) { const c = readLast(); if (c && Array.isArray(c.reminders)) { try { S = c; fromLast = true; route(); } catch { S = null; fromLast = false; } } }
+  try { j = await api(UB); } catch (e) {
+    if (e.login) dropLast();
+    if (fromLast && !e.login) { toast("网络不通，先显示上次的提醒", true); return; }
+    return quiet ? null : fail(e);
+  }
   // 服务器上换了新版本，页面自动换成新的
-  if (j.v && window.APPV && j.v !== window.APPV) { location.reload(); return; }
+  if (j.v && window.APPV && j.v !== window.APPV && freshReload()) return;
   S = j;
-  if (quiet && (E || SEL || REC || document.querySelector(".mask"))) return;   // 正在编辑就先不动页面
+  saveLast(j);
+  if ((quiet || fromLast) && (E || SEL || REC || document.querySelector(".mask"))) return;   // 正在编辑就先不动页面
   const keepAir = noAir && AIR && !AIR.err;
   route();
   if (S.air && !keepAir) loadAir(quiet);
@@ -148,7 +171,7 @@ async function pollOnce() {
   if (MODE !== "user" || document.hidden || !S || busy()) return;
   let j;
   try { j = await api(UB + "?poll=1"); } catch { return; }
-  if (j.v && window.APPV && j.v !== window.APPV) return location.reload();
+  if (j.v && window.APPV && j.v !== window.APPV && freshReload()) return;
   if (busy() || JSON.stringify(j.reminders) === JSON.stringify(S.reminders)) return;
   const old = new Set(S.reminders.map(r => r.id)), added = j.reminders.find(r => !old.has(r.id));
   S = j;
@@ -1153,7 +1176,7 @@ function renderAdmin() {
   $("#addu").onclick = () => userSheet();
   $("#mvx").onclick = moveExport;
   $("#mvm").onclick = moveImport;
-  if ($("#simlo")) $("#simlo").onclick = async () => { await api("/api/ulogout", {}).catch(() => {}); toast("好了，再打开设了密码的页面会要你重新输"); };
+  if ($("#simlo")) $("#simlo").onclick = async () => { await api("/api/ulogout", {}).catch(() => {}); dropLast(); toast("好了，再打开设了密码的页面会要你重新输"); };
   $("#simon").onchange = e => { store("tx_sim", e.target.checked ? "1" : "0"); toast(e.target.checked ? "已打开模拟" : "已关闭模拟：看别人页面时会带管理按钮"); };
   $("#cks").onclick = () => act("checkcfg", { time: $("#ckt").value, weekly: $("#ckw").checked, off: $("#cko").value === "0" }, $("#cko").value === "0" ? "已关闭每天自检" : `保存好了，每天 ${$("#ckt").value} 自检`);
   $("#ckn").onclick = async () => {

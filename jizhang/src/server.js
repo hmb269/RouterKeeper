@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.21";
+const VERSION = "4.22";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -99,6 +99,7 @@ async function route(req, env, ctx) {
   if (method === "GET") {
     if (path === "/") return html(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>记账本</title><body style="font-family:system-ui;padding:40px;color:#667">这是一个私人记账工具。请打开发给你的专属链接。</body>`);
     if (path === "/admin") return page("admin", "", "记账本 · 管理");
+    if (path === "/sw.js") return new Response(swScript("jz-shell"), { headers: { "content-type": "application/javascript;charset=utf-8", "cache-control": "no-cache" } });
     if (path === "/icon180.png") return png(ICON180);
     if (path === "/icon512.png") return png(ICON512);
     let m = path.match(/^\/u\/([A-Za-z0-9]{6,20})$/);
@@ -1702,12 +1703,49 @@ function png(b64) {
   const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=604800" } });
 }
+/* ---------- 页面存在手机里（Service Worker）：打开更快，没网也能看上次的 ----------
+   出问题想恢复：把 SW_ON 改成 false 再部署，手机下次打开时会自己卸掉缓存程序、清空缓存，回到每次从网上加载 */
+const SW_ON = true;
+function swScript(cn) {
+  return `// 只管 /u/<链接码> 这种个人页面：先用手机里存的页面，同时在后台下载新的存起来；管理页、接口一律不碰
+const CN = ${JSON.stringify(cn)}, OFF = ${!SW_ON};
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", e => e.waitUntil((async () => {
+  if (OFF) { for (const k of await caches.keys()) await caches.delete(k); await self.registration.unregister(); return; }
+  for (const k of await caches.keys()) if (k !== CN) await caches.delete(k);
+  await self.clients.claim();
+})()));
+const PAGE = /^\\/u\\/[A-Za-z0-9]{6,20}$/;
+async function fresh(path) {
+  const r = await fetch(path, { cache: "no-store", credentials: "same-origin" });
+  // 只存正常的页面：出错页、跳转、不是个人页面的，一律不存
+  if (r.status === 200 && !r.redirected && (r.headers.get("content-type") || "").includes("text/html")) {
+    const t = await r.clone().text();
+    if (t.includes('window.MODE="user"')) await (await caches.open(CN)).put(path, new Response(t, { headers: { "content-type": "text/html;charset=utf-8" } }));
+  }
+  return r;
+}
+self.addEventListener("fetch", e => {
+  const q = e.request;
+  if (OFF || q.method !== "GET" || q.mode !== "navigate") return;
+  const u = new URL(q.url);
+  if (u.origin !== location.origin || !PAGE.test(u.pathname)) return;
+  e.respondWith((async () => {
+    let hit; try { hit = await (await caches.open(CN)).match(u.pathname); } catch {}
+    const net = fresh(u.pathname);
+    if (hit) { e.waitUntil(net.catch(() => {})); return hit; }
+    return net;
+  })());
+});
+`;
+}
+
 function page(mode, code, title) {
   const shared = [localParts, yuan].map(f => f.toString()).join("\n");
   return html(PAGE_HTML
     .replace("__TITLE__", title)
     .replace("__MANIFEST__", mode === "user" ? `<link rel="manifest" href="/m/${code}.json">` : "")
-    .replace("__BOOT__", `<script>window.MODE=${JSON.stringify(mode)};window.CODE=${JSON.stringify(code)};window.APPV=${JSON.stringify(VERSION)};\n${shared}<\/script>`)
+    .replace("__BOOT__", `<script>window.MODE=${JSON.stringify(mode)};window.CODE=${JSON.stringify(code)};window.APPV=${JSON.stringify(VERSION)};window.SWON=${SW_ON};\n${shared}<\/script>`)
     .replace("__APP__", () => `<script>${APP_JS}<\/script>`)
     .replace("__CSS__", () => `<style>${APP_CSS}</style>`));
 }
