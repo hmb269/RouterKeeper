@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Cron 触发器 "* * * * *"
 // 管理页 /admin ；每个用户的页面 /u/<随机码>
 
-const VERSION = "8.6";
+const VERSION = "8.7";
 const MAX_REM = 60, MAX_TIMES = 12, MAX_DATES = 120, MAX_TEXT = 1500, MAX_LOG = 200;
 
 export default {
@@ -2207,32 +2207,41 @@ const recent = new Map();
 let CHOST = "";
 const CTTL = 75;
 const ckey = k => new Request(`https://${CHOST}/__kv/${encodeURIComponent(k)}`);
+// 机房缓存里存的是 { t: 写入时间, s: 内容 }，读的时候和自己记的比，谁新用谁
 async function cGet(k) {
   if (!CHOST || typeof caches === "undefined" || !caches.default) return undefined;
-  try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const s = await r.text(); return s === "\u0000" ? null : s; } catch { return undefined; }
+  try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const o = JSON.parse(await r.text()); return o && typeof o.t === "number" ? o : undefined; } catch { return undefined; }
 }
-async function cPut(k, s) {
+async function cPut(k, s, t) {
   if (!CHOST || typeof caches === "undefined" || !caches.default) return;
-  try { await caches.default.put(ckey(k), new Response(s == null ? "\u0000" : s, { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "text/plain; charset=utf-8" } })); } catch {}
+  try { await caches.default.put(ckey(k), new Response(JSON.stringify({ t, s: s ?? null }), { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "application/json" } })); } catch {}
+}
+let KVTTL = true;   // KV 读的时候最多用 30 秒前的（默认 60 秒）；万一不支持就退回默认
+async function kvGet(env, k) {
+  if (KVTTL) { try { return await env.DB.get(k, { type: "json", cacheTtl: 30 }); } catch (e) { if (/cacheTtl|cache_ttl|TTL/i.test(String(e && e.message))) KVTTL = false; else throw e; } }
+  return env.DB.get(k, "json");
 }
 async function getJ(env, k, def) {
-  const m = recent.get(k);
-  if (m && Date.now() - m.t < 65000) return m.s == null ? def : JSON.parse(m.s);
+  // 自己（这个分身）刚写的、本机房别的分身刚写的，哪个新用哪个；都没有再读 KV
+  const m = recent.get(k), mine = m && Date.now() - m.t < 65000 ? m : null;
   const c = await cGet(k);
-  if (c !== undefined) { try { return c == null ? def : JSON.parse(c); } catch {} }
-  const v = await env.DB.get(k, "json");
+  const best = c && (!mine || c.t >= mine.t) ? c : mine;
+  if (best) { try { return best.s == null ? def : JSON.parse(best.s); } catch {} }
+  const v = await kvGet(env, k);
   return v ?? def;
 }
 async function putJ(env, k, v, opt) {
   const s = JSON.stringify(v);
   await env.DB.put(k, s, opt);
-  recent.set(k, { s, t: Date.now() });
-  await cPut(k, s);
+  const t = Date.now();
+  recent.set(k, { s, t });
+  await cPut(k, s, t);
 }
 async function delK(env, k) {
   await env.DB.delete(k);
-  recent.set(k, { s: null, t: Date.now() });
-  await cPut(k, null);
+  const t = Date.now();
+  recent.set(k, { s: null, t });
+  await cPut(k, null, t);
 }
 function rid(n, mixed) {
   const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";

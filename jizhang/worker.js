@@ -2,7 +2,7 @@
 // 部署：KV 绑定变量名 DB；机密 ADMIN_PASSWORD；Workers AI 绑定变量名 AI（可选）；Cron 触发器 "0 1 * * *"（每天北京时间 9 点，1 号发月报）
 // 管理页 /admin ；每个人的账本 /u/<随机码>
 
-const VERSION = "4.22";
+const VERSION = "4.23";
 const MAX_NAME = 40, MAX_MEMO = 200, MAX_AMT = 100000000; // 金额上限 100 万元（单位：分）
 // 分类和鲨鱼记账一样（支出 43 个 + 「其它」兜底，收入 6 个），导入鲨鱼的账时名字能直接对上
 const OUT_CATS = ["买菜", "餐饮", "花呗", "京东白条", "通讯", "服饰", "住房", "水电", "亲友", "礼金", "汽车", "加油", "交通", "党费", "水果", "零食", "居家", "购物", "日用", "液化气", "快递", "汽车用品", "医疗", "旅行", "运动", "娱乐", "学习", "办公", "美容", "孩子", "长辈", "社交", "烟酒", "数码", "书籍", "礼物", "彩票", "捐赠", "社团", "电器", "蔬菜", "维修", "酒水饮料", "其它"];
@@ -1653,20 +1653,27 @@ const recent = new Map();
 let CHOST = "";
 const CTTL = 75;
 const ckey = k => new Request(`https://${CHOST}/__kv/${encodeURIComponent(k)}`);
+// 机房缓存里存的是 { t: 写入时间, s: 内容 }，读的时候和自己记的比，谁新用谁
 async function cGet(k) {
   if (!CHOST || typeof caches === "undefined" || !caches.default) return undefined;
-  try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const s = await r.text(); return s === "\u0000" ? null : s; } catch { return undefined; }
+  try { const r = await caches.default.match(ckey(k)); if (!r) return undefined; const o = JSON.parse(await r.text()); return o && typeof o.t === "number" ? o : undefined; } catch { return undefined; }
 }
-async function cPut(k, s) {
+async function cPut(k, s, t) {
   if (!CHOST || typeof caches === "undefined" || !caches.default) return;
-  try { await caches.default.put(ckey(k), new Response(s == null ? "\u0000" : s, { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "text/plain; charset=utf-8" } })); } catch {}
+  try { await caches.default.put(ckey(k), new Response(JSON.stringify({ t, s: s ?? null }), { headers: { "cache-control": `max-age=${CTTL}`, "content-type": "application/json" } })); } catch {}
+}
+let KVTTL = true;   // KV 读的时候最多用 30 秒前的（默认 60 秒）；万一不支持就退回默认
+async function kvGet(env, k) {
+  if (KVTTL) { try { return await env.DB.get(k, { type: "json", cacheTtl: 30 }); } catch (e) { if (/cacheTtl|cache_ttl|TTL/i.test(String(e && e.message))) KVTTL = false; else throw e; } }
+  return env.DB.get(k, "json");
 }
 async function getJ(env, k, def) {
-  const m = recent.get(k);
-  if (m && Date.now() - m.t < 65000) return m.s == null ? def : JSON.parse(m.s);
+  // 自己（这个分身）刚写的、本机房别的分身刚写的，哪个新用哪个；都没有再读 KV
+  const m = recent.get(k), mine = m && Date.now() - m.t < 65000 ? m : null;
   const c = await cGet(k);
-  if (c !== undefined) { try { return c == null ? def : JSON.parse(c); } catch {} }
-  const v = await env.DB.get(k, "json");
+  const best = c && (!mine || c.t >= mine.t) ? c : mine;
+  if (best) { try { return best.s == null ? def : JSON.parse(best.s); } catch {} }
+  const v = await kvGet(env, k);
   return v ?? def;
 }
 async function putJ(env, k, v, opt) {
@@ -1676,13 +1683,15 @@ async function putJ(env, k, v, opt) {
     try { await env.DB.put(k, s, opt); break; }
     catch (e) { if (i >= 4 || !/429|Too Many/i.test(String(e?.message || e))) throw e; await new Promise(r => setTimeout(r, 1100 * (i + 1))); }
   }
-  recent.set(k, { s, t: Date.now() });
-  await cPut(k, s);
+  const t = Date.now();
+  recent.set(k, { s, t });
+  await cPut(k, s, t);
 }
 async function delK(env, k) {
   await env.DB.delete(k);
-  recent.set(k, { s: null, t: Date.now() });
-  await cPut(k, null);
+  const t = Date.now();
+  recent.set(k, { s: null, t });
+  await cPut(k, null, t);
 }
 function rid(n, mixed) {
   const a = mixed ? "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789" : "abcdefghijkmnpqrstuvwxyz23456789";
