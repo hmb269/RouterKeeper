@@ -6,8 +6,8 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-latest
-    timeout-minutes: 25
+    runs-on: macos-15-intel   # arm 编译机常排不上队
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Prepare
@@ -32,7 +32,7 @@ jobs:
           rm -f dist/KanJia.ipa && zip -qry dist/KanJia.ipa Payload
       - name: Layout screenshots (simulator, no real cameras)
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           xcodebuild -project KanJia.xcodeproj -target KanJia -configuration Debug -sdk iphonesimulator \
             CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 || { tail -20 build-sim.log; exit 1; }
