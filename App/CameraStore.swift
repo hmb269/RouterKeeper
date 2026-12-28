@@ -7,13 +7,13 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
     @Published private(set) var loaded = false
     @Published private(set) var timedOut = false
     @Published private(set) var authorization = "等待系统回应"
-    @Published private(set) var fullscreen: CameraItem?
+    @Published private(set) var focused: CameraItem?
 
     private var manager: HMHomeManager?
     private var homeCount = 0
     private var active = true
     /// 从快捷指令直达某一个时，先只拉这一路，返回后再拉其他的
-    private var onlyFullscreen = false
+    private var onlyFocused = false
     private var order: [String] = UserDefaults.standard.stringArray(forKey: "cameraOrder") ?? []
 
     func begin() {
@@ -23,6 +23,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
         loaded = true
         syncStreams()
         if let name = UserDefaults.standard.string(forKey: "open") { OpenRequest.shared.target = .camera(id: nil, name: name) }
+        if UserDefaults.standard.bool(forKey: "cycle") { selfTest() }
         #else
         let m = HMHomeManager()
         m.delegate = self
@@ -35,24 +36,38 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
         #endif
     }
 
+    #if targetEnvironment(simulator)
+    /// 编译时自动检查：每个都点进去再退出两遍，画面应该都还在
+    private func selfTest() {
+        var t = 1.0
+        for _ in 0..<2 {
+            for c in cameras {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.open(c) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + t + 0.8) { self.closeFocus() }
+                t += 1.6
+            }
+        }
+    }
+    #endif
+
     func setActive(_ on: Bool) {
         active = on
         syncStreams()
     }
 
-    // MARK: 全屏
+    // MARK: 单看一个
 
     func open(_ camera: CameraItem, only: Bool = false) {
-        if let old = fullscreen, old !== camera { old.setSound(false) }
-        onlyFullscreen = only
-        fullscreen = camera
+        if let old = focused, old !== camera { old.setSound(false) }
+        onlyFocused = only
+        focused = camera
         syncStreams()
     }
 
-    func closeFullscreen() {
-        fullscreen?.setSound(false)
-        fullscreen = nil
-        onlyFullscreen = false
+    func closeFocus() {
+        focused?.setSound(false)
+        focused = nil
+        onlyFocused = false
         syncStreams()
     }
 
@@ -60,7 +75,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
     func handle(_ target: OpenRequest.Target) -> Bool {
         switch target {
         case .all:
-            closeFullscreen()
+            closeFocus()
             return true
         case .camera(let id, let name):
             let hit = cameras.first { $0.id == id } ?? cameras.first { name != nil && $0.name == name }
@@ -72,7 +87,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
     /// 要直达某一个时先别急着把其他几路都拉起来
     private func syncStreams() {
         var focus: CameraItem?
-        if onlyFullscreen { focus = fullscreen }
+        if onlyFocused { focus = focused }
         for c in cameras {
             if active && (focus == nil || focus === c) { c.start() } else { c.stop() }
         }
@@ -126,8 +141,8 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
         }.map(\.element)
 
         for old in cameras where !items.contains(where: { $0 === old }) { old.stop() }
-        if let f = fullscreen, !items.contains(where: { $0 === f }) {
-            fullscreen = items.first { $0.id == f.id }
+        if let f = focused, !items.contains(where: { $0 === f }) {
+            focused = items.first { $0.id == f.id }
         }
         cameras = items
         loaded = true
@@ -168,7 +183,7 @@ final class CameraItem: NSObject, ObservableObject, Identifiable,
     let id: String
     let room: String
     let profile: HMCameraProfile?
-    /// 每个摄像头只有一个播放视图，列表和全屏之间挪来挪去，画面不断
+    /// 每个摄像头只有一个播放视图，一直待在自己的格子里，不搬动
     let view = HMCameraView()
 
     @Published var name: String
@@ -192,6 +207,9 @@ final class CameraItem: NSObject, ObservableObject, Identifiable,
         super.init()
         view.isUserInteractionEnabled = false
         view.clipsToBounds = true
+        #if targetEnvironment(simulator)
+        view.backgroundColor = ["玉林停车": .systemIndigo, "玉林客厅": .systemOrange][name] ?? .systemGreen
+        #endif
         profile?.streamControl?.delegate = self
         profile?.snapshotControl?.delegate = self
     }

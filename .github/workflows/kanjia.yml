@@ -6,7 +6,12 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-15-intel   # arm 编译机常排不上队
+    # 两台一起排队，谁先编好用谁的
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -40,12 +45,14 @@ jobs:
           xcrun simctl bootstatus "$D" -b
           xcrun simctl install "$D" build/Debug-iphonesimulator/KanJia.app
           mkdir -p dist/shots
-          xcrun simctl launch "$D" com.hmb269.kanjia; sleep 8
-          xcrun simctl io "$D" screenshot dist/shots/list.png
-          xcrun simctl launch --terminate-running-process "$D" com.hmb269.kanjia -open 玉林厨房; sleep 8
-          xcrun simctl io "$D" screenshot dist/shots/full.png
-      - name: Commit result
+          shot() { n=$1; w=$2; shift 2; xcrun simctl launch --terminate-running-process "$D" com.hmb269.kanjia "$@"; sleep $w; xcrun simctl io "$D" screenshot dist/shots/$n.png; }
+          shot warmup 15
+          shot list 5
+          shot focus 6 -open 玉林厨房
+          shot after-cycle 18 -cycle YES
+      - name: Upload result
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add -f dist && git commit -m "看家 IPA（Actions 编译）[skip ci]" && git push origin HEAD:kanjia
+          git checkout -q --orphan out && git rm -rfq --cached . && git add -f dist
+          git commit -qm "看家 IPA（Actions 编译）[skip ci]" && git push -f origin HEAD:refs/heads/kanjia-build-${{ matrix.runner }}

@@ -13,7 +13,7 @@ struct OpenAllCamerasIntent: AppIntent {
 
 struct OpenCameraIntent: AppIntent {
     static var title: LocalizedStringResource = "看某个摄像头"
-    static var description = IntentDescription("打开看家，直接全屏显示选定的摄像头")
+    static var description = IntentDescription("打开看家，直接显示选定的摄像头，竖屏，可双指放大")
     static var openAppWhenRun = true
 
     @Parameter(title: "摄像头") var camera: CameraEntity

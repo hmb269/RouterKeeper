@@ -50,10 +50,9 @@ struct RoundButton: View {
     }
 }
 
-/// 把摄像头唯一的播放视图放进来；claim 为真的那一处拿到画面
+/// 放播放视图的格子。每个摄像头全程只有这一个格子，视图不会被搬走
 struct CameraVideo: UIViewRepresentable {
     let camera: CameraItem
-    let claim: Bool
 
     final class Box: UIView {
         override func layoutSubviews() {
@@ -70,7 +69,7 @@ struct CameraVideo: UIViewRepresentable {
     }
 
     func updateUIView(_ box: Box, context: Context) {
-        guard claim, camera.view.superview !== box else { return }
+        guard camera.view.superview !== box else { return }
         box.subviews.forEach { $0.removeFromSuperview() }
         box.addSubview(camera.view)
         box.setNeedsLayout()
@@ -81,53 +80,91 @@ struct RootView: View {
     @ObservedObject var store: CameraStore
     @ObservedObject private var request = OpenRequest.shared
     @State private var showSettings = false
+    @State private var landscape = false
+    @State private var showControls = true
+
+    private let headerHeight: CGFloat = 56
 
     var body: some View {
-        ZStack {
-            list
-                .opacity(store.fullscreen == nil ? 1 : 0)
-                .accessibilityHidden(store.fullscreen != nil)
-            if let c = store.fullscreen {
-                FullscreenView(camera: c) { store.closeFullscreen() }
-                    .id(c.id)
+        GeometryReader { geo in
+            let top = landscape ? 0 : headerHeight
+            let area = CGSize(width: geo.size.width, height: max(1, geo.size.height - top))
+            ZStack(alignment: .top) {
+                Color.black.opacity(landscape ? 1 : 0)
+                // 列表和单看用的是同一组格子，只改大小，不重建
+                ScrollView {
+                    VStack(spacing: store.focused == nil ? 10 : 0) {
+                        ForEach(store.cameras) { c in
+                            CameraTile(camera: c, mode: mode(c), area: area,
+                                       open: { store.open(c) },
+                                       back: back,
+                                       tap: { if landscape { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } } })
+                        }
+                        if store.cameras.isEmpty { emptyState }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDisabled(store.focused != nil)
+                .frame(height: area.height)
+                .padding(.top, top)
+
+                header
+                    .frame(height: headerHeight)
+                    .padding(.horizontal, landscape ? 64 : 12)
+                    .padding(.top, landscape ? 8 : 0)
+                    .opacity(landscape && !showControls ? 0 : 1)
+                    .allowsHitTesting(!landscape || showControls)
             }
         }
+        .ignoresSafeArea(.container, edges: landscape ? .all : [])
         .background(AppBackground())
-        .statusBarHidden(store.fullscreen != nil)
-        .persistentSystemOverlays(store.fullscreen == nil ? .automatic : .hidden)
+        .statusBarHidden(landscape)
+        .persistentSystemOverlays(landscape ? .hidden : .automatic)
         .onChange(of: request.target) { _, t in consume(t) }
         .onChange(of: store.loaded) { _, _ in consume(request.target) }
-        .onChange(of: store.fullscreen?.id, initial: true) { _, id in
-            AppDelegate.rotate(landscape: id != nil)
-            UIApplication.shared.isIdleTimerDisabled = id != nil      // 全屏看的时候不自动锁屏
+        .onChange(of: store.focused?.id) { _, id in
+            if id == nil { setLandscape(false) }
+            UIApplication.shared.isIdleTimerDisabled = id != nil      // 单看时不自动锁屏
         }
         .sheet(isPresented: $showSettings) { SettingsSheet(store: store) }
+    }
+
+    private func mode(_ c: CameraItem) -> CameraTile.Mode {
+        guard let f = store.focused else { return .list }
+        return f === c ? .focus : .hidden
+    }
+
+    @ViewBuilder private var header: some View {
+        if let c = store.focused {
+            FocusHeader(camera: c, landscape: landscape, back: back) { setLandscape(!landscape) }
+        } else {
+            HStack {
+                Text("看家").font(.system(size: 28, weight: .bold)).padding(.leading, 4)
+                Spacer()
+                RoundButton(symbol: "slider.horizontal.3", label: "设置") { showSettings = true }
+            }
+        }
+    }
+
+    /// 横屏时先回竖屏，竖屏时回列表
+    private func back() {
+        if landscape { setLandscape(false) } else { store.closeFocus() }
+    }
+
+    private func setLandscape(_ on: Bool) {
+        guard landscape != on else { return }
+        landscape = on
+        showControls = true
+        AppDelegate.rotate(landscape: on)
     }
 
     private func consume(_ t: OpenRequest.Target?) {
         guard let t else { return }
         showSettings = false
-        if store.handle(t) { request.target = nil }
-    }
-
-    private var list: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                HStack {
-                    Text("看家").font(.system(size: 28, weight: .bold))
-                    Spacer()
-                    RoundButton(symbol: "slider.horizontal.3", label: "设置") { showSettings = true }
-                }
-                .padding(.leading, 6)
-                ForEach(store.cameras) { c in
-                    CameraCard(camera: c, claim: store.fullscreen !== c) { store.open(c) }
-                }
-                if store.cameras.isEmpty { emptyState }
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
+        if store.handle(t) {
+            request.target = nil
+            setLandscape(false)
         }
-        .scrollBounceBehavior(.basedOnSize)
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -155,25 +192,83 @@ struct RootView: View {
     }
 }
 
-struct CameraCard: View {
+struct FocusHeader: View {
     @ObservedObject var camera: CameraItem
-    let claim: Bool
-    let open: () -> Void
-
-    private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    let landscape: Bool
+    let back: () -> Void
+    let rotate: () -> Void
 
     var body: some View {
-        ZStack {
-            Color.white.opacity(0.07)
-            CameraVideo(camera: camera, claim: claim)
-            if camera.state == .connecting && !camera.hasPicture { ProgressView() }
+        HStack(spacing: 10) {
+            RoundButton(symbol: "chevron.left", label: "返回", action: back)
+            NameTag(camera: camera)
+            Spacer()
+            if camera.canHear && camera.state == .live {
+                RoundButton(symbol: camera.sound ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                            label: camera.sound ? "关闭声音" : "打开声音") { camera.setSound(!camera.sound) }
+            }
+            RoundButton(symbol: landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                        label: landscape ? "回到竖屏" : "横屏", action: rotate)
         }
-        .aspectRatio(16 / 9, contentMode: .fit)
-        .clipShape(shape)
-        .contentShape(shape)
-        .onTapGesture(perform: open)
-        .overlay(alignment: .bottomLeading) { NameTag(camera: camera).padding(10) }
-        .overlay {
+    }
+}
+
+/// 一个摄像头的格子。单看时：双指放大、拖动，双击放大 / 还原，放大后画面可以铺满整个屏幕
+struct CameraTile: View {
+    enum Mode { case list, focus, hidden }
+
+    @ObservedObject var camera: CameraItem
+    let mode: Mode
+    let area: CGSize
+    let open: () -> Void
+    let back: () -> Void
+    let tap: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    // 手势开始时的状态
+    @State private var baseScale: CGFloat = 1
+    @State private var baseOffset: CGSize = .zero
+    @State private var anchor: CGPoint = .zero
+    @State private var pinching = false
+    @State private var drag: CGSize = .zero
+
+    private let ratio: CGFloat = 16 / 9
+    private var cardWidth: CGFloat { max(1, area.width - 20) }
+
+    /// 画面本身的大小（隐藏时保持列表大小，不缩成 0）
+    private var video: CGSize {
+        guard mode == .focus else { return CGSize(width: cardWidth, height: cardWidth / ratio) }
+        return area.width / area.height > ratio ? CGSize(width: area.height * ratio, height: area.height)
+                                                : CGSize(width: area.width, height: area.width / ratio)
+    }
+
+    /// 格子占的位置
+    private var tile: CGSize {
+        switch mode {
+        case .list: return video
+        case .focus: return area
+        case .hidden: return CGSize(width: cardWidth, height: 0)
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: mode == .list ? 18 : 0, style: .continuous)
+        ZStack {
+            Color.white.opacity(mode == .list ? 0.07 : 0)
+            CameraVideo(camera: camera)
+                .frame(width: video.width, height: video.height)
+                .scaleEffect(scale)
+                .offset(offset)
+            if camera.state == .connecting && !camera.hasPicture { ProgressView() }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { p in
+                    guard mode == .focus else { return }
+                    withAnimation(.snappy) { doubleTap(p) }
+                }
+                .onTapGesture { if mode == .list { open() } else { tap() } }
+                .gesture(zoom, including: mode == .focus ? .all : .subviews)
             if camera.state == .failed {
                 Button { camera.retry() } label: {
                     Label("重新连接", systemImage: "arrow.clockwise")
@@ -184,9 +279,76 @@ struct CameraCard: View {
                 .buttonStyle(.plain)
             }
         }
+        .frame(width: tile.width, height: tile.height)
+        .overlay(alignment: .bottomLeading) { if mode == .list { NameTag(camera: camera).padding(10) } }
+        .clipShape(shape)
+        .opacity(mode == .hidden ? 0 : 1)
+        .allowsHitTesting(mode != .hidden)
+        .accessibilityHidden(mode == .hidden)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(camera.name)
-        .accessibilityAction { open() }
+        .accessibilityAction { if mode == .list { open() } }
+        .onChange(of: mode) { _, _ in reset() }
+        .onChange(of: area) { _, _ in reset() }
+    }
+
+    private var zoom: some Gesture {
+        MagnifyGesture()
+            .onChanged { g in
+                if !pinching {
+                    pinching = true
+                    anchor = CGPoint(x: (g.startAnchor.x - 0.5) * area.width, y: (g.startAnchor.y - 0.5) * area.height)
+                }
+                update(baseScale * g.magnification)
+            }
+            .onEnded { _ in
+                pinching = false
+                baseScale = scale
+                baseOffset = CGSize(width: offset.width - drag.width, height: offset.height - drag.height)
+            }
+            .simultaneously(with: DragGesture(minimumDistance: 8)
+                .onChanged { g in
+                    guard scale > 1 || pinching else { return }
+                    drag = g.translation
+                    update(scale)
+                }
+                .onEnded { g in
+                    // 没放大时，从屏幕左边往右划就是返回
+                    if scale == 1, !pinching, g.startLocation.x < 40, g.translation.width > 80 { back(); return }
+                    let k = scale / baseScale
+                    baseOffset = CGSize(width: anchor.x - (anchor.x - offset.width) / k,
+                                        height: anchor.y - (anchor.y - offset.height) / k)
+                    drag = .zero
+                })
+    }
+
+    /// 以手指捏的位置为中心缩放，再加上拖动的距离
+    private func update(_ s: CGFloat) {
+        scale = min(max(s, 1), 8)
+        let k = scale / baseScale
+        place(CGSize(width: anchor.x - (anchor.x - baseOffset.width) * k + drag.width,
+                     height: anchor.y - (anchor.y - baseOffset.height) * k + drag.height))
+    }
+
+    /// 不让画面跑出屏幕
+    private func place(_ o: CGSize) {
+        let mx = max(0, (video.width * scale - area.width) / 2)
+        let my = max(0, (video.height * scale - area.height) / 2)
+        offset = CGSize(width: min(max(o.width, -mx), mx), height: min(max(o.height, -my), my))
+    }
+
+    private func doubleTap(_ p: CGPoint) {
+        if scale > 1 { reset(); return }
+        anchor = CGPoint(x: p.x - area.width / 2, y: p.y - area.height / 2)
+        update(3)
+        baseScale = scale
+        baseOffset = offset
+    }
+
+    private func reset() {
+        scale = 1; baseScale = 1
+        offset = .zero; baseOffset = .zero; drag = .zero
+        anchor = .zero; pinching = false
     }
 }
 
@@ -207,97 +369,6 @@ struct NameTag: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color.black.opacity(0.55), in: Capsule())
-    }
-}
-
-/// 横屏全屏：双指放大、拖动，双击放大 / 还原，单击隐藏按钮
-struct FullscreenView: View {
-    @ObservedObject var camera: CameraItem
-    let close: () -> Void
-
-    @State private var scale: CGFloat = 1
-    @State private var baseScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var baseOffset: CGSize = .zero
-    @State private var showControls = true
-
-    var body: some View {
-        GeometryReader { geo in
-            let fit = fitted(geo.size)
-            ZStack {
-                Color.black
-                CameraVideo(camera: camera, claim: true)
-                    .frame(width: fit.width, height: fit.height)
-                    .scaleEffect(scale)
-                    .offset(offset)
-                if camera.state == .connecting && !camera.hasPicture { ProgressView().controlSize(.large) }
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        withAnimation(.snappy) { set(scale > 1 ? 1 : 2.5, .zero, geo.size, fit) }
-                        commit()
-                    }
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } }
-                    .gesture(
-                        MagnifyGesture()
-                            .onChanged { set(baseScale * $0.magnification, baseOffset, geo.size, fit) }
-                            .onEnded { _ in commit() }
-                            .simultaneously(with: DragGesture()
-                                .onChanged {
-                                    guard scale > 1 else { return }
-                                    set(scale, CGSize(width: baseOffset.width + $0.translation.width,
-                                                      height: baseOffset.height + $0.translation.height), geo.size, fit)
-                                }
-                                .onEnded { _ in commit() })
-                    )
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-        .ignoresSafeArea()
-        .overlay(alignment: .top) { if showControls { controls } }
-        .overlay {
-            if camera.state == .failed {
-                VStack(spacing: 12) {
-                    Text("连不上 \(camera.name)").font(.headline)
-                    Button("重新连接") { camera.retry() }
-                        .buttonStyle(.borderedProminent).foregroundStyle(.black)
-                }
-            }
-        }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 12) {
-            RoundButton(symbol: "xmark", label: "关闭", action: close)
-            NameTag(camera: camera)
-            Spacer()
-            if camera.canHear && camera.state == .live {
-                RoundButton(symbol: camera.sound ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                            label: camera.sound ? "关闭声音" : "打开声音") { camera.setSound(!camera.sound) }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 14)
-    }
-
-    private func fitted(_ s: CGSize) -> CGSize {
-        let r: CGFloat = 16 / 9
-        guard s.height > 0 else { return s }
-        return s.width / s.height > r ? CGSize(width: s.height * r, height: s.height)
-                                      : CGSize(width: s.width, height: s.width / r)
-    }
-
-    /// 放大 1 到 6 倍，拖动时不让画面跑出屏幕
-    private func set(_ s: CGFloat, _ o: CGSize, _ screen: CGSize, _ fit: CGSize) {
-        scale = min(max(s, 1), 6)
-        let mx = max(0, (fit.width * scale - screen.width) / 2)
-        let my = max(0, (fit.height * scale - screen.height) / 2)
-        offset = CGSize(width: min(max(o.width, -mx), mx), height: min(max(o.height, -my), my))
-    }
-
-    private func commit() {
-        baseScale = scale
-        baseOffset = offset
     }
 }
 
