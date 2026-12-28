@@ -1,0 +1,51 @@
+name: Build KanJia
+on:
+  push:
+    branches: [kanjia]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          brew install xcodegen && xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project KanJia.xcodeproj -target KanJia -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || true
+          if [ ! -f build/Release-iphoneos/KanJia.app/KanJia ] || [ ! -d build/Release-iphoneos/KanJia.app/PlugIns/KanJiaWidget.appex ]; then
+            grep -E "error:" build.log | sort -u | head -n 30 | while read -r l; do echo "::error::$l"; done
+            tail -n 40 build.log; exit 1
+          fi
+          grep -E "warning:" build.log | sort -u | head -n 20 || true
+      - name: Package IPA
+        run: |
+          mkdir -p Payload dist && cp -R build/Release-iphoneos/KanJia.app Payload/
+          codesign --force --sign - Payload/KanJia.app/PlugIns/KanJiaWidget.appex
+          codesign --force --sign - --entitlements App/KanJia.entitlements Payload/KanJia.app
+          rm -f dist/KanJia.ipa && zip -qry dist/KanJia.ipa Payload
+      - name: Layout screenshots (simulator, no real cameras)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          xcodebuild -project KanJia.xcodeproj -target KanJia -configuration Debug -sdk iphonesimulator \
+            CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 || { tail -20 build-sim.log; exit 1; }
+          D=$(xcrun simctl list devices available | grep -E "iPhone (Air|17|16)" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl bootstatus "$D" -b
+          xcrun simctl install "$D" build/Debug-iphonesimulator/KanJia.app
+          mkdir -p dist/shots
+          xcrun simctl launch "$D" com.hmb269.kanjia; sleep 8
+          xcrun simctl io "$D" screenshot dist/shots/list.png
+          xcrun simctl launch --terminate-running-process "$D" com.hmb269.kanjia -open 玉林厨房; sleep 8
+          xcrun simctl io "$D" screenshot dist/shots/full.png
+      - name: Commit result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add -f dist && git commit -m "看家 IPA（Actions 编译）[skip ci]" && git push origin HEAD:kanjia
