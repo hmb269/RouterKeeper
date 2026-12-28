@@ -6,7 +6,7 @@ on:
     branches: [camera-test]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -41,7 +41,11 @@ jobs:
           codesign --force --sign - --entitlements App/CameraTest.entitlements Payload/CameraTest.app
           codesign -d --entitlements - Payload/CameraTest.app
           zip -qry CameraTest.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CameraTest
-          path: CameraTest/CameraTest.ipa
+      - name: Put IPA into this branch
+        run: |
+          mkdir -p dist && cp CameraTest.ipa dist/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/CameraTest.ipa
+          git commit -m "摄像头测试 IPA（Actions 编译）[skip ci]"
+          git push origin HEAD:camera-test
