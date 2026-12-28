@@ -1,0 +1,47 @@
+name: Build Camera Test
+
+# 独立的小测试 App：验证重签后能不能读苹果家庭的摄像头
+on:
+  push:
+    branches: [camera-test]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: CameraTest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project CameraTest.xcodeproj -target CameraTest -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || true
+          if [ ! -f build/Release-iphoneos/CameraTest.app/CameraTest ]; then
+            grep -E "error:" build.log | sort -u | head -n 30 | while read -r line; do echo "::error::$line"; done
+            tail -n 40 build.log
+            exit 1
+          fi
+          grep -E "warning:" build.log | sort -u | head -n 20 || true
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/CameraTest.app Payload/
+          codesign --force --sign - --entitlements App/CameraTest.entitlements Payload/CameraTest.app
+          codesign -d --entitlements - Payload/CameraTest.app
+          zip -qry CameraTest.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CameraTest
+          path: CameraTest/CameraTest.ipa
