@@ -108,6 +108,16 @@ struct AirSettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    AirLedView()
+                } label: {
+                    Label("大金指示灯", systemImage: "lightbulb.led")
+                }
+            } footer: {
+                Text("超标报警灯开关、夜间自动关灯，可以接入苹果家庭。")
+            }
+
+            Section {
                 Button {
                     if let c = familyCode {
                         UIPasteboard.general.string = c

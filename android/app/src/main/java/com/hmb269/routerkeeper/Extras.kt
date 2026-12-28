@@ -215,8 +215,20 @@ fun AirScreen() {
     var hours by remember { mutableStateOf(24) }
     var hist by remember { mutableStateOf<JSONArray?>(null) }
     var timeEdit by remember { mutableStateOf<String?>(null) }
+    var led by remember { mutableStateOf<JSONObject?>(null) }
+    var ledErr by remember { mutableStateOf<String?>(null) }
+    var hourEdit by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() { try { st = Router.get("air.status", jsonOf("virtual" to true), timeoutMs = 20_000); err = null } catch (e: Exception) { err = e.message } }
+    fun ledCall(d: JSONObject, ok: String? = null) {
+        scope.launch {
+            try {
+                led = Router.get("air.led", d, timeoutMs = 25_000); ledErr = null
+                if (ok != null && led?.bool("fw", true) == true && led?.bool("online", true) == true) Toasts.show(ok)
+            } catch (e: Exception) { ledErr = e.message; if (led != null) Toasts.show(e.message ?: "失败") }
+        }
+    }
+    LaunchedEffect(Unit) { ledCall(JSONObject()) }
     LaunchedEffect(Unit) { while (true) { load(); delay(15_000) } }
     LaunchedEffect(hours) {
         val now = System.currentTimeMillis() / 1000
@@ -256,6 +268,32 @@ fun AirScreen() {
                         Toasts.show("已复制，发给家人在「阿波精简版 → 设置 → 空气」里粘贴")
                     }
                 }) { Text("复制", color = RK.accent) }
+            }
+            val l = led
+            Section("大金指示灯", footer = "报警灯：CO₂/PM2.5/TVOC 超过大金网页里的报警线时闪。夜间关灯：这段时间所有灯都不亮。接入苹果家庭后，家庭 App 里多一个开关（ESP32「阿波在家」提供），两边会同步。") {
+                when {
+                    l == null -> Text(ledErr ?: "正在读取…", color = if (ledErr != null) RK.down else RK.dim, modifier = Modifier.padding(vertical = 12.dp))
+                    !l.bool("fw", true) -> Text("大金还是旧固件，没有这些开关。先在大金网页最下面「OTA Update」上传 daikin-abo-night-led.ota.bin。", color = RK.down, modifier = Modifier.padding(vertical = 12.dp))
+                    !l.bool("online", true) -> Text("连不上大金，看看它有没有通电", color = RK.down, modifier = Modifier.padding(vertical = 12.dp))
+                    else -> {
+                        SwitchRow("超标报警灯", l.bool("alarm", true)) { ledCall(jsonOf("alarm" to it), if (it) "超标会闪灯" else "超标不闪灯了") }
+                        SwitchRow("夜间自动关灯", l.bool("night", true)) { ledCall(jsonOf("night" to it), if (it) "夜间关灯已打开" else "夜间关灯已关闭") }
+                        if (l.bool("night", true)) {
+                            LabelRow("从", onClick = { hourEdit = "start" }) { Text("%02d:00".format(l.int("start", 22)), color = RK.accent) }
+                            LabelRow("到", onClick = { hourEdit = "end" }) { Text("%02d:00".format(l.int("end", 7)), color = RK.accent) }
+                        }
+                        RowDivider()
+                        listOf("alarm" to "超标报警灯", "night" to "夜间自动关灯").forEach { (k, t) ->
+                            val vid = l.int(k + "_vid")
+                            if (vid > 0) LabelRow("「$t」已接入苹果家庭", sub = l.str(k + "_vname"), onClick = {
+                                ledCall(JSONObject().put("homekit", jsonOf("key" to k, "on" to false)), "已从苹果家庭删掉")
+                            }) { Text("删掉", color = RK.down) }
+                            else LabelRow("把「$t」接入苹果家庭", onClick = {
+                                ledCall(JSONObject().put("homekit", jsonOf("key" to k, "on" to true)), "已接入，打开家庭 App 看看")
+                            }) { Text("接入", color = RK.accent) }
+                        }
+                    }
+                }
             }
             Section("历史") {
                 Segmented(AIR_KEYS.map { it.first to it.second }, metric) { metric = it }
@@ -309,6 +347,13 @@ fun AirScreen() {
     if (hostEdit) TextEditDialog("空气传感器地址", st?.str("host") ?: "", "大金空气传感器（ESPHome）的 IP；留空 = 不用", onDismiss = { hostEdit = false }) { save(jsonOf("host" to it.trim())) }
     timeEdit?.let { k ->
         TimePickDialog(st?.obj("push")?.str(k) ?: "07:30", onDismiss = { timeEdit = null }) { t -> timeEdit = null; save(JSONObject().put("push", jsonOf(k to t))) }
+    }
+    hourEdit?.let { k ->
+        TimePickDialog("%02d:00".format(led?.int(k, if (k == "start") 22 else 7) ?: 22), onDismiss = { hourEdit = null }) { t ->
+            hourEdit = null
+            val h = t.substringBefore(":").toIntOrNull() ?: 0
+            ledCall(jsonOf(k to h), "已改成 $h 点（只按整点）")
+        }
     }
     ruleEdit?.let { r0 -> AirRuleDialog(r0, st?.objs("virtual") ?: emptyList(), onDismiss = { ruleEdit = null }, onSaved = { st = it }) }
 }

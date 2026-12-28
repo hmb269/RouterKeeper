@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.6"
+VERSION = "13.7"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -2317,6 +2317,10 @@ def _dispatch_event(ev):
         _board_virtual_event(ev)
     except Exception as e:
         log(f"[看板] 虚拟设备触发倒计时出错: {e}")
+    try:
+        _air_led_virtual_event(ev)
+    except Exception as e:
+        log(f"[大金灯] 处理虚拟开关出错: {e}")
     _ev_stat["last"] = f"{now:%m-%d %H:%M:%S} {ev.get('desc', ev['type'])}"
     for r in _rules():
         if r.get("trigger") != "event" or not r.get("enabled", True):
@@ -4580,6 +4584,173 @@ AIR_POLL = 30           # 订阅连不上时,退回按网址轮询的间隔(别�
 _air_live = {"vals": {}, "seen": 0, "host": "", "up": None, "err": "", "since": 0, "reboots": 0}
 
 
+# ---------- 大金指示灯:报警灯开关 / 夜间自动关灯(需要阿波改过的大金固件 r3-abo1)----------
+# 大金上的开关:DAIKIN Alarm LED(超标报警灯)、DAIKIN Night LED Off(夜间关灯)、Night Start/End Hour(几点到几点)
+# 可以各绑一个 ESP32 虚拟开关进苹果家庭:家庭里拨 → 路由器改大金;App / 大金网页改了 → 路由器把虚拟开关拨过去
+AIR_LED_ENT = {"alarm": ("switch", "DAIKIN Alarm LED"), "night": ("switch", "DAIKIN Night LED Off"),
+               "start": ("number", "DAIKIN Night Start Hour"), "end": ("number", "DAIKIN Night End Hour")}
+AIR_LED_VNAME = {"alarm": "大金报警灯", "night": "大金夜间关灯"}
+_air_led = {}            # 大金上现在的值(实时订阅推过来的 + 自己改的)
+
+
+class _NoFw(Exception):
+    pass
+
+
+def _daikin_ent(host, kind, name, action=None, value=None):
+    """读 / 改大金的一个开关或数值。新版 ESPHome 用名字当地址,老版用 object_id,两种都试"""
+    oid = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    for ident in (quote(name), oid):
+        path = f"/{kind}/{ident}" + (f"/{action}" if action else "") + (f"?value={value}" if value is not None else "")
+        req = urllib.request.Request(f"http://{host}{path}", data=b"" if action else None,
+                                     method="POST" if action else "GET")
+        try:
+            with _no_proxy.open(req, timeout=6) as r:
+                body = r.read()
+            if action:
+                return {}
+            return json.loads(body.decode("utf-8", "replace") or "{}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            raise
+    raise _NoFw(name)
+
+
+def _air_led_sse(j):
+    """实时订阅里收到大金开关 / 数值的变化"""
+    sid = str(j.get("id") or "")
+    for k, (kind, name) in AIR_LED_ENT.items():
+        if sid in (f"{kind}/{name}", f"{kind}-" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")) \
+                or str(j.get("name") or "") == name:
+            v = j.get("value")
+            if kind == "switch":
+                on = v if isinstance(v, bool) else str(j.get("state") or "").upper() == "ON"
+                old = _air_led.get(k)
+                _air_led[k] = on
+                if old != on:
+                    threading.Thread(target=_air_led_vsync, args=(k, on), daemon=True).start()
+            elif isinstance(v, (int, float)):
+                _air_led[k] = int(v)
+            return
+
+
+def _air_led_vsync(k, on):
+    """大金这边变了 → 绑定的虚拟开关也拨过去(家庭 App 里显示一致)"""
+    vid = int((_air_cfg().get("led") or {}).get(k + "_vid") or 0)
+    if not vid:
+        return
+    try:
+        cur = next((v for v in (_board_virtual(force=True) or []) if int(v.get("id") or 0) == vid), None)
+        if cur is not None and bool(cur.get("on")) != on:
+            presence_virtual_set({"id": vid, "on": on})
+            _board_cache["virt_at"] = 0
+    except Exception as e:
+        log(f"[大金灯] 同步虚拟开关失败: {e}")
+
+
+def _air_led_virtual_event(ev):
+    """苹果家庭里拨了绑定的虚拟开关 → 改大金"""
+    if ev.get("type") not in ("virtual_on", "virtual_off"):
+        return
+    vid = int(ev.get("target") or 0)
+    led = _air_cfg().get("led") or {}
+    for k in ("alarm", "night"):
+        if vid and vid == int(led.get(k + "_vid") or 0):
+            on = ev["type"] == "virtual_on"
+            if _air_led.get(k) == on:
+                return
+            host = (_board_cfg().get("air_host") or "").strip()
+
+            def go():
+                try:
+                    _daikin_ent(host, "switch", AIR_LED_ENT[k][1], "turn_on" if on else "turn_off")
+                    _air_led[k] = on
+                    log(f"[大金灯] 苹果家庭:{AIR_LED_VNAME[k]} → {'开' if on else '关'}")
+                except Exception as e:
+                    log(f"[大金灯] 家庭里拨了{AIR_LED_VNAME[k]},改大金失败: {e}")
+            threading.Thread(target=go, daemon=True).start()
+            return
+
+
+def air_led(data):
+    """读 / 改大金指示灯。data 里给 alarm / night(true/false)、start / end(0~23 点)就改;
+    homekit: {"key": "alarm"|"night", "on": true/false} 接入 / 退出苹果家庭"""
+    host = (_board_cfg().get("air_host") or "").strip()
+    if not host:
+        raise ApiError("还没设置大金的地址")
+    try:
+        for k in ("alarm", "night"):
+            if data.get(k) is not None:
+                on = bool(data[k])
+                _daikin_ent(host, "switch", AIR_LED_ENT[k][1], "turn_on" if on else "turn_off")
+                _air_led[k] = on
+                _air_led_vsync(k, on)
+        for k in ("start", "end"):
+            if data.get(k) is not None:
+                v = max(0, min(23, int(data[k])))
+                _daikin_ent(host, "number", AIR_LED_ENT[k][1], "set", v)
+                _air_led[k] = v
+        cur = {}
+        for k, (kind, name) in AIR_LED_ENT.items():
+            j = _daikin_ent(host, kind, name)
+            v = j.get("value")
+            if kind == "switch":
+                cur[k] = v if isinstance(v, bool) else str(j.get("state") or "").upper() == "ON"
+            else:
+                try:
+                    cur[k] = int(float(v))
+                except Exception:
+                    cur[k] = None
+        _air_led.update({k: v for k, v in cur.items() if v is not None})
+    except _NoFw:
+        return {"fw": False, "online": True}
+    except (urllib.error.URLError, OSError, socket.timeout) as e:
+        return {"fw": True, "online": False, "err": str(e)[:60]}
+
+    hk = data.get("homekit")
+    if isinstance(hk, dict) and hk.get("key") in ("alarm", "night"):
+        k = hk["key"]
+        with _air_lock:
+            c = _air_cfg()
+            led = dict(c.get("led") or {})
+        vid = int(led.get(k + "_vid") or 0)
+        if hk.get("on") and not vid:
+            name = AIR_LED_VNAME[k]
+            before = {int(v.get("id") or 0) for v in (_board_virtual(force=True) or [])}
+            presence_virtual({"id": 0, "name": name, "type": "switch", "auto_off": 0, "persist": True})
+            time.sleep(0.5)
+            after = _board_virtual(force=True) or []
+            new = [v for v in after if int(v.get("id") or 0) not in before]
+            hit = next((v for v in new if (v.get("name") or "") == name), new[0] if new else None)
+            if not hit:
+                raise ApiError("虚拟开关建好了但没找到它的编号,刷新一下")
+            led[k + "_vid"] = int(hit["id"])
+            presence_virtual_set({"id": led[k + "_vid"], "on": bool(cur.get(k))})
+        elif not hk.get("on") and vid:
+            try:
+                presence_virtual_del({"id": vid})
+            except Exception as e:
+                log(f"[大金灯] 删虚拟开关失败: {e}")
+            led.pop(k + "_vid", None)
+        with _air_lock:
+            c = _air_cfg()
+            c["led"] = led
+            _write_json(AIR_FILE, c)
+        _board_cache["virt_at"] = 0
+
+    led = _air_cfg().get("led") or {}
+    virt = {int(v.get("id") or 0): v for v in (_board_virtual() or [])}
+    out = {"fw": True, "online": True}
+    out.update(cur)
+    for k in ("alarm", "night"):
+        vid = int(led.get(k + "_vid") or 0)
+        v = virt.get(vid)
+        out[k + "_vid"] = vid
+        out[k + "_vname"] = (v.get("name") or "") if v else ""
+    return out
+
+
 def _air_sse_once(host):
     by_id = {}
     for k, name in AIR_SENSORS:
@@ -4609,6 +4780,8 @@ def _air_sse_once(host):
                         v = j.get("value")
                         if k and isinstance(v, (int, float)) and v == v:
                             _air_live["vals"][k] = round(float(v), 1)
+                        elif not k:
+                            _air_led_sse(j)
                     elif isinstance(j.get("uptime"), (int, float)):
                         up, old = int(j["uptime"]), _air_live["up"]
                         if old is not None and up + 30 < old:
@@ -11810,6 +11983,7 @@ ACTIONS = {
     "board.save": board_save,
     "board.timer": board_timer,
     "air.status": air_status,
+    "air.led": air_led,
     "air.hist": air_hist,
     "air.report": air_report,
     "air.save": air_save,
