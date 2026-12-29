@@ -8,7 +8,7 @@ struct KanJiaApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store)
+            RootView(store: store, air: store.air)
                 .preferredColorScheme(.dark)
                 .tint(Look.accent)
                 .onAppear { store.begin() }

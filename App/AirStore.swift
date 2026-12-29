@@ -14,6 +14,8 @@ final class AirStore: NSObject, ObservableObject, HMAccessoryDelegate {
     }
 
     @Published private(set) var readings: [Reading] = []
+    /// 家里有空气传感器就先把那一行留出来，读数到了画面不会往下跳
+    @Published private(set) var present = UserDefaults.standard.bool(forKey: "hasAir")
     @Published private(set) var detail = "苹果家庭里没有空气传感器"
 
     private var accessory: HMAccessory?
@@ -24,9 +26,15 @@ final class AirStore: NSObject, ObservableObject, HMAccessoryDelegate {
     private var timer: Timer?
     private var active = true
 
+    var summary: String { readings.map { $0.kind.name + " " + $0.text }.joined(separator: " · ") }
+
     func attach(_ homes: [HMHome]) {
         let found = homes.flatMap(\.accessories).first { a in
             a.services.contains { $0.serviceType == HMServiceTypeCarbonDioxideSensor }
+        }
+        if present != (found != nil) {
+            present = found != nil
+            UserDefaults.standard.set(present, forKey: "hasAir")
         }
         guard found !== accessory || chars.isEmpty else { return }
         accessory?.delegate = nil
@@ -107,39 +115,58 @@ final class AirStore: NSObject, ObservableObject, HMAccessoryDelegate {
 
     static func make(_ k: Kind, _ v: Double) -> Reading {
         switch k {
-        case .co2: return Reading(kind: k, text: "CO₂ \(Int(v.rounded()))", high: v >= 1000)
-        case .pm25: return Reading(kind: k, text: "PM2.5 \(Int(v.rounded()))", high: v > 75)
+        case .co2: return Reading(kind: k, text: "\(Int(v.rounded()))", high: v >= 1000)
+        case .pm25: return Reading(kind: k, text: "\(Int(v.rounded()))", high: v > 75)
         case .temp: return Reading(kind: k, text: String(format: "%.1f°", v), high: false)
         case .hum: return Reading(kind: k, text: "\(Int(v.rounded()))%", high: false)
         }
     }
 
     #if targetEnvironment(simulator)
-    func demo() { readings = [Self.make(.co2, 1240), Self.make(.pm25, 12), Self.make(.temp, 23.5), Self.make(.hum, 58)] }
+    func demo() { present = true; readings = [Self.make(.co2, 1240), Self.make(.pm25, 12), Self.make(.temp, 23.5), Self.make(.hum, 58)] }
     #endif
 }
 
-/// 标题旁边的一小块：两行两列，超标的变橙色
-struct AirBadge: View {
+/// 顶部一行细字：符号 + 数字，超标的变橙色
+struct AirRow: View {
     @ObservedObject var air: AirStore
 
     var body: some View {
-        if !air.readings.isEmpty {
-            HStack(spacing: 12) {
-                column([.co2, .pm25])
-                column([.temp, .hum])
+        HStack(spacing: 0) {
+            ForEach(AirStore.Kind.allCases, id: \.self) { k in
+                if k != .co2 { Spacer(minLength: 6) }
+                item(k, air.readings.first { $0.kind == k })
             }
-            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-            .accessibilityElement(children: .combine)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
-    private func column(_ kinds: [AirStore.Kind]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(air.readings.filter { kinds.contains($0.kind) }) { r in
-                Text(r.text).foregroundStyle(r.high ? Look.warn : Color.white.opacity(0.8))
+    private func item(_ k: AirStore.Kind, _ r: AirStore.Reading?) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: k.symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(k.color)
+            if let l = k.label {
+                Text(l).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
             }
+            Text(r?.text ?? "--")
+                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                .foregroundStyle(r == nil ? Color.white.opacity(0.4) : r!.high ? Look.warn : .white)
         }
-        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(k.name)
+        .accessibilityValue(r?.text ?? "没有读数")
+    }
+}
+
+extension AirStore.Kind {
+    var name: String { ["二氧化碳", "PM2.5", "温度", "湿度"][rawValue] }
+    var label: String? { self == .co2 ? "CO₂" : self == .pm25 ? "PM2.5" : nil }
+    var symbol: String { ["carbon.dioxide.cloud.fill", "aqi.medium", "thermometer.medium", "humidity.fill"][rawValue] }
+    var color: Color {
+        [Color(red: 0.36, green: 0.82, blue: 0.66), Color(red: 0.72, green: 0.68, blue: 0.96),
+         Color(red: 0.96, green: 0.60, blue: 0.72), Color(red: 0.50, green: 0.74, blue: 0.96)][rawValue]
     }
 }

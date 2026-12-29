@@ -78,12 +78,14 @@ struct CameraVideo: UIViewRepresentable {
 
 struct RootView: View {
     @ObservedObject var store: CameraStore
+    @ObservedObject var air: AirStore
     @ObservedObject private var request = OpenRequest.shared
     @State private var showSettings = false
     @State private var landscape = false
     @State private var showControls = true
 
-    private let headerHeight: CGFloat = 56
+    /// 列表顶上只有一行空气数据（没有传感器就不占地方）；单看时是返回等按钮
+    private var headerHeight: CGFloat { store.focused != nil ? 56 : air.present ? 32 : 4 }
 
     var body: some View {
         GeometryReader { geo in
@@ -101,6 +103,7 @@ struct RootView: View {
                                        tap: { if landscape { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } } })
                         }
                         if store.cameras.isEmpty { emptyState }
+                        if store.focused == nil { settingsButton }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -110,7 +113,7 @@ struct RootView: View {
 
                 header
                     .frame(height: headerHeight)
-                    .padding(.horizontal, landscape ? 64 : 12)
+                    .padding(.horizontal, landscape ? 64 : store.focused != nil ? 12 : 18)
                     .padding(.top, landscape ? 8 : 0)
                     .opacity(landscape && !showControls ? 0 : 1)
                     .allowsHitTesting(!landscape || showControls)
@@ -138,13 +141,19 @@ struct RootView: View {
         if let c = store.focused {
             FocusHeader(camera: c, landscape: landscape, back: back) { setLandscape(!landscape) }
         } else {
-            HStack {
-                Text("看家").font(.system(size: 28, weight: .bold)).padding(.leading, 4)
-                AirBadge(air: store.air).padding(.leading, 10)
-                Spacer()
-                RoundButton(symbol: "slider.horizontal.3", label: "设置") { showSettings = true }
-            }
+            if air.present { AirRow(air: air) }
         }
+    }
+
+    private var settingsButton: some View {
+        Button { showSettings = true } label: {
+            Label("设置", systemImage: "slider.horizontal.3")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// 横屏时先回竖屏，竖屏时回列表

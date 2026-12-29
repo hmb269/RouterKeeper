@@ -176,7 +176,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
           "签名：\(Self.profileInfo)", "家庭权限：\(authorization)",
           "家庭 \(homeCount) 个，摄像头 \(cameras.count) 个"]
          + cameras.map { "\($0.name)：\($0.detail)" }
-         + ["空气：\(air.detail) " + air.readings.map(\.text).joined(separator: " · ")]).joined(separator: "\n")
+         + ["空气：\(air.detail) " + air.summary]).joined(separator: "\n")
     }
 }
 
