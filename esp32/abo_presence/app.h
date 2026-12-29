@@ -5,7 +5,7 @@
 #include <vector>
 #include <time.h>
 
-#define FW_VERSION      "1.7.3"
+#define FW_VERSION      "1.8.0"
 #define MAX_PEOPLE      8
 #define MAX_DEVICES     20
 #define MAX_ZONES       8
@@ -237,6 +237,12 @@ void hkAddVirtual(uint8_t id);
 void hkRemoveVirtual(uint8_t id);
 void hkAddMi(uint8_t id);
 void hkRemoveMi(uint8_t id);
+// 大金空气：路由器把读数发过来，在家庭 App 里是温度 / 湿度 / 二氧化碳 / 空气质量四个传感器
+#define AIR_STALE_MS    (10UL * 60UL * 1000UL)   // 超过 10 分钟没收到新读数，标成「不在工作」
+struct AirData { bool on = false; float co2 = NAN, pm25 = NAN, temp = NAN, hum = NAN; uint32_t ms = 0; };
+extern AirData airData;
+bool airFresh();
+void hkAirSet(bool on);            // 接入 / 退出苹果家庭（会记住，重启后还在）
 
 // virtual.cpp
 void virtInit();

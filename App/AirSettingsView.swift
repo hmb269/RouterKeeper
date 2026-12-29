@@ -117,6 +117,8 @@ struct AirSettingsView: View {
                 Text("超标报警灯开关、夜间自动关灯，可以接入苹果家庭。")
             }
 
+            AirHomeKitSection()
+
             Section {
                 Button {
                     if let c = familyCode {

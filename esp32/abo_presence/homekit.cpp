@@ -217,6 +217,100 @@ void hkRemoveMi(uint8_t id) {
   if (homeSpan.deleteAccessory(miAid(id))) homeSpan.updateDatabase();
 }
 
+// ---------- 大金空气 ----------
+AirData airData;
+static const uint32_t AIR_AID = 7;
+
+bool airFresh() { return airData.ms && millis() - airData.ms < AIR_STALE_MS; }
+
+// 变化够大才通知手机，免得一直推
+static void airPut(SpanCharacteristic* c, float v, float lo, float hi, float step) {
+  if (isnan(v)) return;
+  v = constrain(v, lo, hi);
+  if (fabsf(c->getVal<float>() - v) >= step) c->setVal(v);
+}
+static void airActive(SpanCharacteristic* c, float v) {
+  bool want = airFresh() && !isnan(v);
+  if ((bool)c->getVal() != want) c->setVal(want);
+}
+static float airInit(float v, float lo, float hi) { return isnan(v) ? lo : constrain(v, lo, hi); }
+
+struct AirTemp : Service::TemperatureSensor {
+  SpanCharacteristic *v, *act;
+  AirTemp() : Service::TemperatureSensor() {
+    new Characteristic::Name("大金温度");
+    v = (new Characteristic::CurrentTemperature(airInit(airData.temp, 0, 60)))->setRange(-20, 60, 0.1);
+    act = new Characteristic::StatusActive(airFresh());
+  }
+  void loop() override { airPut(v, airData.temp, -20, 60, 0.1f); airActive(act, airData.temp); }
+};
+
+struct AirHum : Service::HumiditySensor {
+  SpanCharacteristic *v, *act;
+  AirHum() : Service::HumiditySensor() {
+    new Characteristic::Name("大金湿度");
+    v = new Characteristic::CurrentRelativeHumidity(airInit(airData.hum, 0, 100));
+    act = new Characteristic::StatusActive(airFresh());
+  }
+  void loop() override { airPut(v, airData.hum, 0, 100, 1); airActive(act, airData.hum); }
+};
+
+struct AirCO2 : Service::CarbonDioxideSensor {
+  SpanCharacteristic *v, *det, *act;
+  AirCO2() : Service::CarbonDioxideSensor() {
+    new Characteristic::Name("大金二氧化碳");
+    det = new Characteristic::CarbonDioxideDetected(0);
+    v = new Characteristic::CarbonDioxideLevel(airInit(airData.co2, 0, 100000));
+    act = new Characteristic::StatusActive(airFresh());
+  }
+  void loop() override {
+    airPut(v, airData.co2, 0, 100000, 10);
+    airActive(act, airData.co2);
+    if (isnan(airData.co2)) return;
+    // 2000 以上算「检测到二氧化碳」，降到 1800 以下才恢复
+    int d = det->getVal(), want = airData.co2 >= 2000 ? 1 : (airData.co2 < 1800 ? 0 : d);
+    if (d != want) det->setVal(want);
+  }
+};
+
+struct AirPM : Service::AirQualitySensor {
+  SpanCharacteristic *q, *v, *act;
+  // 按国标 24 小时 PM2.5 分级：35 / 75 / 115 / 150
+  static int level(float p) { return isnan(p) ? 0 : p <= 35 ? 1 : p <= 75 ? 2 : p <= 115 ? 3 : p <= 150 ? 4 : 5; }
+  AirPM() : Service::AirQualitySensor() {
+    new Characteristic::Name("大金空气质量");
+    q = new Characteristic::AirQuality(level(airData.pm25));
+    v = new Characteristic::PM25Density(airInit(airData.pm25, 0, 1000));
+    act = new Characteristic::StatusActive(airFresh());
+  }
+  void loop() override {
+    airPut(v, airData.pm25, 0, 1000, 1);
+    airActive(act, airData.pm25);
+    int want = level(airData.pm25);
+    if (q->getVal() != want) q->setVal(want);
+  }
+};
+
+static void buildAir() {
+  accessory(AIR_AID, "大金空气");
+  new AirTemp();
+  new AirHum();
+  new AirCO2();
+  new AirPM();
+}
+
+void hkAirSet(bool on) {
+  if (airData.on == on) return;
+  airData.on = on;
+  Preferences pr;
+  pr.begin("abo", false);
+  pr.putBool("air", on);
+  pr.end();
+  if (on) buildAir();
+  else homeSpan.deleteAccessory(AIR_AID);
+  homeSpan.updateDatabase();
+}
+
 static uint32_t zoneAid(uint8_t id)   { return 3000 + id; }
 static uint32_t sensorAid(uint8_t id) { return 4000 + id; }
 
@@ -282,6 +376,12 @@ void hkBuild() {
   for (auto& v : cfg.sensors) buildSensor(v);
   for (auto& v : cfg.vdevs) buildVirtual(v);
   for (auto& m : cfg.mis) buildMi(m);
+
+  Preferences pr;
+  pr.begin("abo", false);
+  airData.on = pr.getBool("air", false);
+  pr.end();
+  if (airData.on) buildAir();
 }
 
 void hkEnsurePairingCode() {

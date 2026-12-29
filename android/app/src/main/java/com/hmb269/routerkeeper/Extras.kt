@@ -218,6 +218,8 @@ fun AirScreen() {
     var led by remember { mutableStateOf<JSONObject?>(null) }
     var ledErr by remember { mutableStateOf<String?>(null) }
     var hourEdit by remember { mutableStateOf<String?>(null) }
+    var hk by remember { mutableStateOf<JSONObject?>(null) }
+    var hkErr by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() { try { st = Router.get("air.status", jsonOf("virtual" to true), timeoutMs = 20_000); err = null } catch (e: Exception) { err = e.message } }
     fun ledCall(d: JSONObject, ok: String? = null) {
@@ -228,7 +230,13 @@ fun AirScreen() {
             } catch (e: Exception) { ledErr = e.message; if (led != null) Toasts.show(e.message ?: "失败") }
         }
     }
-    LaunchedEffect(Unit) { ledCall(JSONObject()) }
+    fun hkCall(d: JSONObject, ok: String? = null) {
+        scope.launch {
+            try { hk = Router.get("air.homekit", d, timeoutMs = 25_000); hkErr = null; if (ok != null) Toasts.show(ok) }
+            catch (e: Exception) { hkErr = e.message; if (hk != null) Toasts.show(e.message ?: "失败") }
+        }
+    }
+    LaunchedEffect(Unit) { ledCall(JSONObject()); hkCall(JSONObject()) }
     LaunchedEffect(Unit) { while (true) { load(); delay(15_000) } }
     LaunchedEffect(hours) {
         val now = System.currentTimeMillis() / 1000
@@ -294,6 +302,18 @@ fun AirScreen() {
                                 ledCall(JSONObject().put("homekit", jsonOf("key" to k, "on" to true)), "已接入，打开家庭 App 看看")
                             }) { Text("接入", color = RK.accent) }
                         }
+                    }
+                }
+            }
+            val h = hk
+            Section("苹果家庭", footer = "打开后，苹果家庭 App 里会多一个「大金空气」：温度、湿度、二氧化碳、空气质量（PM2.5）。由 ESP32「阿波在家」提供，固件要 1.8.0 以上。") {
+                when {
+                    h == null -> Text(hkErr ?: "正在读取…", color = if (hkErr != null) RK.down else RK.dim, modifier = Modifier.padding(vertical = 12.dp))
+                    !h.bool("online", true) -> Text(h.str("err").ifEmpty { "连不上 ESP32" }, color = RK.down, modifier = Modifier.padding(vertical = 12.dp))
+                    !h.bool("fw", true) -> Text("先把 ESP32 固件升级到 1.8.0（现在 ${h.str("ver")}）", color = RK.down, modifier = Modifier.padding(vertical = 12.dp))
+                    else -> {
+                        SwitchRow("大金读数接入苹果家庭", h.bool("on")) { hkCall(jsonOf("on" to it), if (it) "已接入，打开家庭 App 看看" else "已从苹果家庭移除") }
+                        if (h.str("err").isNotEmpty()) Text(h.str("err"), color = RK.down, modifier = Modifier.padding(vertical = 8.dp))
                     }
                 }
             }

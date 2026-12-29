@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.8"
+VERSION = "13.9"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -5040,10 +5040,81 @@ def _air_loop():
                 if d.get("online") and not d.get("stale"):
                     _air["last_ok"], _air["last_ok_m"] = time.time(), time.monotonic()
                     _air_hist_add(d)
+                    _air_hk_push(d)
                     _air_rules_eval(d)
         except Exception as e:
             log(f"[空气] 出错: {e}")
         time.sleep(AIR_EVERY)
+
+
+# ---------- 大金读数接入苹果家庭(ESP32「阿波在家」固件 1.8.0 起)----------
+# 路由器把读数发给 ESP32,家庭 App 里多一个「大金空气」:温度 / 湿度 / 二氧化碳 / 空气质量
+AIR_HK_EVERY = 60                # 读数没变化也至少一分钟发一次(ESP32 超过 10 分钟没收到就标成不在工作)
+AIR_HK_STEP = {"co2": 10, "pm25": 1, "temp": 0.1, "hum": 1}
+_air_hk = {"at": 0, "try": 0, "sent": {}, "busy": False, "err": ""}
+
+
+def _air_hk_send(d):
+    body = {k: float(d[k]) for k in AIR_HK_STEP if d.get(k) is not None}
+    body["on"] = True
+    _esp_post("/api/air", body)
+    _air_hk.update({"at": time.monotonic(), "sent": body, "err": ""})
+
+
+def _air_hk_push(d):
+    """有明显变化(最快 15 秒一次)或者满一分钟就发一次;在后台线程里发,ESP32 不在线也不拖住别的事"""
+    if not _air_cfg().get("homekit") or _air_hk["busy"]:
+        return
+    now = time.monotonic()
+    if now - _air_hk["try"] < (120 if _air_hk["err"] else 15):
+        return
+    old = _air_hk["sent"]
+    moved = any(d.get(k) is not None and abs(float(d[k]) - old.get(k, -1e9)) >= s for k, s in AIR_HK_STEP.items())
+    if not moved and now - _air_hk["at"] < AIR_HK_EVERY:
+        return
+    _air_hk.update({"busy": True, "try": now})
+
+    def go():
+        try:
+            _air_hk_send(d)
+        except Exception as e:
+            if str(e) != _air_hk["err"]:
+                log(f"[空气] 发给苹果家庭失败: {e}")
+            _air_hk["err"] = str(e)[:80] or "发送失败"
+        finally:
+            _air_hk["busy"] = False
+    threading.Thread(target=go, daemon=True).start()
+
+
+def air_homekit(data):
+    """看 / 改「大金读数接入苹果家庭」。on: true/false"""
+    try:
+        with _presence_lock:
+            _, st = _esp_host()
+    except ApiError as e:
+        if data.get("on") is not None:
+            raise
+        return {"on": bool(_air_cfg().get("homekit")), "online": False, "fw": True, "ver": "", "age": -1, "err": str(e)}
+    fw = isinstance(st.get("air"), dict)
+    if data.get("on") is not None:
+        on = bool(data["on"])
+        if on and not fw:
+            raise ApiError("ESP32 固件要先升级到 1.8.0(在家 → 进阶 → 固件升级)")
+        d = _board_cache.get("air") or {}
+        if on and not d.get("online"):
+            raise ApiError("现在读不到大金,等它有读数了再接入")
+        if on:
+            _air_hk_send(d)
+        elif fw:
+            _esp_post("/api/air", {"on": False})
+        with _air_lock:
+            c = _air_cfg()
+            c["homekit"] = on
+            _write_json(AIR_FILE, c)
+        st["air"] = {"on": on, "age": 0 if on else -1}
+    a = st.get("air") or {}
+    return {"on": bool(_air_cfg().get("homekit")), "online": True, "fw": fw, "ver": str(st.get("v") or ""),
+            "age": int(a.get("age", -1)), "err": _air_hk["err"] if _air_cfg().get("homekit") else ""}
 
 
 def _air_rule_out(r, virt):
@@ -12046,6 +12117,7 @@ ACTIONS = {
     "board.timer": board_timer,
     "air.status": air_status,
     "air.led": air_led,
+    "air.homekit": air_homekit,
     "air.hist": air_hist,
     "air.report": air_report,
     "air.save": air_save,

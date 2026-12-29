@@ -66,6 +66,10 @@ static void hState() {
     sun["ok"] = sunReady(); sun["rise"] = sunRiseMin(); sun["set"] = sunSetMin(); sun["now"] = sunReady() ? nowMin() : -1;
     sun["lat"] = cfg.s.lat; sun["lon"] = cfg.s.lon;
   }
+  {
+    JsonObject a = d["air"].to<JsonObject>();
+    a["on"] = airData.on; a["age"] = airData.ms ? (int32_t)((now - airData.ms) / 1000) : -1;
+  }
   JsonObject m = d["mqtt"].to<JsonObject>();
   m["on"] = mqttConnected(); m["host"] = cfg.s.mqttHost;
   JsonObject hk = d["hk"].to<JsonObject>();
@@ -619,6 +623,20 @@ static void hVirtualSet() {
   reply(true, on ? "已打开" : "已关闭");
 }
 
+// ---------- 大金空气：路由器定时发读数过来 ----------
+static float airNum(JsonDocument& d, const char* k) { return d[k].is<float>() ? d[k].as<float>() : NAN; }
+
+static void hAir() {
+  if (!auth()) return;
+  JsonDocument d; if (!body(d)) return;
+  if (!(d["on"] | true)) { hkAirSet(false); return reply(true, "已从苹果家庭移除"); }
+  airData.co2 = airNum(d, "co2"); airData.pm25 = airNum(d, "pm25");
+  airData.temp = airNum(d, "temp"); airData.hum = airNum(d, "hum");
+  airData.ms = millis() | 1;
+  hkAirSet(true);
+  reply(true);
+}
+
 // ---------- 备份 / 恢复（含 IRK，换板子时用） ----------
 static void hBackup() {
   if (!auth()) return;
@@ -776,6 +794,7 @@ void webBegin() {
   server.on("/api/mi/del", HTTP_POST, hMiDel);
   server.on("/api/virtual/del", HTTP_POST, hVirtualDel);
   server.on("/api/virtual/set", HTTP_POST, hVirtualSet);
+  server.on("/api/air", HTTP_POST, hAir);
   server.on("/api/restore", HTTP_POST, hRestore);
   server.on("/api/unpair", HTTP_POST, hUnpair);
   server.on("/api/wifireset", HTTP_POST, hWifiReset);
