@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.7"
+VERSION = "13.8"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -4703,6 +4703,10 @@ def air_led(data):
                 except Exception:
                     cur[k] = None
         _air_led.update({k: v for k, v in cur.items() if v is not None})
+        try:
+            cur["clock"] = str(_daikin_ent(host, "text_sensor", "DAIKIN Night Status").get("state") or "")
+        except Exception:
+            cur["clock"] = ""                     # 老一点的改版固件没有这一项
     except _NoFw:
         return {"fw": False, "online": True}
     except (urllib.error.URLError, OSError, socket.timeout) as e:
@@ -7676,10 +7680,12 @@ def speaker_master(data):
 def _speak_call(data, source="路由管家", bypass=False):
     _speak_patch(_g.get("_speak"))
     _speak_local.bypass = bypass
+    _speak_local.src = source
     try:
         return _speak_call_raw(data, source)
     finally:
         _speak_local.bypass = False
+        _speak_local.src = ""
 
 
 def _speak_call_raw(data, source="路由管家"):
@@ -7777,6 +7783,11 @@ def speaker_cmd(data):
     r = _speak_call({"cmd": cmd})
     if not r.get("ok", True):
         raise ApiError(str(r.get("msg") or "失败"))
+    if cmd.startswith("sensor_"):        # 自己在 App 里选了模式,就不算「临时」的了
+        with _mi_lock:
+            c = _mi_cfg()
+            if c.pop("auto_sensor_off", None):
+                _write_json(MI_CFG_FILE, c)
     out = speaker_status({})
     out["result"] = str(r.get("msg") or "")
     return out
@@ -9614,10 +9625,22 @@ def _mi_failopen(ok, c=None):
     所以账号失效时临时改成「全部都念」,登录恢复后再改回「有人才念」。返回要附在提醒里的一句话。"""
     try:
         c = c if c is not None else _mi_cfg()
-        if c.get("failopen", True) is False:
+        need = c.get("failopen", True) is not False and not _mi_kitchen_info().get("local")
+        if c.get("auto_sensor_off") and (ok or not need):
+            # 登录恢复了 / 开关关掉了 / 传感器改成本地直连了:临时「全部都念」不再需要,改回「有人才念」
+            # (以前开关关掉时直接 return,临时状态就一直卡着,2026-12-29 修)
+            try:
+                if speaker_status({}).get("sensor") is not True:
+                    _speak_call({"cmd": "sensor_on"})
+            finally:
+                with _mi_lock:
+                    c2 = _mi_cfg()
+                    c2.pop("auto_sensor_off", None)
+                    _write_json(MI_CFG_FILE, c2)
+            log("[小米账号] 不用临时「全部都念」了,改回「有人才念」")
+            return "已改回「有人才念」。"
+        if not need:
             return ""
-        if _mi_kitchen_info().get("local"):
-            return ""                                   # 传感器本地直连,不受账号影响
         if not ok and not c.get("auto_sensor_off"):
             st = speaker_status({})
             if st.get("sensor") is True:
@@ -9628,14 +9651,6 @@ def _mi_failopen(ok, c=None):
                     _write_json(MI_CFG_FILE, c2)
                 log("[小米账号] 失效:厨房查不到有没有人,临时改成「全部都念」")
                 return "厨房查不到有没有人，已临时改成「全部都念」，登录恢复后自动改回「有人才念」。"
-        elif ok and c.get("auto_sensor_off"):
-            _speak_call({"cmd": "sensor_on"})
-            with _mi_lock:
-                c2 = _mi_cfg()
-                c2.pop("auto_sensor_off", None)
-                _write_json(MI_CFG_FILE, c2)
-            log("[小米账号] 恢复:改回「有人才念」")
-            return "已改回「有人才念」。"
     except Exception as e:
         log(f"[小米账号] 自动切换播报模式失败: {e}")
     return ""
@@ -9967,7 +9982,22 @@ def _mi_check_now():
 KITCHEN_POLL_DEFAULT = 0      # 厨房传感器走云端:0 = 来消息时才查(默认);>0 = 每隔几秒查一次。原来 2 秒一次,一天 4 万多次,会被小米风控作废 passToken
 KITCHEN_IDLE_POLL = 3600      # 「来消息时才查」时,speak.py 自己的定时查询放慢到 1 小时一次(基本不动)
 _kpoll_last = None
-_kq = {"occ": None, "at": 0, "val": None}
+_kq = {"occ": None, "at": 0, "val": None, "ok_at": 0, "ok_val": None}
+_kdec = []          # 最近 20 条消息的播报判断(诊断里看)
+
+
+def _kdec_add(line):
+    _kdec.insert(0, f"{datetime.now():%m-%d %H:%M:%S} {line}")
+    del _kdec[20:]
+
+
+def _mode_on(v):
+    """speak.py 的传感器模式可能是 "on"/"off"、True/False 或 1/0,统一成「是不是有人才念」"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v == 1
+    return str(v or "").strip().lower() in ("on", "true", "1", "yes", "sensor", "有人才念", "传感器模式开")
 
 
 def _kitchen_poll_cfg(c=None):
@@ -10013,7 +10043,7 @@ def _kitchen_now(sp):
         log(f"[厨房] 来消息时查厨房没查到: {box.get('e') or '超时'}")
         return None
     val = box["v"] != nobody
-    _kq.update(at=time.time(), val=val)
+    _kq.update(at=time.time(), val=val, ok_at=time.time(), ok_val=val)
     return val
 
 
@@ -10026,7 +10056,8 @@ def _kitchen_patch(sp):
 
     def enqueue(*a, **kw):
         try:
-            if (_kitchen_poll_cfg() == 0 and _master_on() and not getattr(_speak_local, "bypass", False)
+            # App 里自己打字发的(bypass)只绕过总开关,「有人才念」照样要查厨房(App 那边就是这么写的:不单独开后门)
+            if (_kitchen_poll_cfg() == 0 and _master_on() and getattr(_speak_local, "src", "") != "家庭看板"
                     and not _mi_kitchen_info().get("local") and _mi_cfg().get("state") != "bad"):
                 ms = ""
                 try:     # 这条消息自己指定了 sensor=on / off 的,以它为准
@@ -10040,17 +10071,37 @@ def _kitchen_patch(sp):
                     ms = str(kw.get("sensor") or "")
                 gm = getattr(sp, "get_sensor_mode", None)
                 mode = gm() if callable(gm) else "on"
-                if ms == "on" or (ms != "off" and mode == "on"):
+                rs = getattr(sp, "_read_switch", None)
+                cur = None
+                try:
+                    cur = rs()[0] if callable(rs) else None
+                except Exception:
+                    pass
+                if ms == "on" or (ms != "off" and _mode_on(mode)):
                     present = _kitchen_now(sp)
+                    how = "现查"
+                    if present is None:                 # 没查到:马上再查一次
+                        _kq["at"] = 0
+                        present = _kitchen_now(sp)
+                        how = "重查"
+                    if present is None and _kq.get("ok_val") is not None and time.time() - _kq.get("ok_at", 0) < 600:
+                        present, how = _kq["ok_val"], "用 10 分钟内上次查到的"
                     if present is not None:
-                        rs = getattr(sp, "_read_switch", None)
-                        cur = rs()[0] if callable(rs) else None
                         if cur != present:
                             ss = getattr(sp, "set_switch", None)
                             if callable(ss):
                                 ss(present, by="来消息时查到厨房" + ("有人" if present else "没人"))
                             else:
                                 _speak_call({"cmd": "on" if present else "off"})
+                        _kdec_add(f"有人才念 · {how}:厨房{'有人' if present else '没人'} → {'念' if present else '不念'}"
+                                  f"(开关 {cur}→{present})")
+                    else:
+                        _kdec_add(f"有人才念 · 查不到厨房,开关照旧({cur})→ {'会念' if cur else '不念'}")
+                else:
+                    _kdec_add(f"{'这条指定照念' if ms == 'off' else '全部都念'}(模式 {mode!r})→ 念")
+            elif _kitchen_poll_cfg() == 0:
+                _kdec_add("没查厨房:" + ("总开关关着" if not _master_on()
+                          else "家庭看板的留言" if getattr(_speak_local, "src", "") == "家庭看板" else "传感器本地直连" if _mi_kitchen_info().get("local") else "小米登录失效中"))
         except Exception as e:
             log(f"[厨房] 来消息时查厨房出错: {e}")
         return orig(*a, **kw)
@@ -10140,6 +10191,8 @@ def mi_save(data):
             c["kitchen_poll"] = _kitchen_poll_cfg({"kitchen_poll": data["kitchen_poll"]})
         _write_json(MI_CFG_FILE, c)
     _mi_apply_poll()
+    if "failopen" in data:
+        _mi_failopen(_mi_cfg().get("state") != "bad")
     return mi_status({})
 
 
@@ -10704,6 +10757,15 @@ def mi_diag(data):
     out += [l[:220] for l in acct] or ["(没有)"]
     out.append("最近厨房查询:")
     out += [l[:200] for l in kit] or ["(没有)"]
+    try:
+        gm = getattr(sp, "get_sensor_mode", None) if sp else None
+        rs = getattr(sp, "_read_switch", None) if sp else None
+        out.append(f"音箱现在:模式 {gm()!r} · 开关 {rs()[0] if callable(rs) else '?'!r} · 临时全部都念 {bool(_mi_cfg().get('auto_sensor_off'))}"
+                   if callable(gm) else "音箱现在:读不到模式")
+    except Exception as e:
+        out.append(f"音箱现在:读不到({e})")
+    out.append("最近消息的播报判断(新的在上):")
+    out += _kdec or ["(这次重启后还没来过消息)"]
     return {"text": "\n".join(out)}
 
 

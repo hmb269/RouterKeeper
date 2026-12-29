@@ -14,6 +14,7 @@ struct AirLed: Decodable {
     var alarmVname: String?
     var nightVid: Int?
     var nightVname: String?
+    var clock: String?
 }
 
 struct AirLedView: View {
@@ -73,6 +74,15 @@ struct AirLedView: View {
             if l.night ?? true {
                 hourPicker("从", value: l.start ?? 22, key: "start")
                 hourPicker("到", value: l.end ?? 7, key: "end")
+            }
+            if let c = l.clock, !c.isEmpty {
+                HStack {
+                    Text("大金现在")
+                    Spacer()
+                    Text(c).font(.callout).foregroundStyle(c.contains("没对上") ? .orange : .secondary)
+                }
+            } else {
+                Text("大金固件太旧，看不到它自己的时间。刷新版固件后这里会显示。").font(.caption).foregroundStyle(.orange)
             }
         } footer: {
             Text("这段时间里大金所有灯都不亮（包括断网时的闪烁），到点自动恢复。时间靠大金自己联网对时，跟路由器无关。")

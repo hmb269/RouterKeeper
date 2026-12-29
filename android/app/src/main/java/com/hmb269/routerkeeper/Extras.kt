@@ -282,6 +282,8 @@ fun AirScreen() {
                             LabelRow("从", onClick = { hourEdit = "start" }) { Text("%02d:00".format(l.int("start", 22)), color = RK.accent) }
                             LabelRow("到", onClick = { hourEdit = "end" }) { Text("%02d:00".format(l.int("end", 7)), color = RK.accent) }
                         }
+                        val clk = l.str("clock")
+                        LabelRow("大金现在") { Text(clk.ifEmpty { "固件太旧，看不到" }, color = if (clk.isEmpty() || clk.contains("没对上")) RK.down else RK.dim) }
                         RowDivider()
                         listOf("alarm" to "超标报警灯", "night" to "夜间自动关灯").forEach { (k, t) ->
                             val vid = l.int(k + "_vid")
