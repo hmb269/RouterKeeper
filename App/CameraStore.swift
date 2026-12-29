@@ -9,6 +9,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
     @Published private(set) var authorization = "等待系统回应"
     @Published private(set) var focused: CameraItem?
 
+    let air = AirStore()
     private var manager: HMHomeManager?
     private var homeCount = 0
     private var active = true
@@ -21,6 +22,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
         #if targetEnvironment(simulator)
         cameras = ["玉林停车", "玉林客厅", "玉林厨房"].map { CameraItem(id: $0, name: $0, room: "客厅", profile: nil) }
         loaded = true
+        air.demo()
         syncStreams()
         if let name = UserDefaults.standard.string(forKey: "open") { OpenRequest.shared.target = .camera(id: nil, name: name) }
         if UserDefaults.standard.bool(forKey: "cycle") { selfTest() }
@@ -53,6 +55,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
     func setActive(_ on: Bool) {
         active = on
         syncStreams()
+        air.setActive(on)
     }
 
     // MARK: 单看一个
@@ -150,6 +153,7 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
 
         // 冷启动直达：先跳转再开播，省得其他几路抢带宽
         if let t = OpenRequest.shared.target, handle(t) { OpenRequest.shared.target = nil } else { syncStreams() }
+        air.attach(manager.homes)
     }
 
     private func updateAuthorization(_ s: HMHomeManagerAuthorizationStatus) {
@@ -171,7 +175,8 @@ final class CameraStore: NSObject, ObservableObject, HMHomeManagerDelegate {
         (["看家 \(Self.version) / iOS \(UIDevice.current.systemVersion)",
           "签名：\(Self.profileInfo)", "家庭权限：\(authorization)",
           "家庭 \(homeCount) 个，摄像头 \(cameras.count) 个"]
-         + cameras.map { "\($0.name)：\($0.detail)" }).joined(separator: "\n")
+         + cameras.map { "\($0.name)：\($0.detail)" }
+         + ["空气：\(air.detail) " + air.readings.map(\.text).joined(separator: " · ")]).joined(separator: "\n")
     }
 }
 

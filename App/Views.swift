@@ -140,6 +140,7 @@ struct RootView: View {
         } else {
             HStack {
                 Text("看家").font(.system(size: 28, weight: .bold)).padding(.leading, 4)
+                AirBadge(air: store.air).padding(.leading, 10)
                 Spacer()
                 RoundButton(symbol: "slider.horizontal.3", label: "设置") { showSettings = true }
             }
