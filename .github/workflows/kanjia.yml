@@ -19,7 +19,9 @@ jobs:
         run: |
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
-          brew install xcodegen && xcodegen generate
+          curl -fsSL -o /tmp/xg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/xg.zip -d /tmp/xg \
+            && XG=/tmp/xg/xcodegen/bin/xcodegen || { brew install xcodegen; XG=xcodegen; }
+          "$XG" generate
       - name: Build (unsigned)
         run: |
           xcodebuild -project KanJia.xcodeproj -target KanJia -configuration Release -sdk iphoneos \
@@ -35,6 +37,13 @@ jobs:
           codesign --force --sign - Payload/KanJia.app/PlugIns/KanJiaWidget.appex
           codesign --force --sign - --entitlements App/KanJia.entitlements Payload/KanJia.app
           rm -f dist/KanJia.ipa && zip -qry dist/KanJia.ipa Payload
+      - name: Upload IPA first
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          SRC=$(git rev-parse HEAD); git checkout -q --orphan out && git rm -rfq --cached . && git add -f dist
+          git commit -qm "看家 IPA（Actions 编译）[skip ci]" && git push -f origin HEAD:refs/heads/kanjia-build-${{ matrix.runner }}
+          cp -R dist /tmp/dist-keep && git checkout -qf --detach $SRC && git branch -D out && rm -rf dist && cp -R /tmp/dist-keep dist
       - name: Layout screenshots (simulator, no real cameras)
         continue-on-error: true
         timeout-minutes: 15
