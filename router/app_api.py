@@ -57,7 +57,7 @@ import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-VERSION = "13.9"
+VERSION = "13.10"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CHANNELS_FILE = os.path.join(BASE_DIR, "channels.json")
@@ -7299,7 +7299,10 @@ def _count_nodes(path):
     txt = _read(path)
     if not txt:
         return None
-    n = len(re.findall(r"^\s*-\s*\{?\s*['\"]?name['\"]?\s*:", txt, re.M))
+    # 只数 proxies: 下面的节点;proxy-groups 里的策略组也是「- name:」开头,不能算进来
+    sec = re.search(r"^proxies:[^\n]*\n(.*?)(?=^[^\s#-]|\Z)", txt, re.M | re.S)
+    body = sec.group(1) if sec else txt
+    n = len(re.findall(r"^\s*-\s*\{?\s*['\"]?name['\"]?\s*:", body, re.M))
     return n or None
 
 
